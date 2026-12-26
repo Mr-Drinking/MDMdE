@@ -144,12 +144,15 @@ Git 以独立标签页承载，参考 VS Code 与 Xed-Editor。
   2. 双键玻璃胶囊：`<` `>`（规则与竖屏完全一致）。
   3. 居中玻璃地址/搜索胶囊：左右对称居中，轻点展开全宽快速打开与路径输入，长按同上。
   4. 右侧三键玻璃胶囊：`[ ≡  👁  ⧉ ]`（更多菜单、预览、切换标签页）。
-- **第二行：标签栏**（和顶栏一起放在详情栏的 `.safeAreaBar(edge: .top)` 里，滚动内容从下面经过时带系统的边缘虚化）：
+- **第二行：标签条**（和顶栏一起放在详情栏的 `.safeAreaBar(edge: .top)` 里，滚动内容从下面经过时带系统的边缘虚化）：
   - 默认在打开 ≥ 2 个标签页时浮现（设置里可改为单标签也显示）。
-  - 纯 SwiftUI 写（`TabStripView.swift`）：整条是系统的静态液态玻璃（`.glassEffect(.regular, in: Capsule())`，对照 Safari 单独标签栏，按下时不整条回弹），里面用非惰性 `HStack` 配合 `.reorderable()` 与 `.reorderContainer(for: BrowserTab.self)`；长按只有「关闭标签页」「关闭其他标签页」两项（都是红色）；拖动时其他标签让位，松手落回空位。
-  - 当前标签是一枚白色胶囊，比外框各缩进 2pt、两端是正半圆，和外框同心，切换时原地交叉淡化；左侧 `×` 关闭按钮放在 `overlay` 里保留 44×44pt 点按区（避免像 0.1.4 那样直接放进布局撑高 32/36pt 胶囊、被外框裁掉上下两头）。
-  - 分割线只画在两个未选中的标签之间，当前标签两侧和最后一个标签后面不画。
-  - 标签少时等宽铺满；每个窄到 148pt 后不再压缩，改为横向滚动，切换时把当前标签滚到中间。
+  - 样子照iPad上的Safari（`TabStripView.swift`，尺寸、颜色对着它的截图量，iOS 27.3模拟器）：36pt高的灰色轨道，平的、不透明，不是玻璃；标题都是黑字、一样粗（13pt、medium）。
+    当前标签是一枚白色的玻璃胶囊，离轨道边2pt，和轨道同心，按下去连字一起鼓起来；左边的`×`是黑色实心圆底。横屏手机矮一档，轨道32pt。深色时反过来，轨道比页面亮。
+  - 分割线27pt长，只画在两个未选中的标签之间，按住一格时还在。
+  - 切换时胶囊当场换过去，不滑动、不淡化；旧的`×`先淡出，新的再淡入。字的位置选没选中都一样，不挪：放得下就居中，放不下时左边留出`×`的位置。
+  - 关闭时胶囊和`×`当场交给接替的那一格；关掉的留在原处，边淡边被左右两边让过来的收窄。新开的一格在停稳的位置淡入，别的让开，旧的`×`跟着它那一格一边移一边淡掉。都是同一条曲线（ADR-006「标签条与总览」）。
+  - 按住未选中的一格，这一格出现一块深一点的灰底，两头铺满。长按只有「关闭标签页」「关闭其他标签页」两项（都是红色）；拖动时其他标签让位，松手落回空位。
+  - 标签少时等宽铺满；每个窄到 148pt 后不再压缩，改为横向滚动，切换、新建时把当前标签滚到中间。
   - 因为原生放在 `NavigationSplitView` 的 `detail` 列内，**打开或收起 iPad 侧边栏时会自动按详情列剩余宽度重算并平滑缩放**，不会再出现旧版 UIKit 叠层保持旧宽度溢出的问题。
 - **侧边栏策略**（常规宽度，或横屏且宽度不小于560pt，见ADR-006「宽窄与分栏」）：
   - 常规高度（iPad横竖屏、展开后的iPhone Duo）：使用 `.balanced` 并排挤压，默认展开，开合状态按窗口记住。
@@ -267,13 +270,12 @@ Git 不再挤在侧边栏狭小面板里，而是作为一等独立标签页提�
   - 主窗口的存一份在缓存文件夹里（`TabThumbnailFiles`），重开 App 后第一次打开总览时取回来，没去看过的标签页也有画面。
     文件名写明是哪个标签页、哪一页，对不上就不用。关掉标签页、文稿删掉时跟着删，启动时清掉多余的；起始页的不存。内存吃紧时只放掉内存里的。
   - 换了 Apple 账号，iCloud 文稿的画面全部作废：同一个路径在新账号里是另一篇。
-- 卡片网格用 SwiftUI 自定义 `TabOverviewGridLayout` 一次排好所有卡片，避开 `LazyVGrid` 从前往后拖时松手短暂消失的问题。
-  `.reorderable()` 和 `.reorderContainer` 负责拖动让位、松手落位。重排保留选中页，打开总览时先滚到选中页。
+- 卡片网格用 SwiftUI 自定义 `TabOverviewGridLayout` 一次排好所有卡片，拖动换次序的规则见[ADR-006](decisions/006-main-ui-tabs.md#标签条与总览)。重排保留选中页，打开总览时先滚到选中页。
 - 长按、拖动时只抬起圆角缩略图，名称和所在文件夹留在原地。长按菜单顶上写着名称，下面有文稿的「拷贝路径」、「复制标签页」和红色的「关闭标签页」「关闭其他标签页」。
 - 长按「＋」列出最近关闭的标签页，长按「✓」是「关闭所有N个标签页」。总览没有搜索和「更多」。关标签页的动画见[ADR-006](decisions/006-main-ui-tabs.md#标签条与总览)。
 
 ## 系统控件策略与 iPhone Duo
 
-- 全部采用公开的 SwiftUI + Liquid Glass 接口（`NavigationSplitView`、`GlassEffectContainer`、`.glassEffect`、`ControlGroup(.palette)`、`Menu(..., primaryAction:)`）。标签栏（非惰性 `HStack`）与总览（自定义 `Layout`）均用 SwiftUI 原生 `.reorderable()` 重排，地址栏编辑态用 `UIViewRepresentable` 包装 `UITextField` 确保自动聚焦全选与中文输入法组字稳定。
+- 全部采用公开的 SwiftUI + Liquid Glass 接口（`NavigationSplitView`、`GlassEffectContainer`、`.glassEffect`、`ControlGroup(.palette)`、`Menu(..., primaryAction:)`）。标签条（非惰性 `HStack`）用 SwiftUI 原生 `.reorderable()` 重排，总览（自定义 `Layout`）用系统拖放，落在哪一格自己算；地址栏编辑态用 `UIViewRepresentable` 包装 `UITextField` 确保自动聚焦全选与中文输入法组字稳定。
 - 严格只按尺寸类（`horizontalSizeClass`、`verticalSizeClass`）与容器实际几何尺寸布局，不读取 `userInterfaceIdiom`、`UIDevice.orientation` 或 `UIScreen.main`。
 - iPhone Duo 展开态为 `regular × regular`，自动落入 iPad 分栏布局；iOS 27.1+ 竖排栏（`toolbarVerticalBehavior`）在 Duo 模拟器上的实际视觉细节待真机/Duo 专项复核。

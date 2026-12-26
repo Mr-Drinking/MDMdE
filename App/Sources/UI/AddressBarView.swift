@@ -4,9 +4,21 @@
 
 // 顶栏、液态玻璃地址/搜索胶囊与快速打开/路径直达/全文搜索浮层（docs/safari-tabs.md）。
 
+import GameController
 import MarkdownCore
 import SwiftUI
 import UIKit
+
+extension Animation {
+    /// 点开、退出地址栏（照 Safari「顶部」布局）：胶囊、「×」、文字都走这一条。
+    /// 从 iOS 27.3 模拟器的 Safari 录屏逐帧量胶囊的右边缘再拟合出来的，一去一回都是它，误差约 1 点
+    static let addressBar = Animation.smooth(duration: 0.34)
+}
+
+private extension AnyTransition {
+    /// 「×」从屏幕边上滑进来，和变窄的胶囊之间一直隔那么宽
+    static let addressCancel = AnyTransition.offset(x: 54).combined(with: .opacity)
+}
 
 private extension View {
     /// 第一行跟着窗口控制按钮让位，标签条仍用整行。避让区内侧留 12pt（同 Safari），
@@ -36,11 +48,11 @@ struct CompactTopBar: View {
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel("取消")
-                .transition(.opacity)
+                .transition(.addressCancel)
             }
         }
         .topBarMargins()
-        .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
+        .animation(.addressBar, value: model.isAddressEditing)
     }
 }
 
@@ -92,7 +104,7 @@ struct WideTopBar: View {
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel("取消")
-                .transition(.opacity)
+                .transition(.addressCancel)
             } else {
                 if isRegularWidth { Spacer(minLength: 4) }
                 WideTrailingToolsCapsule(
@@ -105,13 +117,17 @@ struct WideTopBar: View {
             }
         }
         .topBarMargins()
-        .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
+        .animation(.addressBar, value: model.isAddressEditing)
     }
 }
 
 /// 地址胶囊。顶栏收起时不换成另一颗胶囊，而是这一颗玻璃连续缩小、挪到顶上正中（照 Safari「底部」模式）：
 /// 文件名一直留着、跟着缩小，前面的路径先淡出、收窄；收过一半后点它是展开顶栏。
 /// 胶囊在 HStack 里占的位置不变，变的只是画出来的那一层，旁边的按钮不跟着挪。
+///
+/// 点开编辑照 Safari：文件名从正中滑到左边、边滑边淡掉，输入框沿同一条路滑进来；换完字再出搜索页，搜索页出来了再要键盘。
+/// 后两样都要占住主线程，头一次弹键盘三四百毫秒。抢在前面的话，点下去顶栏半天没有反应；一起来，搜索页也要等它。
+/// 正在改正文、接着实体键盘时例外，输入框当场接过键盘：晚一会儿的话，头几个字会打进正文，搜索页盖着还看不见。
 private struct AddressCapsule: View {
     let usesSidebar: Bool
     var height: CGFloat = 44
@@ -121,6 +137,13 @@ private struct AddressCapsule: View {
     @State private var slot: CGRect = .zero
     /// 只有图标和文件名时，标签按展开时字号的宽度
     @State private var collapsedLabelWidth: CGFloat = 0
+    @State private var labelWidth: CGFloat = 0
+    /// 不在编辑时，标签居中离靠左排多远。输入框从这么远的地方滑到左边，收走时再滑回去
+    @State private var labelShift: CGFloat = 0
+    /// 编辑时标签淡掉了
+    @State private var isLabelFaded = false
+    /// 输入框可以要键盘了
+    @State private var isFieldActive = false
 
     /// 收起后文字缩到多大：说明文字（12pt）比副标题（15pt）
     private static let collapsedLabelScale: CGFloat = 0.8
@@ -133,7 +156,10 @@ private struct AddressCapsule: View {
         Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: height)
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TopChromeMorph.space)) } action: { slot = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(TopChromeMorph.space)) } action: {
+                slot = $0
+                measureLabelShift()
+            }
             // 收起后的小胶囊要和这一行（窗口按钮）对齐
             .preference(key: TopChromeFirstRowMidY.self, value: slot.midY)
             .background {
@@ -144,6 +170,30 @@ private struct AddressCapsule: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { collapsedLabelWidth = $0 }
             }
             .overlay { capsule }
+            .onChange(of: model.isAddressEditing) { _, isEditing in
+                if isEditing { openField() } else {
+                    isFieldActive = false
+                    withAnimation(.linear(duration: 0.25)) { isLabelFaded = false }
+                }
+            }
+    }
+
+    private func measureLabelShift() {
+        if !model.isAddressEditing { labelShift = max(0, (slot.width - labelWidth) / 2 - Self.labelPadding) }
+    }
+
+    private func openField() {
+        isFieldActive = model.isTypingInEditor || GCKeyboard.coalesced != nil
+        withAnimation(.linear(duration: 0.17), completionCriteria: .logicallyComplete) {
+            isLabelFaded = true
+        } completion: {
+            guard model.isAddressEditing else { return }
+            withAnimation(.easeOut(duration: 0.15), completionCriteria: .logicallyComplete) {
+                model.isSearchPageShown = true
+            } completion: {
+                if model.isAddressEditing { isFieldActive = true }
+            }
+        }
     }
 
     private var capsule: some View {
@@ -191,13 +241,14 @@ private struct AddressCapsule: View {
                     .accessibilityAction { morph?.restore() }
             }
 
-            // 输入框叠在玻璃上面、不在长按菜单的范围里：包在里面时点输入框没反应，光标放不进去
-            if isEditing {
-                editingContent
-                    .frame(width: frame?.size.width, height: frame?.size.height)
-                    .frame(maxWidth: frame == nil ? .infinity : nil, maxHeight: frame == nil ? .infinity : nil)
-                    .transition(.opacity)
+            // 输入框叠在玻璃上面、不在长按菜单的范围里：包在里面时点输入框没反应，光标放不进去。
+            // 外面这层一直在：直接把输入框放在这里的话，收走时它排到胶囊后面，字一下子就没了
+            ZStack {
+                if isEditing { editingContent.transition(.offset(x: labelShift).combined(with: .opacity)) }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipShape(Capsule())
+            .allowsHitTesting(isEditing)
         }
         .offset(frame?.offset ?? .zero)
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
@@ -261,6 +312,7 @@ private struct AddressCapsule: View {
             AutoSelectTextField(
                 text: $model.addressQuery,
                 placeholder: model.quickOpenMode == .text ? "在全部文稿中查找" : "搜索文件或输入路径",
+                isActive: isFieldActive,
                 onSubmit: {
                     _ = model.submitAddress(model.addressQuery, usesSidebar: usesSidebar)
                 },
@@ -293,9 +345,14 @@ private struct AddressCapsule: View {
                 .frame(width: frame?.labelWidth)
                 .scaleEffect(frame?.labelScale ?? 1)
                 .frame(width: frame.map { max(0, $0.size.width - 2 * $0.labelPadding) })
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+                    labelWidth = $0
+                    measureLabelShift()
+                }
                 .padding(.horizontal, frame == nil ? Self.labelPadding : 0)
-                // 编辑时让给上面那层输入框
-                .opacity(isEditing ? 0 : 1)
+                // 编辑时靠左，让给上面那层输入框
+                .frame(maxWidth: .infinity, alignment: isEditing ? .leading : .center)
+                .opacity(isLabelFaded ? 0 : 1)
         }
         .contentShape(Capsule())
         .onTapGesture {
@@ -442,6 +499,8 @@ private struct CollapsingWidth: Layout {
 private struct AutoSelectTextField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
+    /// 可以要键盘了
+    let isActive: Bool
     let onSubmit: () -> Void
     var onEscape: () -> Void = {}
 
@@ -492,7 +551,7 @@ private struct AutoSelectTextField: UIViewRepresentable {
         init(_ parent: AutoSelectTextField) { self.parent = parent }
 
         func focusIfNeeded(_ field: UITextField) {
-            guard !didFocus, field.window != nil else { return }
+            guard parent.isActive, !didFocus, field.window != nil else { return }
             didFocus = true
             DispatchQueue.main.async { [weak field] in
                 guard let field, field.window != nil else { return }

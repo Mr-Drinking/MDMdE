@@ -604,6 +604,20 @@ function measureHan() {
 }
 measureHan();
 
+// 每个编号列表里最长的编号有几位，样式表照它留宽窄。从几开始（start）、哪一项另外写了号（value），都照浏览器的数法。
+// 每个列表都要写上：不写的会继承外面那个列表的
+function countDigits() {
+  for (const list of article.querySelectorAll('ol')) {
+    let number = list.start - 1;
+    let digits = 1;
+    for (const item of list.children) {
+      number = item.hasAttribute('value') ? item.value : number + 1;
+      digits = Math.max(digits, String(number).length);
+    }
+    list.style.setProperty('--mdmde-digits', digits);
+  }
+}
+
 let scrollRaf = 0;
 const hasDirectHandler = !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.preview);
 const isInNativeWebView = location.protocol === 'mdmde-preview:';
@@ -700,6 +714,7 @@ async function render(markdown, options) {
   const t0 = performance.now();
   const root = document.getElementById('content');
   root.innerHTML = toHtml(markdown);
+  countDigits();
   const htmlMs = performance.now() - t0;
   if (options && typeof options.line === 'number') scrollToLine(options.line);
   // 字已经换上、滚到位了，公式和图在后面补。App 换文稿时等这一声再露出网页，免得闪出上一篇

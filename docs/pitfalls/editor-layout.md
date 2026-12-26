@@ -13,6 +13,8 @@
   - 改到的段落，还有紧挨着改动两头的，文本视图自己会重新生成，别的都要标（macOS 27.4、iOS 27.3模拟器上都试过）。
   - 标一段时不带末尾的换行：带上的话，紧跟着的那一段也会重新生成。空行只有一个换行，避不开。
   - 分开的几段可以在同一个`performEditingTransaction`里各标各的，不会并成一整截；一次一二十微秒，几百截就嫌慢了。
+- 制表位从文字容器左边数，不跟着`firstLineHeadIndent`走：整段往右挪时，行首用Tab缩进的那几行留在原处。要把`tabStops`一起挪（`StylingModule.indented`，Mac Catalyst上量的）。
+- 系统字体的数字不一样宽，17号的1是7.76点，别的是9.55～10.82点；`monospacedDigitSystemFont`里都是10.58点，别的字符宽度、字形和原来一样，可以只给编号用（`StylingModule`的`numberFont`，Mac Catalyst上量的）。
 - 文本视图分段认LF、CR、CRLF和U+2029，不认U+0085、U+2028（`NSString.paragraphRange`一样，`lineRange`还认后两个）。预览分行只认前三种，一行里有U+2029时，代理会分两次来问。
 - `enumerateTextLayoutFragments`要自己给尽头。没排过版的段落坐标不往下长，照坐标判断停不下来，会一直数到文末，还把沿途每一段的显示副本都生成一遍：
   108万字往下跳2000点要两百多毫秒，答出来的也是文末那一行；开着行号，打开时多停200毫秒，拼音每个字母多30毫秒（iOS 27.3模拟器）。

@@ -1052,6 +1052,62 @@ final class EditorInteractionTests: XCTestCase {
         }
     }
 
+    /// 编号列表：同一个列表里各项的正文从同一条竖线开始，折行以后的字也对着它，照最宽的编号留位置（ADR-002「编号列表」）。
+    /// 哪一项挪、挪哪几行在包里测（`NumberedListTests`、`RestyleTests`），这里看真的排出来是不是一条线。字号怎么设，开没开行号都一样。
+    func testNumberedItemsLineUp() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView, layout = try XCTUnwrap(view.textLayoutManager)
+        defer { close() }
+        /// `lines` 里 `|` 后面那个字的横坐标，后面跟着这一段折行以后各行的开头。没有 `|` 的行不看
+        func places(_ lines: [String]) -> [[CGFloat]] {
+            view.layoutIfNeeded()
+            var found: [[CGFloat]] = [], index = 0
+            layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+                defer { index += 1 }
+                guard index < lines.count, let mark = lines[index].firstIndex(of: "|") else { return true }
+                let word = lines[index][..<mark].utf16.count
+                found.append(fragment.textLineFragments.enumerated().map { row, line in
+                    fragment.layoutFragmentFrame.minX + line.typographicBounds.minX + line.locationForCharacter(at: row == 0 ? word : line.characterRange.location).x
+                })
+                return true
+            }
+            return found
+        }
+        func load(_ lines: [String]) -> [[CGFloat]] {
+            editor.loadDocumentText(lines.joined(separator: "\n").replacingOccurrences(of: "|", with: ""), restoreCaret: 0, restoreScrollY: nil)
+            return places(lines)
+        }
+        let long = String(repeating: "写长一点，让它折行。", count: 6)
+        for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (8, false), (8, true)] {
+            editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
+            let what = "字号加\(size)，行号\(showsNumbers)"
+            for lines in [
+                ["1. |甲", "8. |乙\(long)", "10. |丙", "11. |丁\(long)"], ["9)  |甲\(long)", " 10) |乙", "100) |丙\(long)", "1)\t|丁"],
+                ["9. |# 题\(long)", "10. |```", "    码", "    ```", "8. |[ ] 办", "7. |> 引"],
+                ["9. 外", "   1. |甲\(long)", "   10. |乙", "10. 外"], ["> 9. |甲\(long)", "> 10. |乙"],
+            ] {
+                let found = load(lines), line = try XCTUnwrap(found.first?.first)
+                XCTAssertGreaterThan(found.map(\.count).max() ?? 0, 1, "\(what)，没有折行 \(lines)")
+                for place in found.flatMap({ $0 }) { XCTAssertEqual(place, line, accuracy: 0.5, "\(what)，\(found) \(lines)") }
+            }
+            // 子项用 Tab 缩进的，也跟着自己那一项挪：离编号一样远
+            let nested = load(["|9. 外", "\t- |子", "|10. 外", "\t- |子"]).compactMap(\.first)
+            XCTAssertGreaterThan(nested[0], nested[2] + 4, "\(what)，9 要让出一位")
+            XCTAssertEqual(nested[1] - nested[0], nested[3] - nested[2], accuracy: 0.5, what)
+
+            // 打出第 10 项，前面九项当场跟着让；删掉又回到原处
+            let nine = (1...9).map { "\($0). |\($0 == 5 ? long : "甲")" }, before = load(nine), end = view.endOfDocument
+            view.replace(try XCTUnwrap(view.textRange(from: end, to: end)), withText: "\n10. 乙")
+            editor.flushPendingTextChange()
+            let after = places(nine + ["10. |乙"]), line = try XCTUnwrap(after.last?.first)
+            XCTAssertEqual(after.count, 10, what)
+            for place in after.flatMap({ $0 }) { XCTAssertEqual(place, line, accuracy: 0.5, "\(what)，加了第 10 项 \(after)") }
+            XCTAssertGreaterThan(line, try XCTUnwrap(before.first?.first) + 4, "\(what)，两位数要多留一点")
+            view.replace(try XCTUnwrap(view.textRange(from: try XCTUnwrap(view.position(from: view.endOfDocument, offset: -6)), to: view.endOfDocument)), withText: "")
+            editor.flushPendingTextChange()
+            XCTAssertEqual(places(nine), before, "\(what)，删掉第 10 项")
+        }
+    }
+
     /// 各级字重、标题的字号和行高照预览（作者定）：打开包里那份预览页，读网页算出来的样式，和编辑区显示的逐项比。
     /// 代码的字号（预览里是85%）、小标题的行高（编辑区里不比正文矮）两边本来就不一样，不比。
     func testLooksLikeThePreview() async throws {

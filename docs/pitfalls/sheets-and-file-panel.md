@@ -38,6 +38,9 @@
 - 手机转成横屏、高度一变紧凑，系统默认把 sheet 当成盖住整屏的：胶囊变成方块，`presentationBackgroundInteraction(.enabled(upThrough: .medium))` 也不再算数，
   常驻文件面板收走的那零点几秒里整屏会暗一下（iOS 27.3 模拟器）。加 `.presentationCompactAdaptation(.sheet)`，紧凑高度时背景交互改用 `.enabled`（`PersistentFileSheet`）。
 - 手机竖屏转横屏关闭常驻`.sheet`时，如果只对窄屏输入关掉退场动画（`!sheetVisible && !usesSidebar`），系统关闭动画会被并进转屏动画，面板会按竖屏样子跟着整屏转完并在横屏底部残留约0.7秒才撤下（iOS 27.3模拟器，13 mini实测，真机**未验证**）。切到边栏关闭面板时也要设`transaction.disablesAnimations = true`，同时不走窄屏输入时的快照下滑（`WorkspaceShell`）。
+- 量 sheet 的高度，手指拖着时一帧一帧报；改 `selection` 换档位时，`onGeometryChange`、`GeometryReader` 一开始就报终点，画面还在路上，外面套 `.geometryGroup()` 也一样。
+  要跟着画面走，读 `layer.presentation()`（`ShownHeightReader`，iOS 27.3 模拟器）。
+- 透明度是 0 的玻璃系统不画。面板拉开的途中它才显出来，会从面板底下滑上来，那几帧按钮和列表里的字叠在一起。收着时也留 0.01（`SheetControlBar`，iOS 27.3 模拟器）。
 - sheet 没有「不让拖」的公开开关。只留一个档位、加上 `interactiveDismissDisabled`，往上拽照样会弹性拉长，跟着高度显出来的内容就露出来了；
   临时只留一档还有一个毛病：面板正从中等高度往下收时，系统直接跳过去。放一个自己的 `UIPanGestureRecognizer`，在代理里让别的拖动都等它失败
   （`shouldBeRequiredToFailBy`），面板就不动（`SheetDragBlocker`，iOS 27.3 模拟器，真机**未验证**）。接这个手势的点按区只加在要拦的那一条上：

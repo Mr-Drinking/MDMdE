@@ -4,9 +4,7 @@
 
 // Safari 式标签页总览（不含标签页分组，docs/safari-tabs.md）：
 //   · 垫在详情列里、页面下面，进出的过渡见 TabOverviewTransition.swift；
-//   · 自定义 Layout 一次排好全部卡片，交给 SwiftUI 的 .reorderable() 处理让位和落位。
-//     用 LazyVGrid 从前往后拖，松手时卡片会短暂消失（iOS 27.2 模拟器，见 ADR-006）。
-//     长按、拖动都只抬起圆角缩略图，名称留在原地；
+//   · 自定义 Layout 一次排好全部卡片。拖动换次序见 TabOverviewDragging.swift；长按、拖动都只抬起圆角缩略图；
 //   · 横屏、iPad 的卡片和内容区一个比例，整页等比缩小，不裁正文；竖屏手机固定 0.74，裁掉底部；
 //   · 卡片只放纯内容区截图或轻量矢量预览，不出现顶栏、底栏套娃；
 //   · 竖屏手机的「＋」「✓」在常驻面板的胶囊里（BottomActionBar.swift 的 OverviewControlBar），其余在这一层的顶栏里；
@@ -218,7 +216,7 @@ struct OverviewDoneButton: View {
     }
 }
 
-// MARK: - 卡片网格（自定义非 Lazy Layout + iOS 27 .reorderable）
+// MARK: - 卡片网格
 
 private nonisolated enum OverviewSpace {
     case grid
@@ -230,18 +228,26 @@ private struct TabOverviewGrid: View {
 
     @Environment(WindowModel.self) private var model
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
     @State private var didInitialScroll = false
+    @State private var drag: OverviewDrag?
+
+    private var cells: OverviewGridCells {
+        OverviewGridCells(columns: metrics.columnCount, columnSpacing: metrics.columnSpacing, rowSpacing: metrics.rowSpacing)
+    }
+
+    /// 拖着的那张占住手指底下那一格以后的次序
+    private var arrangedTabs: [BrowserTab] {
+        guard let drag else { return model.tabs }
+        let tabs = Dictionary(model.tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return TabListLogic.placing(drag.tab, at: drag.slot, in: model.tabs.map(\.id)).compactMap { tabs[$0] }
+    }
 
     var body: some View {
         ScrollViewReader { scrollProxy in
             ScrollView {
-                TabOverviewGridLayout(
-                    columns: metrics.columnCount,
-                    columnSpacing: metrics.columnSpacing,
-                    rowSpacing: metrics.rowSpacing
-                ) {
-                    // 直接遍历 [BrowserTab]，reorderContainer 按元素类型认条目。
-                    ForEach(model.tabs) { tab in
+                TabOverviewGridLayout(cells: cells) {
+                    ForEach(arrangedTabs) { tab in
                         TabOverviewCard(
                             tab: tab,
                             picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark),
@@ -252,21 +258,19 @@ private struct TabOverviewGrid: View {
                             virtualWidth: metrics.virtualWidth,
                             isLandscape: metrics.isLandscape,
                             overview: overview,
+                            drag: drag?.tab == tab.id ? drag : nil,
                             onSelect: { model.closeTabOverview(selecting: tab.id) }
                         )
+                        // 被关的那张在原地缩小、淡出，压在滑过来补位的下面（照 Safari，曲线见 `Animation.overviewClose`）
+                        .transition(.scale(0.85).combined(with: .opacity))
                     }
-                    .reorderable()
-                    // 被关的那张在原地缩小、淡出，压在滑过来补位的下面（照 Safari，曲线见 `Animation.overviewClose`）。
-                    // 要写在 `.reorderable()` 外面，写在卡片上不起作用
-                    .transition(.scale(0.85).combined(with: .opacity))
                 }
-                .reorderContainer(for: BrowserTab.self, isEnabled: model.tabs.count > 1) { difference in
-                    let target: UUID? = switch difference.destination.position {
-                    case .before(let id): id
-                    case .end: nil
-                    }
-                    // 只提交新顺序，让位和落位的动画由系统负责。
-                    model.reorderTabs(sources: difference.sources, before: target)
+                .background {
+                    OverviewDragAndDrop(
+                        card: card, accepts: { id in model.tabs.contains { $0.id == id } }, moved: move, left: putBack, dropped: land,
+                        // 当场换成网格里真正的那一张
+                        finished: { drag = nil }
+                    )
                 }
                 // 卡片只记录网格内的位置。滚动时只更新整个网格的窗口坐标。
                 .coordinateSpace(.named(OverviewSpace.grid))
@@ -290,36 +294,65 @@ private struct TabOverviewGrid: View {
             }
         }
     }
+
+    /// 手指按着的那张。按在名称上也拿得起来，按在卡片之间的空处不算
+    private func card(at point: CGPoint, in size: CGSize) -> OverviewDragCard? {
+        let count = model.tabs.count
+        guard count > 1, overview.isLanded, let index = cells.index(at: point, count: count, in: size) else { return nil }
+        var frame = cells.frame(at: index, count: count, in: size)
+        guard frame.contains(point) else { return nil }
+        frame.size.height = frame.width / metrics.aspectRatio
+        let tab = model.tabs[index], cornerRadius = TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape)
+        let renderer = ImageRenderer(content: OverviewImage(
+            picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark), virtualWidth: metrics.virtualWidth
+        )
+        .overlay(alignment: .topTrailing) { OverviewCloseBadge() }
+        .overlay { OverviewCardBorder(isSelected: tab.id == model.selectedID, cornerRadius: cornerRadius) }
+        .frame(width: frame.width, height: frame.height)
+        .environment(\.colorScheme, colorScheme))
+        renderer.scale = displayScale
+        return renderer.uiImage.map { OverviewDragCard(tab: tab.id, frame: frame, cornerRadius: cornerRadius, picture: $0) }
+    }
+
+    private func move(_ tab: UUID, to point: CGPoint, in size: CGSize) {
+        guard let slot = cells.index(at: point, count: model.tabs.count, in: size) else { return }
+        let next = OverviewDrag(tab: tab, slot: slot)
+        guard drag != next else { return }
+        withAnimation(.overviewClose) { drag = next }
+    }
+
+    /// 松手：新次序交给模型。画面上早就排成这样了，不用再动，只有名称要淡入。返回缩略图的中心
+    private func land(in size: CGSize) -> CGPoint? {
+        guard let drag else { return nil }
+        model.placeTab(drag.tab, at: drag.slot)
+        withAnimation(.overviewClose) { self.drag?.isLanding = true }
+        let cell = cells.frame(at: drag.slot, count: model.tabs.count, in: size)
+        return CGPoint(x: cell.midX, y: cell.minY + cell.width / metrics.aspectRatio / 2)
+    }
+
+    /// 拖到外面去了，或者取消了：空着的那一格回到原来的地方，等抬着的飞回来
+    private func putBack() {
+        guard let drag, let home = model.tabs.firstIndex(where: { $0.id == drag.tab }) else { return }
+        withAnimation(.overviewClose) { self.drag?.slot = home }
+    }
 }
 
 /// 每张卡片都给标题和副标题各留一行。用实测高度统一行高，拖动让位时各行不会跟着换高。
 private nonisolated struct TabOverviewGridLayout: Layout {
-    let columns: Int
-    let columnSpacing: CGFloat
-    let rowSpacing: CGFloat
-
-    private func columnWidth(in width: CGFloat) -> CGFloat {
-        max(0, (width - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns))
-    }
+    let cells: OverviewGridCells
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let width = proposal.width, width.isFinite, !subviews.isEmpty else { return .zero }
-        let item = ProposedViewSize(width: columnWidth(in: width), height: nil)
+        let item = ProposedViewSize(width: cells.cellWidth(in: width), height: nil)
         let height = subviews.reduce(CGFloat.zero) { max($0, $1.sizeThatFits(item).height) }
-        let rows = (subviews.count + columns - 1) / columns
-        return CGSize(width: width, height: CGFloat(rows) * height + CGFloat(rows - 1) * rowSpacing)
+        let rows = CGFloat(cells.rows(count: subviews.count))
+        return CGSize(width: width, height: rows * height + (rows - 1) * cells.rowSpacing)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard !subviews.isEmpty else { return }
-        let rows = (subviews.count + columns - 1) / columns
-        let width = columnWidth(in: bounds.width)
-        let height = max(0, (bounds.height - CGFloat(rows - 1) * rowSpacing) / CGFloat(rows))
-        let item = ProposedViewSize(width: width, height: height)
-        for index in subviews.indices {
-            let x = bounds.minX + CGFloat(index % columns) * (width + columnSpacing)
-            let y = bounds.minY + CGFloat(index / columns) * (height + rowSpacing)
-            subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: item)
+        for (index, subview) in subviews.enumerated() {
+            let cell = cells.frame(at: index, count: subviews.count, in: bounds.size).offsetBy(dx: bounds.minX, dy: bounds.minY)
+            subview.place(at: cell.origin, anchor: .topLeading, proposal: ProposedViewSize(cell.size))
         }
     }
 }
@@ -377,6 +410,8 @@ struct TabOverviewCard: View {
     let virtualWidth: CGFloat
     let isLandscape: Bool
     let overview: OverviewTransition
+    /// 这一张正拖在手指底下，格子空着；松手后名称先出来，缩略图等它落稳
+    let drag: OverviewDrag?
     let onSelect: () -> Void
 
     @Environment(WindowModel.self) private var model
@@ -396,6 +431,9 @@ struct TabOverviewCard: View {
         ZStack(alignment: .top) {
             VStack(spacing: spacing) {
                 thumbnail(cornerRadius: cornerRadius)
+                    .opacity(drag == nil ? 1 : 0)
+                    // 抬着的画面就是它，当场换，不淡
+                    .animation(nil, value: drag == nil)
                 caption.hidden()
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onSelect)
@@ -407,10 +445,10 @@ struct TabOverviewCard: View {
             VStack(spacing: spacing) {
                 Color.clear.aspectRatio(aspectRatio, contentMode: .fit)
                 caption
+                    .opacity(drag == nil || drag?.isLanding == true ? 1 : 0)
             }
             .allowsHitTesting(false)
         }
-        .contentShape(.dragPreview, liftShape)
         // 缩略图、标题、所在文件夹合成一个元素；关闭做成自定义操作（审计第十节第 6 部分）
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("overviewTab.\(tab.id)")
@@ -422,7 +460,15 @@ struct TabOverviewCard: View {
             if isClosable {
                 Button("关闭标签页", action: close)
             }
+            // 旁白没法拖着找格子
+            if model.tabs.first?.id != tab.id { Button("向前移动") { move(by: -1) } }
+            if model.tabs.last?.id != tab.id { Button("向后移动") { move(by: 1) } }
         }
+    }
+
+    private func move(by offset: Int) {
+        guard let index = model.tabs.firstIndex(where: { $0.id == tab.id }) else { return }
+        withAnimation(.overviewClose) { model.placeTab(tab.id, at: index + offset) }
     }
 
     private func thumbnail(cornerRadius: CGFloat) -> some View {

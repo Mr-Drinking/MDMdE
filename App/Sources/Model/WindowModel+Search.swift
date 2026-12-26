@@ -143,15 +143,21 @@ extension WindowModel {
         return false
     }
 
+    /// 光标在这一页的正文里，键盘打的字会进正文。
+    var isTypingInEditor: Bool {
+        existingSession(for: currentTab)?.existingEditorController(for: windowID)?.textView.isFirstResponder == true
+    }
+
     func beginAddressEditing(mode: QuickOpenMode? = nil) {
         // 开着总览时按 ⌘L：地址栏在页面上，先回到页面
         closeTabOverview()
         collapsePersistentFileSheet()
         if let mode { quickOpenMode = mode }
         let editable = currentEditableAddress
+        clearTextSearch()
         addressOriginal = editable
         addressQuery = editable
-        withAnimation(.easeInOut(duration: 0.22)) {
+        withAnimation(.addressBar) {
             isAddressEditing = true
         }
     }
@@ -159,12 +165,8 @@ extension WindowModel {
     func endAddressEditing() {
         guard isAddressEditing else { return }
         textSearchTask?.cancel()
-        clearTextSearch()
         dismissKeyboard()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            isAddressEditing = false
-            addressQuery = ""
-            addressOriginal = ""
-        }
+        // 查询词、查到的结果留到下次点开再换：搜索页和输入框还要淡一会儿，先清掉的话字会先没
+        withAnimation(.addressBar) { isAddressEditing = false }
     }
 }

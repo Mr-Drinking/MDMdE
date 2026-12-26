@@ -163,9 +163,10 @@ extension ParagraphIndex {
         let document: BlockDocument
         let lines: LineIndex
         let codeBlocks: CodeBlockMap
+        private let numbers: NumberedLists
         /// 每一行在第几块里，说的是装着字的那一块，不是外面的引用、列表。空行是 -1。
         private let leaves: [Int]
-        /// 除了字以外，决定这一行长什么样的：哪一种块的第几行、离块尾几行、在不在引用里、行首有哪些标记。
+        /// 除了字以外，决定这一行长什么样的：哪一种块的第几行、离块尾几行、在不在引用里、行首有哪些标记、为了对齐编号往右挪多少。
         /// 两份里这个数相同，字又没有改，样子就相同。
         private let roles: [UInt64]
         /// 扫过的块。字和块都不会变，不用管过期。
@@ -178,7 +179,8 @@ extension ParagraphIndex {
             self.document = document
             lines = LineIndex(lineStarts: document.lineStarts)
             codeBlocks = CodeBlockMap(document, units: units)
-            (leaves, roles) = Self.readLines(of: document)
+            numbers = NumberedLists(document, units: units)
+            (leaves, roles) = Self.readLines(of: document, numbers)
         }
     }
 }
@@ -202,7 +204,7 @@ extension ParagraphIndex.Structure {
         }
     }
 
-    private static func readLines(of document: BlockDocument) -> ([Int], [UInt64]) {
+    private static func readLines(of document: BlockDocument, _ numbers: NumberedLists) -> ([Int], [UInt64]) {
         var leaves = [Int](repeating: -1, count: document.lineStarts.count), roles = [UInt64](repeating: 0, count: document.lineStarts.count)
         for (index, block) in document.blocks.enumerated() {
             let kind: Int, start = block.start, end = block.end
@@ -244,10 +246,14 @@ extension ParagraphIndex.Structure {
             let kind: UInt64 = switch marker.kind { case .quote: 1; case .list: 2; case .footnote: 3 }
             roles[line] = mix(mix(roles[line], kind), UInt64(marker.start - start) << 32 | UInt64(marker.end - start))
         }
+        for line in roles.indices {
+            let gaps = numbers.role(on: line)
+            if gaps != 0 { roles[line] = mix(roles[line], gaps) }
+        }
         return (leaves, roles)
     }
 
-    private static func mix(_ hash: UInt64, _ value: UInt64) -> UInt64 {
+    static func mix(_ hash: UInt64, _ value: UInt64) -> UInt64 {
         let product = (hash ^ value &+ 0x9E37_79B9_7F4A_7C15) &* 0xFF51_AFD7_ED55_8CCD
         return product ^ product >> 32
     }
@@ -282,7 +288,8 @@ extension ParagraphIndex.Structure {
         var kind = block.flatMap { block in
             blockKind(of: block, line: line, words: start..<end, whole: (markers.isEmpty ? lines.lineStarts[line] : start)..<lineEnd(line), local: local)
         }
-        var contentStart: Int?
+        // 写在编号后面的标题、代码，编号也要和别的项对齐
+        var contentStart = kind == nil ? nil : markers.last { (0x30...0x39).contains(units[$0.start]) }?.content
         if kind == nil, let marker = markers.last(where: { $0.kind == .list }), let markerRange = local(marker.start, marker.end) {
             let box = block?.kind == .paragraph && line == block?.start ? Self.checkbox(in: units, from: start, to: end) : nil
             contentStart = box.map { skipBlanks(from: $0.end, to: end) } ?? start
@@ -302,7 +309,8 @@ extension ParagraphIndex.Structure {
             containerMarkers: markers.filter { $0.kind != .footnote }.compactMap { marker in
                 local(marker.start, marker.end).map { ContainerMarker(kind: marker.kind == .quote ? .quote : .list, range: $0) }
             },
-            isQuoted: !quotes.isEmpty || (block?.quotes ?? 0) > 0
+            isQuoted: !quotes.isEmpty || (block?.quotes ?? 0) > 0,
+            numberGaps: numbers.gaps(on: line)
         )
     }
 

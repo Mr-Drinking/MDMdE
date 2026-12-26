@@ -9,6 +9,8 @@
 - `.contextMenu` 挂在 `glassEffect` 里面时，菜单预览只有里面的内容，没有玻璃。贴着屏幕顶边的预览会被系统往下挪出边距，
   玻璃留在原地，内容就和玻璃分开了（地址栏：iPhone 竖屏约 16pt，iPad 全屏约 22pt，iOS 27.2 模拟器）。菜单要挂在玻璃外面。
   这时玻璃里如果包着 UIKit 输入框，点它没反应，所以输入框要叠在玻璃上面的一层，不放进菜单范围（`AddressCapsule`）。
+- 玻璃取的背景包括垫在它下面的一切，同一个`GlassEffectContainer`里先画的也算，把底和玻璃放进一个容器挡不住（iOS 27.3模拟器）。
+  标签条的胶囊下面是灰的轨道，普通玻璃在浅色下偏灰（正中242，Safari是253）、深色下偏亮（82，Safari是66），用`.tint`补（`TabStripStyle.glass`）。
 - 导航栈里的内容不想给主屏指示条留底部安全区时，`.ignoresSafeArea(.container, edges: .bottom)` 要挂在导航栈里面（`safeAreaBar` 之后）：
   挂在 `NavigationStack` 外面不起作用，导航栈照样把安全区传给里面（iOS 27.2 / 27.3 模拟器实测）。
 - 导航栏的大标题（含 `.inlineLarge`）只能在导航栏边距处，挪不动：放进 `ToolbarItem(placement: .title)` 会被居中、系统还另起一行画大标题；

@@ -74,6 +74,50 @@ public struct OverviewGridMetrics: Equatable, Sendable {
     }
 }
 
+/// 网格里的一格一格：横着排满一行再换行，每一格一样大，放一张卡片（缩略图和下面的名称）。
+/// 排卡片和拖动时找手指在哪一格都照它算，找的是停稳的格子，不是让位的卡片此刻滑到的地方。
+public struct OverviewGridCells: Equatable, Sendable {
+    public let columns: Int
+    public let columnSpacing: CGFloat
+    public let rowSpacing: CGFloat
+
+    public init(columns: Int, columnSpacing: CGFloat, rowSpacing: CGFloat) {
+        self.columns = max(1, columns)
+        self.columnSpacing = columnSpacing
+        self.rowSpacing = rowSpacing
+    }
+
+    public func rows(count: Int) -> Int { (count + columns - 1) / columns }
+    /// 网格宽 `width` 时，一格多宽
+    public func cellWidth(in width: CGFloat) -> CGFloat { max(0, (width - columnSpacing * CGFloat(columns - 1)) / CGFloat(columns)) }
+
+    /// 第 `index` 格在哪儿。`size` 是放着 `count` 张卡片的整个网格有多大
+    public func frame(at index: Int, count: Int, in size: CGSize) -> CGRect {
+        let cell = cellSize(count: count, in: size)
+        return CGRect(
+            x: CGFloat(index % columns) * (cell.width + columnSpacing), y: CGFloat(index / columns) * (cell.height + rowSpacing),
+            width: cell.width, height: cell.height
+        )
+    }
+
+    /// `point` 在第几格上。两格之间的算近的那一格，网格外面的算靠边的，最后一行空着的算最后一张
+    public func index(at point: CGPoint, count: Int, in size: CGSize) -> Int? {
+        guard count > 0 else { return nil }
+        let cell = cellSize(count: count, in: size)
+        func step(_ value: CGFloat, _ length: CGFloat, _ spacing: CGFloat, limit: Int) -> Int {
+            min(limit - 1, max(0, Int(((value + spacing / 2) / max(1, length + spacing)).rounded(.down))))
+        }
+        let column = step(point.x, cell.width, columnSpacing, limit: columns)
+        let row = step(point.y, cell.height, rowSpacing, limit: rows(count: count))
+        return min(count - 1, row * columns + column)
+    }
+
+    private func cellSize(count: Int, in size: CGSize) -> CGSize {
+        let rows = CGFloat(max(1, rows(count: count)))
+        return CGSize(width: cellWidth(in: size.width), height: max(0, (size.height - rowSpacing * (rows - 1)) / rows))
+    }
+}
+
 /// 页面缩到某一步的样子：缩多小、挪到哪儿、露出哪一块、圆角多大（都是舞台坐标）。
 public struct OverviewCardPlacement: Equatable, Sendable {
     public let scale: CGFloat

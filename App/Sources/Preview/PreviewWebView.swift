@@ -644,7 +644,39 @@ private nonisolated enum PreviewByteRange: Sendable {
 
 // MARK: - SwiftUI 预览视图（隔离世界桥接、导航安全拦截、直接行号同步与崩溃熔断）
 
-struct GFMPreviewWebView: UIViewRepresentable {
+/// 预览的网页视图。滚动条两头离上下边多远记在这里：系统会另加一份安全区，安全区变了（转屏）要重新算。
+final class PreviewPageWebView: WKWebView {
+    var indicatorEnds: (top: CGFloat, bottom: CGFloat) = (0, 0) {
+        didSet { placeIndicator() }
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        placeIndicator()
+    }
+
+    private func placeIndicator() {
+        scrollView.setVerticalIndicatorEnds(top: indicatorEnds.top, bottom: indicatorEnds.bottom)
+    }
+}
+
+/// 网页视图放在自己的控制器里，和编辑区一样，安全区才会一层层传下来。直接把视图交给 SwiftUI 的话，中间夹着的几层把它清成 0，
+/// 系统不知道右边有刘海，滚动条就钻到后面去了（iOS 27.3 模拟器）。
+final class PreviewPageController: UIViewController {
+    let web: PreviewPageWebView
+
+    init(web: PreviewPageWebView) {
+        self.web = web
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() { view = web }
+}
+
+struct GFMPreviewWebView: UIViewControllerRepresentable {
     /// 这篇文稿的会话（`ObjectIdentifier(session)`）。换没换文稿看它，不看路径：仅路径写法改变时，
     /// 会话还是同一个，阅读位置、崩溃状态都不能重置（修复重构计划 2B）。
     let documentIdentity: ObjectIdentifier
@@ -703,7 +735,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         Coordinator(self)
     }
 
-    func makeUIView(context: Context) -> WKWebView {
+    func makeUIViewController(context: Context) -> PreviewPageController {
         let previewHandler = PreviewSchemeHandler()
         let assetHandler = WorkspaceAssetSchemeHandler()
         assetHandler.workspaceRootURL = workspaceRootURL
@@ -733,7 +765,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
             name: "preview"
         )
 
-        let webView = WKWebView(frame: .zero, configuration: config)
+        let webView = PreviewPageWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.isFindInteractionEnabled = true
@@ -743,22 +775,14 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.scrollView.backgroundColor = bg
         webView.scrollView.contentInsetAdjustmentBehavior = .never
         webView.scrollView.topEdgeEffect.style = .soft
-        // 右边不让安全区：横屏时滚动条贴着屏幕边，和 Safari 一样，只有正文避开刘海。
-        // 系统默认会替滚动条补上安全区，要关掉；上下的安全区已经算在传进来的边距里
-        webView.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-        webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(
-            top: max(0, scrollIndicatorTopInset),
-            left: 0,
-            bottom: max(0, scrollIndicatorBottomInset),
-            right: 0
-        )
+        webView.indicatorEnds = (scrollIndicatorTopInset, scrollIndicatorBottomInset)
         webView.scrollView.bouncesZoom = false
         webView.scrollView.minimumZoomScale = 1.0
         webView.scrollView.maximumZoomScale = 1.0
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.overrideUserInterfaceStyle = theme.uiStyle
         Self.updateIndicatorStyle(of: webView)
-        // 「跟随系统」时换深浅色不一定经过 updateUIView，挂在特征变化上
+        // 「跟随系统」时换深浅色不一定经过 updateUIViewController，挂在特征变化上
         webView.registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (webView: WKWebView, _) in
             Self.updateIndicatorStyle(of: webView)
         }
@@ -767,17 +791,17 @@ struct GFMPreviewWebView: UIViewRepresentable {
         coord.webView = webView
         // 网页视图的滚动视图允许另设代理（WebKit 自己的代理另存一份），顶栏收起要知道按下、松手、停稳
         webView.scrollView.delegate = coord
-        // 截图和滚动的入口在 `updateUIView` 里登记：建好视图紧接着就会调一次
+        // 截图和滚动的入口在 `updateUIViewController` 里登记：建好视图紧接着就会调一次
         onRegisterReloadHandler? { [weak coord] in
             coord?.manualReloadAfterCrash()
         }
         onRegisterTopLineReader? { [weak coord] in await coord?.topLine() }
         coord.loadPreviewShell(remoteMedia: remoteMedia)
-        return webView
+        return PreviewPageController(web: webView)
     }
 
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        let coord = context.coordinator
+    func updateUIViewController(_ page: PreviewPageController, context: Context) {
+        let webView = page.web, coord = context.coordinator
         coord.parent = self
         coord.assetHandler?.workspaceRootURL = workspaceRootURL
         coord.assetHandler?.fallbackDocumentDirectoryURL = documentDirectoryURL
@@ -801,13 +825,7 @@ struct GFMPreviewWebView: UIViewRepresentable {
         let bg = EditorPreferences.previewBackgroundColor(usesOLEDBlack: usesOLEDBlack)
         webView.backgroundColor = bg
         webView.scrollView.backgroundColor = bg
-        let indTop = max(0, scrollIndicatorTopInset)
-        let indBottom = max(0, scrollIndicatorBottomInset)
-        if abs(webView.scrollView.verticalScrollIndicatorInsets.top - indTop) > 0.5
-            || abs(webView.scrollView.verticalScrollIndicatorInsets.bottom - indBottom) > 0.5
-        {
-            webView.scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: indTop, left: 0, bottom: indBottom, right: 0)
-        }
+        webView.indicatorEnds = (scrollIndicatorTopInset, scrollIndicatorBottomInset)
 
         let switchedDocument = coord.handleDocumentSwitchIfNeeded(to: documentIdentity)
         if coord.loadedRemoteMedia != remoteMedia {
@@ -835,8 +853,8 @@ struct GFMPreviewWebView: UIViewRepresentable {
         webView.scrollView.indicatorStyle = webView.traitCollection.userInterfaceStyle == .dark ? .white : .black
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        let parent = coordinator.parent, view = ObjectIdentifier(coordinator)
+    static func dismantleUIViewController(_ page: PreviewPageController, coordinator: Coordinator) {
+        let webView = page.web, parent = coordinator.parent, view = ObjectIdentifier(coordinator)
         Task { @MainActor in
             parent.onRendered?(nil, view)
             parent.onCrashLimitReached?(false)

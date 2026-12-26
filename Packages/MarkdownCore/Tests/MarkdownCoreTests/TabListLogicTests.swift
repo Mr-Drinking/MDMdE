@@ -95,4 +95,21 @@ final class TabListLogicTests: XCTestCase {
     func testClosingUnknownTabKeepsSelection() {
         XCTAssertEqual(TabListLogic.selectionAfterClosing("x", in: ["a", "b"], selected: "a", opener: nil), "a")
     }
+
+    // MARK: 挪到第几位
+
+    func testPlacingPutsTheItemExactlyThere() {
+        let ids = ["a", "b", "c", "d"]
+        XCTAssertEqual(TabListLogic.placing("a", at: 2, in: ids), ["b", "c", "a", "d"])
+        XCTAssertEqual(TabListLogic.placing("d", at: 1, in: ids), ["a", "d", "b", "c"])
+        for index in ids.indices { XCTAssertEqual(TabListLogic.placing("b", at: index, in: ids).firstIndex(of: "b"), index) }
+    }
+
+    func testPlacingClampsAndIgnoresStrangers() {
+        let ids = ["a", "b", "c"]
+        XCTAssertEqual(TabListLogic.placing("a", at: 9, in: ids), ["b", "c", "a"])
+        XCTAssertEqual(TabListLogic.placing("c", at: -1, in: ids), ["c", "a", "b"])
+        XCTAssertEqual(TabListLogic.placing("b", at: 1, in: ids), ids)
+        XCTAssertEqual(TabListLogic.placing("x", at: 0, in: ids), ids)
+    }
 }

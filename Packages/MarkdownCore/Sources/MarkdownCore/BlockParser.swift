@@ -91,6 +91,9 @@ struct BlockMarker: Equatable, Sendable {
     var kind: Kind
     var line: Int
     var start, end: Int
+    /// 列表项的正文从哪儿开始。后面空了五格以上的是缩进代码，没写字的说不准会空几格，都只算空一格：写到行尾时，这个位置在行尾后面一格。
+    /// 别的标记和 `end` 一样。
+    var content: Int
     /// 同一行里它左边的那一个，在 `BlockDocument.markers` 里第几个；没有是 -1。
     fileprivate var previous: Int
 }
@@ -142,6 +145,9 @@ struct BlockDocument: Sendable {
         if start <= len { lineStarts.append(start) }
         lines.append(Line(bMark: len, eMark: len, tShift: 0, sCount: 0))
     }
+
+    /// 这一行没有字，只有空白的也算。
+    func isBlank(_ line: Int) -> Bool { lines[line].bMark + lines[line].tShift >= lines[line].eMark }
 
     /// 这一行开头的标记，从左到右。
     func markers(on line: Int) -> [BlockMarker] {
@@ -264,8 +270,8 @@ private struct StateBlock {
         return blocks.count - 1
     }
 
-    mutating func addMarker(_ kind: BlockMarker.Kind, _ line: Int, _ start: Int, _ end: Int) {
-        markers.append(BlockMarker(kind: kind, line: line, start: start, end: end, previous: lines[line].marker))
+    mutating func addMarker(_ kind: BlockMarker.Kind, _ line: Int, _ start: Int, _ end: Int, content: Int? = nil) {
+        markers.append(BlockMarker(kind: kind, line: line, start: start, end: end, content: content ?? end, previous: lines[line].marker))
         lines[line].marker = markers.count - 1
     }
 
@@ -575,7 +581,7 @@ private struct StateBlock {
             var indentAfterMarker = pos >= max ? 1 : offset - initial
             if indentAfterMarker > 4 { indentAfterMarker = 1 }
             let item = add(.listItem, nextLine, 0)
-            addMarker(.list, nextLine, first(nextLine), posAfterMarker)
+            addMarker(.list, nextLine, first(nextLine), posAfterMarker, content: indentAfterMarker == offset - initial ? pos : posAfterMarker + 1)
             level += 1
             let (oldTShift, oldSCount, oldListIndent) = (lines[nextLine].tShift, lines[nextLine].sCount, listIndent)
             listIndent = blkIndent

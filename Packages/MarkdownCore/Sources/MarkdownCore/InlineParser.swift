@@ -100,12 +100,14 @@ public struct ParsedParagraph: Equatable, Sendable {
     /// 引用、列表里的标题、代码、分隔线照它们自己算；别的在列表标记后面的算列表项，在 `>` 后面的算引用。
     public let blockKind: ParagraphBlockKind
     public let spans: [InlineSpan]
-    /// 若本段为列表项，表示行首到列表正文起点的 UTF-16 偏移（用于编辑器悬挂缩进）；否则为 nil。
+    /// 若本段为列表项，表示行首到列表正文起点的 UTF-16 偏移（用于编辑器悬挂缩进）；否则为 nil。标题、代码这些只有写在编号后面的才有。
     public let listContentStartUTF16: Int?
     /// 行首的引用、列表标记，从左到右。`> - 甲` 有两个。
     public let containerMarkers: [ContainerMarker]
     /// 在引用里。接着上一行写、没有 `>` 的也算。
     public let isQuoted: Bool
+    /// 在编号列表里，为了和别的项对齐要往右挪的几截，加起来就是一共挪多少。编号窄的那一项里除了空行都要挪，套着几层列表就可能有几截。
+    public let numberGaps: [NumberGap]
 
     /// 查找命中指定段内 UTF-16 偏移（或与选区相交）的链接或自动链接。
     public func linkSpan(for selection: NSRange) -> InlineSpan? {

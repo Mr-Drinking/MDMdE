@@ -451,6 +451,58 @@ const headFills = tableColors[0].map((row) => row[0].fill);
 assert.ok(headFills[0] > 5 && headFills.every((fill) => Math.abs(fill - headFills[0]) <= 1), `YAML头左边那一列要一样亮：${headFills}`);
 await page.emulateMedia({ colorScheme: 'light' });
 
+// ---- 2e. 编号列表照最长的编号留宽窄 ----
+// 编号靠右，同一个列表里各项的正文在同一条竖线上。一位、两位数左边空两个汉字，再长就加宽，仍是整数个字，编号一点也不伸到正文左边界外面。
+// 每个列表后面是左边该空几个字，从外到里
+const numberedLists = [
+  ['1. 甲\n2. 乙', 2], ['8. 甲\n9. 乙\n10. 丙\n11. 丁', 2], ['98. 甲\n99. 乙\n100. 丙\n101. 丁', 3], ['99998. 甲\n99999. 乙', 4], ['99) 甲\n100) 乙', 3],
+  ['<ol start="999"><li>甲</li><li>乙</li></ol>', 4], ['<ol><li>甲</li><li value="123">乙</li><li>丙</li></ol>', 3], // 单项改了号的，后面接着数
+  ['100. 甲\n     1. 乙\n     2. 丙', 3, 2], ['1. 甲\n\n   99. 乙\n   100. 丙', 2, 3], ['- 甲\n\n  100. 乙', 3], ['1. [ ] 甲\n2. [x] 乙', 2],
+];
+await page.setViewportSize({ width: 390, height: 3200 });
+await page.evaluate((t) => window.MDPreview.render(t), `${numberedLists.map(([text]) => text).join('\n\n正文\n\n')}\n\n脚注[^1]\n\n[^1]: 注\n`);
+assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('#content li'), '::marker').fontVariantNumeric), 'tabular-nums',
+  'WebKit给编号用的是等宽数字，点号才对得齐。哪天不是了，要在样式表里写明');
+const spacesOfLists = numberedLists.flatMap(([, ...spaces]) => spaces);
+for (const size of [11, 13, 17, 21, 25, 32]) {
+  const { lists, left, footnotes } = await page.evaluate((px) => {
+    window.MDPreview.setFontSize(px);
+    const han = parseFloat(document.documentElement.style.getPropertyValue('--mdmde-han-width'));
+    const textLeft = (item) => {
+      const range = document.createRange();
+      range.setStart(document.createTreeWalker(item, NodeFilter.SHOW_TEXT, (node) => (node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP)).nextNode(), 0);
+      range.setEnd(range.startContainer, 1);
+      return range.getBoundingClientRect().left;
+    };
+    return {
+      lists: [...document.querySelectorAll('#content ol:not(.footnotes ol)')].map((list) => ({
+        spaces: parseFloat(getComputedStyle(list).paddingLeft) / han, text: [...list.children].map((item) => textLeft(item) - list.getBoundingClientRect().left),
+        isTask: list.matches('.contains-task-list'), han,
+      })),
+      left: Math.floor(document.querySelector('#content ol').getBoundingClientRect().left),
+      footnotes: getComputedStyle(document.querySelector('#content .footnotes ol')).paddingLeft,
+    };
+  }, size);
+  assert.deepEqual(lists.map((list) => +list.spaces.toFixed(2)), spacesOfLists, `字号${size}：每个列表左边空几个字`);
+  for (const { text, spaces, han, isTask } of lists) {
+    // 待办的字前面有方框，不正好在线上，但每一项一样
+    const line = isTask ? text[0] : spaces * han;
+    for (const x of text) assert.ok(Math.abs(x - line) < 0.1, `字号${size}：正文离列表左边${text}，应为${line}`);
+  }
+  assert.equal(footnotes, '16px', '脚注照GitHub的样子，不跟着变');
+  // 把编号藏起来前后比：左边界外面一个像素都不变，里面的变了（不然等于没比）
+  const strips = async () => [await page.screenshot({ clip: { x: 0, y: 0, width: left, height: 3200 } }), await page.screenshot({ clip: { x: left, y: 0, width: 60, height: 3200 } })];
+  const shown = await strips();
+  const noNumbers = await page.addStyleTag({ content: '#content li::marker { color: transparent; }' });
+  const hidden = await strips();
+  await noNumbers.evaluate((style) => style.remove());
+  assert.ok(shown[0].equals(hidden[0]), `字号${size}：编号伸到正文左边界外面了`);
+  assert.ok(!shown[1].equals(hidden[1]), `字号${size}：没有比到编号`);
+}
+report.编号列表左边空几个字 = spacesOfLists.join(' ');
+await page.evaluate(() => window.MDPreview.setFontSize(16));
+await page.setViewportSize(viewport);
+
 // ---- 3. 过滤与安全加固回归测试 ----
 const hostile = [
   '# 安全过滤测试',

@@ -178,9 +178,11 @@ final class InlineParserTests: XCTestCase {
         XCTAssertEqual(parsed.spans.filter { $0.kind == .strong }.count, 30)
     }
 
-    /// 折行后对齐到正文第一个字：行首的引用标记也算在前面。
+    /// 折行后对齐到正文第一个字：行首的引用标记也算在前面。标题、代码写在编号后面的也对齐，写在项目符号后面的不管。
     func testHangingIndentCountsEverythingBeforeTheWords() {
-        for (text, start) in [("- 甲", 2), ("> - 甲", 4), ("> 1.  [ ] 甲", 10), ("- - 甲", 4), ("- ", 2), ("-", 1)] {
+        for (text, start) in [
+            ("- 甲", 2), ("> - 甲", 4), ("> 1.  [ ] 甲", 10), ("- - 甲", 4), ("- ", 2), ("-", 1), ("1. # 题", 3), ("> 1)  ```", 6), ("- 1. ---", 5), ("1. - # 题", 3), ("1.      码", 3),
+        ] {
             XCTAssertEqual(InlineParser.parse(text).listContentStartUTF16, start, text)
         }
         for text in ["> 甲", "甲", "- # 题", "- ```"] { XCTAssertNil(InlineParser.parse(text).listContentStartUTF16, text) }

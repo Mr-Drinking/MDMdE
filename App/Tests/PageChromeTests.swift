@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import GameController
 import MarkdownCore
+import SwiftUI
 import UIKit
 import WebKit
 import XCTest
@@ -110,13 +112,18 @@ final class PageChromeTests: SwipeTestCase {
         for layout in [Layout.landscape, .wide] {
             let app = try await openInAWindow(layout, texts: [long], displays: [.split]), win = app.win
             let text = try editor(app).textView, web = try XCTUnwrap(first(WKWebView.self, in: app.window))
+            // 滚动条两头离滚动视图上下边多远。开着自动调整时，系统会替它另加一份安全区
+            func ends(_ view: UIScrollView) -> (top: CGFloat, bottom: CGFloat) {
+                let insets = view.verticalScrollIndicatorInsets, safeArea = view.automaticallyAdjustsScrollIndicatorInsets ? view.safeAreaInsets : .zero
+                return (insets.top + safeArea.top, insets.bottom + safeArea.bottom)
+            }
             for collapsed in [true, false] {
                 try await setToolbar(collapsed: collapsed, in: app)
                 try await Task.sleep(for: .milliseconds(600))
                 let what = "\(layout.rawValue) 收着\(collapsed)", bar = app.window.safeAreaInsets.top + win.screen.topChromeHeight
-                XCTAssertEqual(text.verticalScrollIndicatorInsets.top, bar, accuracy: 1, what)
-                XCTAssertEqual(web.scrollView.verticalScrollIndicatorInsets.top, bar, accuracy: 1, what)
-                XCTAssertEqual(text.verticalScrollIndicatorInsets.bottom, web.scrollView.verticalScrollIndicatorInsets.bottom, accuracy: 1, what)
+                XCTAssertEqual(ends(text).top, bar, accuracy: 1, what)
+                XCTAssertEqual(ends(web.scrollView).top, bar, accuracy: 1, what)
+                XCTAssertEqual(ends(text).bottom, ends(web.scrollView).bottom, accuracy: 1, what)
             }
             func spaceAfterEnd() async throws -> CGFloat? {
                 try await web.callAsyncJavaScript(
@@ -126,10 +133,7 @@ final class PageChromeTests: SwipeTestCase {
             func assertBothSidesEndTogether(_ what: String, line: UInt = #line) async throws {
                 let own = text.contentInset.bottom + text.textContainerInset.bottom, end = try await spaceAfterEnd(), other = try XCTUnwrap(end)
                 XCTAssertEqual(own, other, accuracy: 1, "\(layout.rawValue) \(what)，文末留的空", line: line)
-                XCTAssertEqual(
-                    text.verticalScrollIndicatorInsets.bottom, web.scrollView.verticalScrollIndicatorInsets.bottom, accuracy: 1,
-                    "\(layout.rawValue) \(what)", line: line
-                )
+                XCTAssertEqual(ends(text).bottom, ends(web.scrollView).bottom, accuracy: 1, "\(layout.rawValue) \(what)", line: line)
             }
             try await assertBothSidesEndTogether("没在打字")
             guard layout == .wide else { app.close(); continue }
@@ -141,7 +145,7 @@ final class PageChromeTests: SwipeTestCase {
             XCTAssertTrue(text.becomeFirstResponder())
             try await waitUntil("格式条出来") { text.contentInset.bottom > 0 }
             try await Task.sleep(for: .milliseconds(900))
-            XCTAssertGreaterThanOrEqual(text.verticalScrollIndicatorInsets.bottom, text.contentInset.bottom)
+            XCTAssertGreaterThanOrEqual(ends(text).bottom, text.contentInset.bottom)
             try await assertBothSidesEndTogether("打着字")
             // 键盘收完才关窗口（docs/pitfalls/keyboard.md）
             let hidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
@@ -149,6 +153,49 @@ final class PageChromeTests: SwipeTestCase {
             await fulfillment(of: [hidden], timeout: 10)
             try await Task.sleep(for: .milliseconds(600))
             try await assertBothSidesEndTogether("收起键盘")
+            app.close()
+        }
+    }
+
+    /// 横屏时滚动条照「文件」：右边是刘海、灵动岛就停在它左侧，不钻到后面；没有遮挡就贴着边。正文两边都避开安全区。
+    /// 编辑区、预览、起始页一样。量的是滚动条实际画在哪儿：是系统替它让的，看设置的值看不出来。
+    func testScrollIndicatorsStayClearOfTheNotch() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        try XCTSkipIf(scene.traitCollection.userInterfaceIdiom == .pad, "iPad 没有刘海")
+        addTeardownBlock { @MainActor in
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+            try? await Task.sleep(for: .milliseconds(600))
+        }
+        // 刘海先在左边，再转到右边
+        for orientation in [UIInterfaceOrientation.landscapeRight, .landscapeLeft] {
+            try await rotate(scene, to: orientation)
+            let app = try await openInAWindow(.landscape, texts: [long], displays: [.split]), win = app.win
+            app.window.frame = scene.screen.bounds
+            let text = try editor(app).textView, web = try XCTUnwrap(first(WKWebView.self, in: app.window))
+            try await waitUntil("占满屏幕") { web.convert(web.bounds, to: nil).maxX == app.window.bounds.width }
+            let safeArea = app.window.safeAreaInsets.right
+            // 安全区比刘海宽十来点
+            let expected = orientation == .landscapeLeft && safeArea > 0 ? safeArea - 16...safeArea + 4 : 0...10
+
+            let raw = try await web.callAsyncJavaScript(
+                "return parseFloat(getComputedStyle(document.getElementById('content')).paddingRight)", contentWorld: .page
+            )
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(raw as? Double), safeArea + 15.5, "预览的正文避开安全区")
+            var gap = try await indicatorGap(in: web.scrollView)
+            XCTAssertTrue(expected ~= gap, "预览，安全区\(safeArea)，滚动条离边\(gap)")
+            gap = try await indicatorGap(in: text)
+            XCTAssertLessThan(gap, 10, "并排时编辑区的贴着中缝")
+
+            win.tapPreview(allowsSplit: true)
+            try await waitUntil("只剩编辑区") { text.convert(text.bounds, to: nil).maxX == app.window.bounds.width }
+            XCTAssertGreaterThanOrEqual(text.textContainerInset.right, safeArea, "编辑区的正文避开安全区")
+            gap = try await indicatorGap(in: text)
+            XCTAssertTrue(expected ~= gap, "编辑区，安全区\(safeArea)，滚动条离边\(gap)")
+
+            win.newTab()
+            try await waitUntil("起始页") { win.screen.startPageView?()?.window != nil }
+            gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.startPageView?()))))
+            XCTAssertTrue(expected ~= gap, "起始页，安全区\(safeArea)，滚动条离边\(gap)")
             app.close()
         }
     }
@@ -175,6 +222,46 @@ final class PageChromeTests: SwipeTestCase {
         try await check(28, "深色，窗口化")
         win.editorPreferences.usesOLEDBlack = true
         try await check(0, "深色，窗口化，纯黑背景")
+    }
+
+    /// 正在改正文时点开地址栏，输入框当场接过键盘，不等搜索页：晚一会儿，头几个字会打进正文，搜索页盖着还看不见。
+    /// 没在打字时反过来，搜索页出来了才要键盘：弹键盘要占住主线程，抢在前面的话顶栏半天没有反应。
+    func testTheAddressFieldTakesOverTheKeyboardWhileEditing() async throws {
+        let app = try await openInAWindow(.phone), win = app.win
+        let text = try editor(app).textView
+        var wasSearchPageShown: Bool?
+        let observer = NotificationCenter.default.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated { wasSearchPageShown = win.isSearchPageShown }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        for isEditing in [true, false] {
+            if isEditing { XCTAssertTrue(text.becomeFirstResponder()) }
+            XCTAssertEqual(text.isFirstResponder, isEditing)
+            wasSearchPageShown = nil
+            win.beginAddressEditing()
+            try await waitUntil("输入框接过键盘") { wasSearchPageShown != nil }
+            XCTAssertFalse(text.isFirstResponder)
+            // 接着实体键盘时一律当场接
+            XCTAssertEqual(wasSearchPageShown, !isEditing && GCKeyboard.coalesced == nil, isEditing ? "正在改正文" : "没在打字")
+            try await waitUntil("搜索页出来") { win.isSearchPageShown }
+            win.endAddressEditing()
+            try await waitUntil("搜索页收走") { !win.isSearchPageShown }
+            try await Task.sleep(for: .milliseconds(600))
+        }
+    }
+
+    /// SwiftUI放动画时在它自己的线程上取色（长按标签条的一格，灰底淡入）。跟着深浅色变的颜色不在主线程上也取得到，不闪退。
+    func testColorsResolveOffTheMainThread() async {
+        let colors = [
+            EditorPreferences.editorBackgroundColor(usesOLEDBlack: true), EditorPreferences.gutterBackgroundColor(usesOLEDBlack: true),
+            StylingModule.Palette.blue, UIColor(ICloudFolderIcon.defaultTint),
+        ]
+        func resolved(_ style: UIUserInterfaceStyle) async -> [UIColor] {
+            await Task.detached { colors.map { $0.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)) } }.value
+        }
+        let light = await resolved(.light), dark = await resolved(.dark)
+        XCTAssertEqual(Array(dark.prefix(2)), [.black, .black], "纯黑背景")
+        for (index, pair) in zip(light, dark).enumerated() { XCTAssertNotEqual(pair.0, pair.1, "第\(index)个颜色深浅色下一样") }
     }
 
     /// 从别的文稿切回并排：两边停在同一行，哪怕上次离开时窄屏只剩预览、只有预览滚过。
@@ -230,5 +317,17 @@ final class PageChromeTests: SwipeTestCase {
             try await waitUntil("疏的那篇画好，露出来") { previewInk() > 50 }
             win.selectTab(win.tabs[1].id, animated: false)
         }
+    }
+
+    /// 竖直滚动条离滚动视图右边缘多远。滚动条是滚动视图里又细又长、靠右的那个子视图。
+    private func indicatorGap(in view: UIScrollView, file: StaticString = #filePath, line: UInt = #line) async throws -> CGFloat {
+        var bar: CGRect?
+        try await waitUntil(file: file, line: line) {
+            // 滚动条过一会儿就淡出，还没找到就接着闪
+            view.flashScrollIndicators()
+            bar = view.subviews.map(\.frame).first { $0.width > 0 && $0.width < 12 && $0.height > 30 && $0.midX > view.bounds.midX }
+            return bar != nil
+        }
+        return view.bounds.maxX - (try XCTUnwrap(bar, file: file, line: line)).maxX
     }
 }

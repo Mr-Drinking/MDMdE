@@ -219,7 +219,14 @@ final class WindowModel {
 
     var quickOpenMode: QuickOpenMode = .files
     var isAddressEditing = false {
-        didSet { announceAgain(\.isAddressEditing) }
+        didSet {
+            announceAgain(\.isAddressEditing)
+            if !isAddressEditing { isSearchPageShown = false }
+        }
+    }
+    /// 编辑地址栏时的搜索页和键盘。比顶栏晚一步出来（`AddressCapsule`），一起收走。
+    var isSearchPageShown = false {
+        didSet { announceAgain(\.isSearchPageShown) }
     }
     var pendingFind: (tabID: UUID, sessionID: SessionID)?
     var addressQuery = ""
@@ -681,16 +688,15 @@ final class WindowModel {
             // 开着总览时面板是它的底栏，先回到页面
             closeTabOverview()
             dismissKeyboard()
-            withAnimation(.snappy(duration: 0.26)) {
-                fileTreeDetent = .medium
-            }
+            moveFileSheet(to: .medium)
         }
     }
 
-    func collapsePersistentFileSheet() {
-        withAnimation(.snappy(duration: 0.24)) {
-            fileTreeDetent = Self.collapsedFileSheetDetent
-        }
+    func collapsePersistentFileSheet() { moveFileSheet(to: Self.collapsedFileSheetDetent) }
+
+    /// 点按钮、菜单命令拉开收起文件面板都走这里，和手指拖着走是同一个样子（`ShownHeightReader`）。
+    private func moveFileSheet(to detent: PresentationDetent) {
+        withAnimation(.snappy(duration: 0.25)) { fileTreeDetent = detent }
     }
 
     // MARK: 给扩展文件用的窗口状态
@@ -772,7 +778,7 @@ extension WindowModel {
         } else {
             closeTabOverview()
             dismissKeyboard()
-            fileTreeDetent = .medium
+            moveFileSheet(to: .medium)
         }
     }
 

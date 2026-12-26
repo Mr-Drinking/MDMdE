@@ -86,8 +86,9 @@ struct EditorPreferences: Equatable, Sendable {
     }
 
     /// 动态主背景色：系统深浅切换或后台快照时自动按 trait 解析，杜绝静态 .black 卡死成浅色黑屏。
+    /// 取色的闭包要标`@Sendable`：不标就算主线程的，SwiftUI放动画时在它自己的线程上取色，当场闪退。
     static func editorBackgroundColor(usesOLEDBlack: Bool) -> UIColor {
-        UIColor { traits in
+        UIColor { @Sendable traits in
             if traits.userInterfaceStyle == .dark && usesOLEDBlack {
                 return .black
             }
@@ -97,7 +98,7 @@ struct EditorPreferences: Equatable, Sendable {
 
     /// 动态行号栏背景色：深色 OLED 时纯黑，其他场景跟随次级背景色，切换 App 回来不再卡死变灰。
     static func gutterBackgroundColor(usesOLEDBlack: Bool) -> UIColor {
-        UIColor { traits in
+        UIColor { @Sendable traits in
             if traits.userInterfaceStyle == .dark && usesOLEDBlack {
                 return .black
             }

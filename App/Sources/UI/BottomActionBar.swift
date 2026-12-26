@@ -34,11 +34,12 @@ struct SheetControlBar: View {
         }
         .padding(.horizontal, 6)
         .frame(height: Self.height)
-        // 系统的玻璃没有「显出一半」的接口：玻璃单独画在按钮后面一层，调这一层的透明度
+        // 系统的玻璃没有「显出一半」的接口：玻璃单独画在按钮后面一层，调这一层的透明度。
+        // 收起时也留一点，看不出来：全透明的系统不画，拉开的途中才新建，会从面板底下滑上来，那几帧按钮和文件名叠在一起（iOS 27.3 模拟器）
         .background {
             Color.clear
                 .glassEffect(.regular.interactive(), in: .capsule)
-                .opacity(ownGlassAmount)
+                .opacity(max(ownGlassAmount, 0.01))
         }
         // UI 测试按这个标识找胶囊，量按钮是否居中、拖动条是否压住
         .accessibilityElement(children: .contain)

@@ -94,6 +94,16 @@ extension XCTestCase {
         }
     }
 
+    /// 真的转屏。刚转完又来请求，系统会不理，没转过去就再请求一次。
+    @MainActor @nonobjc
+    func rotate(_ scene: UIWindowScene, to orientation: UIInterfaceOrientation, file: StaticString = #filePath, line: UInt = #line) async throws {
+        for _ in 0..<20 where scene.effectiveGeometry.interfaceOrientation != orientation {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: UIInterfaceOrientationMask(rawValue: 1 << UInt(orientation.rawValue))))
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        XCTAssertEqual(scene.effectiveGeometry.interfaceOrientation, orientation, "没转过去", file: file, line: line)
+    }
+
     /// 这条用例自己的临时目录（还没建）和偏好，跑完删掉。不碰模拟器里用户的文稿和设置。
     @MainActor @nonobjc
     func makeIsolatedStorage() -> (root: URL, defaults: MemoryDefaults) {

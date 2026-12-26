@@ -559,6 +559,31 @@ final class EditorPlaceTests: XCTestCase {
         }
     }
 
+    /// 在长列表末尾写出第 100 项：前面九十九项都往右让一位，屏幕上方有的多折了一行，正在写的这一行在屏幕上不动。
+    func testReachingAHundredItemsKeepsTheLineBeingWritten() async throws {
+        let items = (1...99).map { "\($0). " + String(repeating: "一项里写几个字，", count: 1 + $0 * 7 % 5) + String(repeating: "满", count: $0 % 9) }.joined(separator: "\n")
+        for shape in [Shape.portrait, .split] {
+            let page = try await open(items + "\n\n" + Self.short, shape), view = page.editor.textView
+            page.editor.scrollToZeroBasedLine(96)
+            view.becomeFirstResponder()
+            let end = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: items.utf16.count))
+            view.selectedTextRange = view.textRange(from: end, to: end)
+            view.insertText("\n1")
+            try await settle()
+            /// 光标离屏幕顶多高
+            func height() throws -> CGFloat { view.caretRect(for: try XCTUnwrap(view.selectedTextRange).end).minY - view.contentOffset.y }
+            let before = try height()
+            for key in ["0", "0", ".", " ", "字"] {
+                view.insertText(key)
+                view.layoutIfNeeded()
+                try await settle()
+                XCTAssertEqual(try height(), before, accuracy: 1, "\(shape.name)，打了「\(key)」")
+            }
+            view.resignFirstResponder()
+            page.close()
+        }
+    }
+
     /// 紧挨着屏幕上沿的那一段多了一个字（查找替换、写作工具）：看着的正文一点不动。
     func testAddingACharacterJustAboveLeavesTheScreenAlone() async throws {
         let page = try await open(Self.long, .split), view = page.editor.textView

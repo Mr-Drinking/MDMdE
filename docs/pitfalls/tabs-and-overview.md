@@ -31,9 +31,21 @@
 - `withAnimation` 按 `.logicallyComplete` 收尾时，弹簧还剩一点尾巴（宽屏上约 1pt）。这时关掉动画把值设回原位，尾巴照样接着放，
   页面先偏一点再归位。要在修饰符里当场截住（`PageSwipe.swift` 的 `PageShift.isStill`）。
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
-  iOS 27.2 模拟器上，`LazyVGrid` 从前往后拖，松手时卡片会短暂消失，去掉 `.contextMenu` 也一样。
-  总览用非懒加载的 `TabOverviewGridLayout` 保留长按菜单和系统重排；宽屏标签栏改回纯 SwiftUI 非惰性 `HStack` 配合 `.reorderable()` 与静态玻璃 `.glassEffect(.regular, in: Capsule())`（按下不整条回弹，见 `docs/decisions.md`；真机拖拽手感与重排未验证）。`.contextMenuPreview`、`.dragPreview` 都只包含圆角缩略图：系统照这个轮廓投影，圈进没有底的文字，文字后面就透出一块灰。
+- 网格里不要用 `.reorderable()`（iOS 27.3 模拟器，自定义 `Layout`、`LazyVGrid` 都这样，横屏三列最明显；一行排开的标签条没有这个问题）：
+  - 它按卡片画面上此刻的位置认手指底下是谁。让位的卡片从手指底下滑过去，又算碰到一次，空位就停在旁边不动了。
+  - 松手才把次序交回来，飞回去的画面停在半路，过一会儿跳到位。`LazyVGrid` 从前往后拖，松手时卡片还会闪没。
+- SwiftUI 的 `.onDrag` 拖起来先缩到约八成，没有口子要原尺寸；从长按菜单里拖出来的，半路又会变回原来那么大。在放下的一方写 `prefersFullSizePreview` 没有用（iOS 27.3 模拟器）。
+  要像 Safari 那样一直是原尺寸，得自己建 `UIDragInteraction`，由它的代理声明（`prefersFullSizePreviewsFor`，`OverviewDragAndDrop`）。
+  - 要挂在 SwiftUI 挂着 `UIContextMenuInteraction` 的那一层，系统才会先出 `.contextMenu` 的菜单，手指一动再换成拖着走。那一层在宿主视图上，菜单晚一轮才挂上去。
+  - 这一层上已经有一个 `UIDragInteraction` 时（标签条的 `.reorderable()` 会挂），菜单和它配了对：手指一动去问它，卡片拖不起来，菜单停在原处。把自己的插到前面、把它的 `isEnabled` 关掉都没用，
+    要先拿下来，收起总览再放回去。竖屏手机没有标签条，看不出这个毛病。
+  - 它管着整个宿主视图，手指按在哪儿都会来问，要自己看按到的是不是卡片。
+  - 横屏手机上菜单摆在卡片旁边，出了菜单再往那边滑，算在选菜单项，滑出菜单才变成拖着走。这是系统的规则，Safari 一样。
+  - 放下时，发起方的 `didEndWith` 一松手就来，画面还在落；落稳了是放下那一方的 `concludeDrop`。
+- 系统照 `.contextMenuPreview`、`.dragPreview` 的轮廓投影，圈进没有底的文字，文字后面就透出一块灰。总览的只圈圆角缩略图；标签条的每一格垫一块和轨道同色的底（`TabTrack`）。
 - 用了 `.reorderable()` 的 `ForEach`，`.transition(…)` 写在每一项上不起作用，删掉的那一项只会默认地淡出；要写在 `.reorderable()` 外面（iOS 27.3 模拟器）。
+  `.zIndex`、偏好值（`PreferenceKey`）也传不出来，写在外面同样没用：不能指望哪一项压在别的上面，后一项总画在前一项上面。
+  要让新插进来的那一项完整露着，就让后面的项在挪位的途中别画底（`TabStripCell`的`position`）。
 - 删掉的那一项淡出的途中还在求值。它要是自己去模型里查内容，这时已经查不到，会换成另一幅，和原来那幅叠成重影。
   `ForEach` 的闭包对删掉的项不再执行，把内容当值从闭包里传进去就定住了（`OverviewPicture`）。
 - 菜单收回时，系统把它缩回弹出它的那个按钮，动画走完才撤掉画着按钮的那一层。选了一项、按钮所在的栏同时在退场，按钮就在新页面上多停半秒（iOS 27.3 模拟器）。
@@ -41,6 +53,11 @@
 - `.transaction(value:)` 里设的动画管它里面的所有东西，里面明写了 `withAnimation(nil)` 或者别的弹簧也被换掉。标签条冒出来、收走的那条动画套在整个详情列上，
   iPad 上两页关成一页时，总览的卡片也跟着变成 0.24 秒那一条。总览开着时不套（`TabDetailWorkspace` 的 `wantsTabStrip`）。
 - 由排版带着滑动的视图，途中换上来的内容直接出现在终点，要在它外面加 `.geometryGroup()`，才跟着一起走（iOS 27.3 模拟器）。
+  它只带得动位置，带不动宽度：途中换上来的照停稳的宽度排，和旧的错开。`.glassEffect` 从 `.identity` 换成 `.regular` 时，里面的字也算新换上来的。
+  宽度也在变的，把宽度做成 `Animatable` 的值，里面每一帧照它排（`TabStripCell`）。
+- 滚动视图里的内容因为增删而变宽时，`contentSize` 也跟着动画一帧帧地长。这时 `scrollTo` 行尾新插进来的那一个，会被此刻的宽度截住，一点不动；
+  `ScrollPosition` 直接给横坐标、晚一轮再发都一样（iOS 27.3 模拟器）。滚动视图这一层不带动画、只在内容里面带，宽度就当场到位（`TabStripView`）。变窄时仍要带着，不然偏移一下跳回来。
+- 整条变淡时，`.opacity` 是一层层各淡各的：同色的两层叠在一起，平时看不出，淡到一半就露出一块深的。外面先 `.compositingGroup()`（iOS 27.3 模拟器）。
 - **紧挨着的两笔更改，后一笔可能永远画不出来**（iOS 27.3 模拟器）。前一笔（收起文件面板）还没画，又带着另一种动画改 `@Observable` 的属性（换标签页）时，
   SwiftUI 会在新值写进去之前先把前一笔画掉，有时在同一次通知里连画两遍：第二遍把「选中的变了」也用掉了，读到的却还是旧值。写进去以后没有人再通知，页面就停在旧的一篇上，
   直到别的事让它重画。同一条操作路径（在大纲里取消一次删除，再从「链接与引用」跳到开着的另一篇）重放 16 次，至少 7 次这样；单独搭的小例子一次都没有复现。

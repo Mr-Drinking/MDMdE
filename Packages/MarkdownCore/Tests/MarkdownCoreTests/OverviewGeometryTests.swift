@@ -171,4 +171,49 @@ final class OverviewGeometryTests: XCTestCase {
         XCTAssertEqual(metrics(stage(1366, 300, top: 120)).aspectRatio, 3.2)
         XCTAssertEqual(metrics(stage(400, 1300, top: 120)).aspectRatio, 0.6)
     }
+
+    // MARK: 一格一格怎么排，拖动时手指在哪一格
+
+    /// 横屏 iPhone 13 mini：三列，每格 217 × 114（缩略图 75，下面是名称），共 11 张
+    private let landscapeCells = OverviewGridCells(columns: 3, columnSpacing: 14, rowSpacing: 16)
+    private let landscapeSize = CGSize(width: 679, height: 114 * 4 + 16 * 3)
+
+    func testCellsFillRowsLeftToRight() {
+        let frames = (0..<11).map { landscapeCells.frame(at: $0, count: 11, in: landscapeSize) }
+        XCTAssertEqual(frames[0], CGRect(x: 0, y: 0, width: 217, height: 114))
+        XCTAssertEqual(frames[2].maxX, 679, accuracy: 0.01)
+        XCTAssertEqual(frames[3], CGRect(x: 0, y: 130, width: 217, height: 114))
+        XCTAssertEqual(frames[10].maxY, landscapeSize.height, accuracy: 0.01)
+        for (index, frame) in frames.enumerated() {
+            for other in frames[(index + 1)...] { XCTAssertFalse(frame.intersects(other)) }
+        }
+    }
+
+    func testFingerIsOnTheCellItCovers() {
+        func index(_ x: CGFloat, _ y: CGFloat, count: Int = 11) -> Int? { landscapeCells.index(at: CGPoint(x: x, y: y), count: count, in: landscapeSize) }
+        for i in 0..<11 {
+            let cell = landscapeCells.frame(at: i, count: 11, in: landscapeSize)
+            for (dx, dy) in [(0.5, 0.5), (0.02, 0.5), (0.98, 0.5), (0.5, 0.02), (0.5, 0.98)] {
+                XCTAssertEqual(index(cell.minX + cell.width * dx, cell.minY + cell.height * dy), i, "第\(i)格里的(\(dx),\(dy))")
+            }
+        }
+        // 两格之间算近的那一格
+        XCTAssertEqual(index(217 + 5, 50), 0)
+        XCTAssertEqual(index(217 + 9, 50), 1)
+        XCTAssertEqual(index(100, 114 + 6), 0)
+        XCTAssertEqual(index(100, 114 + 10), 3)
+        // 网格外面算靠边的，最后一行空着的地方算最后一张
+        XCTAssertEqual(index(-40, -200), 0)
+        XCTAssertEqual(index(900, 20), 2)
+        XCTAssertEqual(index(600, 450), 10)
+        XCTAssertEqual(index(100, 5000), 9)
+        XCTAssertNil(landscapeCells.index(at: .zero, count: 0, in: .zero))
+    }
+
+    func testSingleColumnAndSingleCard() {
+        let cells = OverviewGridCells(columns: 2, columnSpacing: 14, rowSpacing: 20)
+        let size = CGSize(width: 334, height: 260)
+        XCTAssertEqual(cells.frame(at: 0, count: 1, in: size), CGRect(x: 0, y: 0, width: 160, height: 260))
+        XCTAssertEqual(cells.index(at: CGPoint(x: 300, y: 100), count: 1, in: size), 0)
+    }
 }

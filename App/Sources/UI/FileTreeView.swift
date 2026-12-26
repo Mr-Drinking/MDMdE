@@ -1064,7 +1064,7 @@ private struct ConfirmedDeleteSwipeButton: View {
 /// iCloud 文件夹组合图标：实心文件夹叠加右下角等距镂空云朵角标（iCloud 天蓝色，12 方向各向同性径向扩展保证四周拼接间距严格一致）。
 struct ICloudFolderIcon: View {
     /// 适配深浅色的 iCloud 云盘天蓝色（浅色 `#2B9BF0` / 深色 `#4AB3FF`）。
-    static let defaultTint = Color(uiColor: UIColor { traits in
+    static let defaultTint = Color(uiColor: UIColor { @Sendable traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0x4A / 255.0, green: 0xB3 / 255.0, blue: 1.0, alpha: 1.0)
             : UIColor(red: 0x2B / 255.0, green: 0x9B / 255.0, blue: 0xF0 / 255.0, alpha: 1.0)

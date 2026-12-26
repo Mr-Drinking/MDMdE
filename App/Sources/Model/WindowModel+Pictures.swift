@@ -59,8 +59,8 @@ extension WindowModel {
         screen.indicatorTop = top
         guard let session = existingSession(for: currentTab) else { return }
         session.existingEditorController(for: windowID)?.moveScrollIndicator(below: top)
-        for case let web as WKWebView in session.pageViews(display: shownDisplay(currentTab.display), windowID: windowID) ?? [] {
-            web.scrollView.verticalScrollIndicatorInsets.top = top
+        for case let web as PreviewPageWebView in session.pageViews(display: shownDisplay(currentTab.display), windowID: windowID) ?? [] {
+            web.indicatorEnds.top = top
         }
     }
 

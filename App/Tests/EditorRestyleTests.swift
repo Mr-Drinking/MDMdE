@@ -31,16 +31,16 @@ final class EditorRestyleTests: XCTestCase {
     > ```
     接着写的
 
-    1. 第一步
+    9. 第九步
        ```sh
        # 注释
        ```
-    2. 第二步
-       - 子项
+    10. 第十步
+        - 子项
 
-         $$
-         a * b * c
-         $$
+          $$
+          a * b * c
+          $$
 
     <!--
     # 藏起来的

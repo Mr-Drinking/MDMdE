@@ -345,9 +345,21 @@ private final class FileSheetExit {
     weak var surface: UIView?
     private weak var snapshot: UIView?
 
+    /// 系统包着面板内容、把它裁在圆角里的那一层
+    private weak var clippingView: UIView?
+
     func cancel() {
         snapshot?.removeFromSuperview()
         snapshot = nil
+    }
+
+    /// 面板要不要把内容裁在自己的圆角里。总览的「＋」「✓」按住往外拖会鼓出胶囊，裁着的话顶上被切平一截；
+    /// 那时面板里看得见的只有这条底栏，不裁也不会漏出别的。
+    func clipsContent(_ clips: Bool) {
+        if clippingView == nil {
+            clippingView = sequence(first: surface?.superview, next: { $0?.superview }).lazy.compactMap { $0 }.first { $0.clipsToBounds }
+        }
+        clippingView?.clipsToBounds = clips
     }
 
     /// 先盖在原位。首次弹键盘时系统可能晚几帧才撤掉面板，提前移动会露出两条底栏。
@@ -385,7 +397,7 @@ private struct PersistentFileSheet: View {
     let overview: OverviewTransition
     @Environment(WindowModel.self) private var model
     @Environment(\.verticalSizeClass) private var verticalSizeClass
-    /// 面板此刻的实际高度。拖动时系统一帧帧改面板的高度，这里跟着变，不等松手后档位改了才变。
+    /// 面板此刻在画面上多高。手指拖着、松手弹到某一档、点按钮拉开收起，都逐帧跟着变。
     @State private var liveHeight: CGFloat = WindowModel.collapsedFileSheetHeight
     /// 面板此刻底下两个角的圆角半径（布局坐标，ContainerCornerRadiusReader 读出来的）。收起时面板是胶囊，圆角是高度的一半
     @State private var cornerRadius: CGFloat = WindowModel.collapsedFileSheetHeight / 2
@@ -463,6 +475,7 @@ private struct PersistentFileSheet: View {
                     .accessibilityHidden(true, isEnabled: !model.showsOverview)
             }
         }
+        .onChange(of: overview.isLanded) { _, isLanded in exit.clipsContent(!isLanded) }
         .overlay(alignment: .top) {
             if let toast = model.toastMessage, model.fileTreeDetent == .large {
                 ToastPill(message: toast)
@@ -476,11 +489,7 @@ private struct PersistentFileSheet: View {
         // 撑得动的话，量到的高度变了，底栏离底边的距离（barInsets）跟着变，又撑出另一个高度，偶尔停不下来，整个App卡死
         .frame(minHeight: 0, maxHeight: .infinity)
         // 量忽略键盘安全区后的整块面板，避免弹窗输入改变列表显隐和底栏边距。
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.height
-        } action: { height in
-            liveHeight = height
-        }
+        .background { ShownHeightReader { liveHeight = $0 } }
         .ignoresSafeArea([.container, .keyboard], edges: .bottom)
         .background {
             ContainerCornerRadiusReader(onAttach: { exit.surface = $0 }) { cornerRadius = $0 }
@@ -724,7 +733,7 @@ private struct TabDetailWorkspace: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .ignoresSafeArea(.container, edges: .top)
 
-                    if model.isAddressEditing {
+                    if model.isSearchPageShown {
                         QuickOpenOverlay(
                             usesSidebar: usesSidebar,
                             cardMargins: cardMargins,
@@ -732,6 +741,8 @@ private struct TabDetailWorkspace: View {
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
+                        // 不写的话，收走时它排到页面后面，看不到淡出，一下子就没了
+                        .zIndex(1)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -784,7 +795,7 @@ private struct TabDetailWorkspace: View {
                     onCancelled: { swipe.comeBack(in: model) }
                 )
             }
-            .animation(.easeInOut(duration: 0.22), value: model.isAddressEditing)
+            .animation(.addressBar, value: model.isAddressEditing)
             // 只管标签条自己冒出来、收走。转屏时它跟着换了布局才出现，不能算：那样整页会套上这条动画，编辑区一帧帧地改宽度、重排。
             // 总览开着时也不能：卡片的缩小、补位会换成这一条，关到一个都不剩时旧卡片还会淡着叠在放大的页面上
             .transaction(value: wantsTabStrip) { transaction in

@@ -1209,13 +1209,8 @@ final class TabOverviewTests: XCTestCase {
         return app
     }
 
-    /// 真的转屏。刚转完又来请求，系统会不理，没转过去就再请求一次。
     private func rotate(_ scene: UIWindowScene, landscape: Bool) async throws {
-        for _ in 0..<20 where scene.effectiveGeometry.interfaceOrientation.isLandscape != landscape {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
-            try await Task.sleep(for: .milliseconds(300))
-        }
-        XCTAssertEqual(scene.effectiveGeometry.interfaceOrientation.isLandscape, landscape, "没转过去")
+        try await rotate(scene, to: landscape ? .landscapeRight : .portrait)
     }
 
     /// 窗口摆成什么样。竖屏手机（窄窗口也一样）是常驻面板，横屏手机是浮层边栏，展开的折叠屏（iPad 也一样）是并排的边栏，竖着、横着都是。

@@ -15,9 +15,14 @@
   - `.listSectionMargins(.horizontal, …)` 挂在整个 `List` 上没有作用（iOS 27.3 模拟器）。
   - 顶上的留白有两种给法，各有各的坑：写进 `.contentMargins(.top, …)`，停在最顶时系统也当成内容滚到了顶栏底下，第一行的字顶被顶栏的虚化糊掉（`ScrollView` 不会）；
     写进 `.safeAreaPadding(.top, …)`，留白一变，滚到中间的内容也跟着跳。所以顶栏那段用安全区，会变的横幅那段用内容边距（`StartPageView`，`testStartPageOnlyMovesWhenItIsAtTheTop`）。
-- 滚动条的安全区和正文的安全区是两个开关：`contentInsetAdjustmentBehavior = .never`只管正文，滚动视图身上还带着安全区时，系统照样往滚动条的边距上再加一份，
-  `verticalScrollIndicatorInsets`里读不出来。要自己定位置就把`automaticallyAdjustsScrollIndicatorInsets`也关掉，上下的安全区跟着自己算。
-  用例里给根控制器加`additionalSafeAreaInsets`量到的（`UITextView`和`WKWebView`都这样，iOS 27.3模拟器）；App里改之前没有叠加，外层大概已经把安全区去掉了（未验证）。
+- 滚动条的安全区和正文的安全区是两个开关：`contentInsetAdjustmentBehavior = .never`只管正文，滚动视图身上带着安全区时，系统照样往滚动条的上下边距再加一份，
+  `verticalScrollIndicatorInsets`里读不出来，要先减掉（`setVerticalIndicatorEnds`）。下面几条都是在iPhone 13 mini模拟器上量的（iOS 27.3）：
+  - 横屏时要开着`automaticallyAdjustsScrollIndicatorInsets`：刘海、灵动岛在右边，是它让滚动条停在左侧，关了就钻到后面去；在左边时它照样贴着屏幕边。
+    让出来的是40点，安全区是50点，没有公开的接口读，自己摆不准。
+  - 竖屏两侧没有东西要让，就关着。编辑区在竖屏也开着它，测试进程里头一个窗口的编辑区会先排成28点宽，过两秒才到位（原因**未查清**，真的App冷启动没有这样）。
+  - 滚动视图要真的拿得到左右的安全区，它才会让。`UIViewRepresentable`放进SwiftUI，中间夹着的几层把安全区清成了0；包一个自己的控制器、改用`UIViewControllerRepresentable`就传得到（`PreviewPageController`）。
+    `UIHostingController`的`safeAreaRegions = []`也会清掉，起始页留着`.container`。
+- `ZStack`里用`if`拿掉的那一层，退场时排到别的后面去：原来盖在上面的，看不到淡出，一下子就没了。写上`zIndex`，或者放进一个一直在的容器里（搜索页、地址栏的输入框，iOS 27.3模拟器）。
 - `GeometryReader` 量到的宽度是去掉左右安全区后的那一段；里面的视图忽略左右安全区铺满时，实际宽度是 `leading + width + trailing`。
   iPad 的边栏浮在正文上面，它的宽度算在左边的安全区里：按量到的宽度排并排视图，编辑区几乎全在边栏底下（`DocumentTabView.contentBody`）。
 - `.offset` 参与排版：视图一挪开就不再贴着屏幕边、浮动边栏，里面 `ignoresSafeArea` 伸出去的那一截当场缩回来。整页跟着手指走的时候，横屏手机的页面左边缘一起手就跳出刘海那么宽，

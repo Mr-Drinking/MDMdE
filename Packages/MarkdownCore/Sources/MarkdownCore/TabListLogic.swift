@@ -37,6 +37,14 @@ public enum TabListLogic {
         return remaining
     }
 
+    /// 把 `item` 挪到第 `index` 位（从 0 数，超出两头的算两头），别的先后不变。不在列表里就原样返回。
+    public static func placing<ID: Hashable>(_ item: ID, at index: Int, in ids: [ID]) -> [ID] {
+        guard ids.contains(item) else { return ids }
+        var order = ids.filter { $0 != item }
+        order.insert(item, at: min(max(0, index), order.count))
+        return order
+    }
+
     /// 关掉 `closing` 之后应当选中哪个标签页。
     ///
     /// - 关的不是当前标签页：选中不变。

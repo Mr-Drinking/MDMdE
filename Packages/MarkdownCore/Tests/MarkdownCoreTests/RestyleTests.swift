@@ -87,6 +87,38 @@ final class RestyleTests: XCTestCase {
         XCTAssertEqual(edit("**甲 | 乙**\n|-", NSRange(location: 12, length: 0), "|-").restyled, ["**甲 | 乙**\n"])
     }
 
+    /// 编号列表里最宽的编号变了，编号窄的那些项才跟着挪；接着写、加一项一样宽的或者更窄的，别的都不动。
+    func testNumberedListsMoveOnlyWhenTheWidestNumberChanges() {
+        func items(_ numbers: ClosedRange<Int>) -> String { numbers.map { "\($0). 甲\n" }.joined() }
+        /// 在末尾一个字一个字地打，打到哪儿的时候重套了哪几段。
+        func typed(_ new: String, after text: String) -> [String: [String]] {
+            var found: [String: [String]] = [:]
+            for end in new.indices {
+                let before = text + new[..<end], restyled = edit(before, NSRange(location: before.utf16.count, length: 0), String(new[end])).restyled
+                if !restyled.isEmpty { found[String(new[...end])] = restyled }
+            }
+            return found
+        }
+        // 打到「10.」就是第 10 项了，前面九项让出一位；空格、正文、第 11 项都不再动
+        XCTAssertEqual(typed("10. 乙\n11. 丙", after: items(1...9)), ["10.": [items(1...9)]])
+        XCTAssertEqual(restyled(items(1...12), "9. 甲|", "字"), [])
+        // 删到只剩九项，变回来；到一百项，前面的全动
+        XCTAssertEqual(restyled(items(1...10), "10. 甲\n", ""), [items(1...9)])
+        XCTAssertEqual(restyled(items(1...11), "11. 甲\n", ""), [])
+        XCTAssertEqual(typed("100. 乙", after: items(1...99)), ["100.": [items(1...99)]])
+        // 加进来的比别的窄，只挪它自己
+        XCTAssertEqual(restyled("正文\n\n10. 甲\n11. 乙\n", "|10. 甲", "9. 丙\n"), [])
+        // 这一项里的都跟着：续行、子项、代码、引用。空行和后面的正文不动
+        let first = "9. 甲\n   续\n", others = "   - 子\n   ```\n   码\n   ```\n   > 引\n", nine = first + "\n" + others
+        XCTAssertEqual(edit(nine + "\n正文\n", NSRange(location: nine.utf16.count, length: 0), "10. 乙\n").restyled, [first, others])
+        // 里面的列表多了一位，外面的不动；外面的多了一位，里面的整个跟着
+        let inner = "1. 甲\n   1. 一\n   2. 二\n", outer = "2. 乙\n"
+        XCTAssertEqual(restyled(inner + outer, "|2. 乙", "   10. 三\n"), ["   1. 一\n   2. 二\n"])
+        XCTAssertEqual(edit(inner + outer, NSRange(location: (inner + outer).utf16.count, length: 0), "10. 丙").restyled, [inner + outer])
+        // 点换成括号，后面的成了另一个列表，前面的不用再给它留位置
+        XCTAssertEqual(restyled("8. 甲\n9. 乙\n10. 丙\n", "10.", "10)"), ["8. 甲\n9. 乙\n"])
+    }
+
     /// 隔得远的各标各的，中间没变的不动；太多了才把后面的并成一截。
     func testFarApartParagraphsAreRestyledSeparately() {
         let quoted = (0..<10).map { "> 第\($0)行\n```\n字\n" }.joined()

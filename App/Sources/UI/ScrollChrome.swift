@@ -27,6 +27,18 @@ extension ScrollChromeSample {
     }
 }
 
+extension UIScrollView {
+    /// 竖着的滚动条两头离上下边多远。左右贴着边，横屏时刘海、灵动岛在右边就由系统整条挪到它左侧（同「文件」）。
+    /// 系统肯挪，要开着自动调整，那样上下也会各加一份安全区，所以先减掉。两侧没有安全区时不用它（docs/pitfalls/layout-and-sizing.md）。
+    func setVerticalIndicatorEnds(top: CGFloat, bottom: CGFloat) {
+        let isAdjusted = safeAreaInsets.left > 0 || safeAreaInsets.right > 0, added = isAdjusted ? safeAreaInsets : .zero
+        if automaticallyAdjustsScrollIndicatorInsets != isAdjusted { automaticallyAdjustsScrollIndicatorInsets = isAdjusted }
+        let insets = UIEdgeInsets(top: max(0, top - added.top), left: 0, bottom: max(0, bottom - added.bottom), right: 0)
+        let old = verticalScrollIndicatorInsets
+        if abs(old.top - insets.top) > 0.5 || abs(old.bottom - insets.bottom) > 0.5 { verticalScrollIndicatorInsets = insets }
+    }
+}
+
 /// 顶栏收起进度。慢拖时 `progress` 每帧直跟手指，快速拨动和松手吸附时由顶栏内的 `TimelineView` 按帧读 `presentedProgress(at:)`；
 /// `isCollapsed` 过半才变，给其余界面读。
 @MainActor

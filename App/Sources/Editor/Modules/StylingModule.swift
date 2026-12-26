@@ -18,8 +18,9 @@ final class StylingModule: EditorModule {
 
     private var preferences: EditorPreferences
     private var typography: TypographyCache
-    /// 列表悬挂缩进的段落样式，按缩进宽度（取到 0.5pt）缓存，长文里不必每段都新建。
-    private var hangingIndentStyles: [Int: NSParagraphStyle] = [:]
+    /// 列表里各种缩进的段落样式，长文里不必每段都新建。`first`、`rest` 是首行和折行以后从哪儿起。
+    private struct Indent: Hashable { let lineHeight, first, rest: CGFloat }
+    private var indentStyles: [Indent: NSParagraphStyle] = [:]
     /// 列表前缀宽度，按前缀文字缓存（前缀种类有限）。
     private var prefixWidthCache: [String: CGFloat] = [:]
 
@@ -39,8 +40,8 @@ final class StylingModule: EditorModule {
         static let red = color(0xCF222E, dark: 0xFF7B72)
 
         private static func color(_ light: Int, dark: Int) -> UIColor {
-            UIColor {
-                let hex = $0.userInterfaceStyle == .dark ? dark : light
+            UIColor { @Sendable traits in
+                let hex = traits.userInterfaceStyle == .dark ? dark : light
                 return UIColor(red: CGFloat(hex >> 16) / 255, green: CGFloat(hex >> 8 & 0xFF) / 255, blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
             }
         }
@@ -50,6 +51,8 @@ final class StylingModule: EditorModule {
     /// 字重照预览（作者定）：标题和加粗是半粗（600），提示块的标题是中等（500），别处是常规。
     private struct TypographyCache {
         let baseFont: UIFont
+        /// 列表的编号：正文的字体，数字换成等宽的，位数一样的编号才一样宽。
+        let numberFont: UIFont
         let boldFont: UIFont
         /// `> [!NOTE]` 这类提示块的标题
         let alertTitleFont: UIFont
@@ -83,6 +86,7 @@ final class StylingModule: EditorModule {
             }
             let base = text(pointSize, .regular)
             self.baseFont = base
+            self.numberFont = style.showsLineNumbers ? base : .monospacedDigitSystemFont(ofSize: pointSize, weight: .regular)
             self.alertTitleFont = text(pointSize, .medium)
             func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: base]).width }
             self.characterWidth = width("国")
@@ -162,7 +166,7 @@ final class StylingModule: EditorModule {
         let layoutChanged = newPreferences.requiresLayoutRebuild(comparedTo: old)
         if layoutChanged {
             typography = TypographyCache(preferences: newPreferences)
-            hangingIndentStyles.removeAll()
+            indentStyles.removeAll()
             prefixWidthCache.removeAll()
         }
         applyBaseTextViewProperties(updatingFont: layoutChanged)
@@ -177,7 +181,7 @@ final class StylingModule: EditorModule {
 
     func contentSizeCategoryDidChange() {
         typography = TypographyCache(preferences: preferences)
-        hangingIndentStyles.removeAll()
+        indentStyles.removeAll()
         prefixWidthCache.removeAll()
         applyBaseTextViewProperties(updatingFont: true)
         structure.restyleEntireDocument()
@@ -228,7 +232,7 @@ final class StylingModule: EditorModule {
         if case .codeBlock(let markerRanges) = parsed.blockKind {
             paragraph.addAttribute(.font, value: typography.codeFont(in: typography.baseFont), range: full)
             for range in markerRanges { paragraph.addAttribute(.foregroundColor, value: markupColor, range: range) }
-            colorContainerMarkers(of: parsed, in: paragraph)
+            styleLineStart(of: parsed, in: paragraph)
             return
         }
 
@@ -263,17 +267,12 @@ final class StylingModule: EditorModule {
             }
 
         case .listItem(_, let checkboxRange, let isChecked):
-            // 悬挂缩进：折行后的文字对齐到正文第一个字下方（段落样式加在整段上）
-            if let contentStart = parsed.listContentStartUTF16, contentStart > 0, contentStart <= full.length {
-                let prefix = (paragraph.string as NSString).substring(to: contentStart)
-                paragraph.addAttribute(.paragraphStyle, value: hangingIndentStyle(forPrefix: prefix), range: full)
-            }
             // 做完的待办，方框连同后面的字都变灰
             if isChecked == true, let checkboxRange {
                 paragraph.addAttribute(.foregroundColor, value: UIColor.secondaryLabel, range: NSRange(location: checkboxRange.location, length: full.length - checkboxRange.location))
             }
         }
-        colorContainerMarkers(of: parsed, in: paragraph)
+        styleLineStart(of: parsed, in: paragraph)
 
         guard !parsed.spans.isEmpty else { return }
 
@@ -362,34 +361,48 @@ final class StylingModule: EditorModule {
         }
     }
 
-    /// 行首的 `>` 和别的标记一样变淡，列表的标记有自己的颜色。
-    private func colorContainerMarkers(of parsed: ParsedParagraph, in paragraph: NSMutableAttributedString) {
+    /// 行首的标记和列表的缩进，整段的字体、行高定了以后再加。`>` 和别的标记一样变淡，列表的标记有自己的颜色。
+    private func styleLineStart(of parsed: ParsedParagraph, in paragraph: NSMutableAttributedString) {
         for marker in parsed.containerMarkers {
             paragraph.addAttribute(.foregroundColor, value: marker.kind == .list ? Palette.orange : UIColor.tertiaryLabel, range: marker.range)
         }
+        // 折行后的文字对齐到正文第一个字下方。编号比同一个列表里最宽的窄多少，这一项的每一行就往右挪多少，正文都从同一条竖线开始（ADR-002）
+        let prefix = NSRange(location: 0, length: min(parsed.listContentStartUTF16 ?? 0, paragraph.length))
+        let hanging = width(ofPrefix: (paragraph.string as NSString).substring(with: prefix))
+        let shift = parsed.numberGaps.reduce(0) { shift, gap in
+            let own = width(ofPrefix: gap.prefix)
+            return shift + gap.widest.reduce(own) { max($0, width(ofPrefix: $1)) } - own
+        }
+        guard hanging + shift > 0, let style = paragraph.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle else { return }
+        paragraph.addAttribute(.font, value: typography.numberFont, range: prefix)
+        paragraph.addAttribute(
+            .paragraphStyle, value: indented(style, first: shift, rest: shift + hanging), range: NSRange(location: 0, length: paragraph.length)
+        )
     }
 
-    /// 按列表前缀（缩进、标记、复选框和其后的空白）的实际宽度生成悬挂缩进样式，保留固定行高。
-    private func hangingIndentStyle(forPrefix prefix: String) -> NSParagraphStyle {
-        let width: CGFloat
-        if let cached = prefixWidthCache[prefix] {
-            width = cached
-        } else {
-            let measured = (prefix as NSString).size(withAttributes: [.font: typography.baseFont]).width
-            width = measured
-            if prefixWidthCache.count > 256 { prefixWidthCache.removeAll() }
-            prefixWidthCache[prefix] = measured
-        }
+    /// 列表前缀（缩进、标记、复选框和其后的空白）的实际宽度。
+    private func width(ofPrefix prefix: String) -> CGFloat {
+        if let cached = prefixWidthCache[prefix] { return cached }
+        let width = (prefix as NSString).size(withAttributes: [.font: typography.numberFont]).width
+        if prefixWidthCache.count > 256 { prefixWidthCache.removeAll() }
+        prefixWidthCache[prefix] = width
+        return width
+    }
+
+    /// 换成首行从 `first`、折行以后从 `rest` 起，行高不变。
+    private func indented(_ style: NSParagraphStyle, first: CGFloat, rest: CGFloat) -> NSParagraphStyle {
         // 过深的嵌套不再继续缩进，免得窄屏上正文被挤成一条（不按视图宽度算：离屏载入时宽度是 0）
-        let clamped = min(width, 180)
-        let key = Int((clamped * 2).rounded())
-        if let style = hangingIndentStyles[key] { return style }
-        let style = NSMutableParagraphStyle()
-        style.setParagraphStyle(typography.bodyParagraphStyle)
-        style.firstLineHeadIndent = 0
-        style.headIndent = CGFloat(key) / 2
-        hangingIndentStyles[key] = style
-        return style
+        let indent = Indent(lineHeight: style.minimumLineHeight, first: min(first, 180), rest: min(rest, 180))
+        if let cached = indentStyles[indent] { return cached }
+        let indented = NSMutableParagraphStyle()
+        indented.setParagraphStyle(style)
+        indented.firstLineHeadIndent = indent.first
+        indented.headIndent = indent.rest
+        // 制表位从栏的左边数，不会跟着首行缩进走。不一起挪，用 Tab 缩进的那几行就留在原处
+        indented.tabStops = style.tabStops.map { NSTextTab(textAlignment: $0.alignment, location: $0.location + indent.first) }
+        if indentStyles.count > 256 { indentStyles.removeAll() }
+        indentStyles[indent] = indented
+        return indented
     }
 
     private func alertColor(for kind: GitHubAlertKind) -> UIColor {

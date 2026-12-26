@@ -73,6 +73,14 @@ extension WindowModel {
         tabs = newOrder.compactMap { tabByID[$0] }
     }
 
+    /// 挪到第 `index` 位（从 0 数），总览里拖动卡片用。
+    func placeTab(_ id: UUID, at index: Int) {
+        let tabByID = Dictionary(tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let order = TabListLogic.placing(id, at: index, in: tabs.map(\.id))
+        guard order != tabs.map(\.id) else { return }
+        tabs = order.compactMap { tabByID[$0] }
+    }
+
     /// ⌃Tab、⌃⇧Tab：循环切换相邻标签页。
     func selectAdjacentTab(offset: Int) {
         guard tabs.count > 1 else { return }

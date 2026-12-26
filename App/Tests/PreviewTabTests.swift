@@ -1111,43 +1111,6 @@ final class PreviewTabTests: XCTestCase {
         }
     }
 
-    /// 横屏时滚动条贴着屏幕边，和Safari一样，只有正文避开刘海那一侧的安全区。预览、编辑区一致；
-    /// 建立时就有安全区、转屏后才有，都一样。量的是滚动条实际画在哪儿：系统可能自己再加安全区，看设置的值看不出来。
-    func testScrollIndicatorsHugTheScreenEdgeBesideTheNotch() async throws {
-        let env = try await makeEnvironment()
-        env.first.openFile(env.docA, display: .preview)
-        let session = try XCTUnwrap(env.first.documentSession(for: env.docA))
-        try await waitUntil { session.isLoaded }
-        let window = try host(env.first, sideInsets: 62)
-        defer { window.isHidden = true }
-        let web = try await waitForPreview(in: window, containing: "甲文第1段")
-        let editor = try XCTUnwrap(Self.first(UITextView.self, in: window), "只看预览时编辑区也在")
-
-        for inset in [62.0, 40] {
-            window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
-            // 正文离安全区至少16点，多出来的不到半个字（整数个汉字宽，剩下的平分到两侧）
-            var padding = 0.0
-            let expected = inset + 15.5...inset + 25, deadline = Date().addingTimeInterval(5)
-            while !(expected ~= padding), Date() < deadline {
-                // 只改安全区、窗口大小不变，SwiftUI偶尔不重新量，催它排一次（真转屏时大小会变）
-                window.rootViewController?.view.setNeedsLayout()
-                window.layoutIfNeeded()
-                try await Task.sleep(for: .milliseconds(100))
-                let raw = try await web.callAsyncJavaScript(
-                    "return parseFloat(getComputedStyle(document.getElementById('content')).paddingRight)",
-                    arguments: [:], in: nil, contentWorld: .page
-                )
-                padding = (raw as? NSNumber)?.doubleValue ?? 0
-            }
-            XCTAssertTrue(expected ~= padding, "预览的正文照旧避开安全区\(inset)，实际空了\(padding)")
-            XCTAssertGreaterThanOrEqual(editor.textContainerInset.right, inset, "编辑区的正文照旧避开安全区")
-            for (name, view) in [("预览", web.scrollView), ("编辑区", editor)] as [(String, UIScrollView)] {
-                let gap = try await indicatorGap(in: view)
-                XCTAssertLessThan(gap, 10, "\(name)的滚动条要贴着屏幕边，安全区\(inset)")
-            }
-        }
-    }
-
     /// 「远程图片和媒体」只存本机：重开App还在，不进同步的那一份（一台设备上放宽了，别的设备不跟着放宽）。
     func testRemoteMediaSettingIsKeptLocally() throws {
         let suite = "mdmde.remoteMedia.\(UUID().uuidString)"
@@ -1237,16 +1200,14 @@ final class PreviewTabTests: XCTestCase {
         (1...300).map { "\(mark)文第\($0)段，用来把预览撑长。" }.joined(separator: "\n\n") + "\n"
     }
 
-    /// `sideInsets`：左右各多出这么宽的安全区，当作横屏的刘海。
-    private func host(_ model: WindowModel, sideInsets: CGFloat = 0) throws -> UIWindow {
-        try host(CurrentTabHost(model: model).environment(model), sideInsets: sideInsets)
+    private func host(_ model: WindowModel) throws -> UIWindow {
+        try host(CurrentTabHost(model: model).environment(model))
     }
 
-    private func host(_ view: some View, sideInsets: CGFloat = 0) throws -> UIWindow {
+    private func host(_ view: some View) throws -> UIWindow {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(rootView: view)
-        window.rootViewController?.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: sideInsets, bottom: 0, right: sideInsets)
         window.makeKeyAndVisible()
         return window
     }
@@ -1350,18 +1311,6 @@ final class PreviewTabTests: XCTestCase {
             if let match = first(type, in: sub) { return match }
         }
         return nil
-    }
-
-    /// 竖直滚动条离滚动视图右边缘多远。滚动条是滚动视图里又细又长、靠右的那个子视图。
-    private func indicatorGap(in view: UIScrollView, file: StaticString = #filePath, line: UInt = #line) async throws -> CGFloat {
-        var bar: CGRect?
-        try await waitUntil(file: file, line: line) {
-            // 滚动条过一会儿就淡出，还没找到就接着闪
-            view.flashScrollIndicators()
-            bar = view.subviews.map(\.frame).first { $0.width > 0 && $0.width < 12 && $0.height > 30 && $0.midX > view.bounds.midX }
-            return bar != nil
-        }
-        return view.bounds.maxX - (try XCTUnwrap(bar, file: file, line: line)).maxX
     }
 }
 

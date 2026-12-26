@@ -41,7 +41,8 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIHostingController<AnyView> {
         let controller = UIHostingController(rootView: makeRootView())
-        controller.safeAreaRegions = []
+        // 上下的安全区由列表自己忽略，卡片离边多远从屏幕边算起（`cardMargins`）；留着左右的，横屏时系统才会让滚动条避开刘海
+        controller.safeAreaRegions = .container
         controller.overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
         controller.view.backgroundColor = .systemGroupedBackground
         registerProvider(for: controller)

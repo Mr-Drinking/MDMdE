@@ -64,7 +64,7 @@ extension WindowModel {
             clearTextSearch()
             return
         }
-        isSearchingText = true
+        searchingText = needle
         textSearchTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
@@ -79,15 +79,21 @@ extension WindowModel {
         for await report in TextSearch.reports(for: needle, in: texts.sources, reading: texts.read) {
             guard !Task.isCancelled else { return }
             searchedText = needle
-            searchHits = report.hits.map { TextHit(path: store.currentPath($0.path, since: names), lineNumber: $0.lineNumber, line: $0.line) }
+            searchHits = report.hits.map { $0.moved(to: store.currentPath($0.path, since: names)) }
             searchUnread = report.unread + texts.skipped
+            didSearchStopEarly = report.hits.count >= TextSearch.limit
         }
-        if !Task.isCancelled { isSearchingText = false }
+        if !Task.isCancelled { searchingText = nil }
+    }
+
+    /// 查到一半文稿改名、删掉了，重新查：下一次交出来的还是开始查时的名字，会把旧的几行放回来。
+    func restartTextSearchIfRunning() {
+        if let searchingText { updateTextSearchQuery(searchingText) }
     }
 
     /// 全文搜索哪些没查到，各一句。还在查的、找够数就停了的，数不全，不说。
     var textSearchGaps: [String] {
-        guard !isSearchingText, searchHits.count < TextSearch.limit else { return [] }
+        guard !isSearchingText, !didSearchStopEarly else { return [] }
         let stages = store.unlistedStages
         // iCloud看冻没冻结：从没用过iCloud云盘的设备也答`unavailable`，不能每次搜索都提它
         let isFolderUnreadable = stages.contains { $0.value == .incomplete || $0.value == .unavailable && $0.key != .iCloud }
@@ -103,7 +109,8 @@ extension WindowModel {
         searchHits = []
         searchUnread = 0
         searchedText = ""
-        isSearchingText = false
+        didSearchStopEarly = false
+        searchingText = nil
     }
 
     @discardableResult

@@ -170,6 +170,8 @@ private struct AddressCapsule: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { collapsedLabelWidth = $0 }
             }
             .overlay { capsule }
+            // 正在编辑时转屏，窄顶栏换成宽的，这颗是新建的：标签一开始就不显示，不然叠在输入的字上。键盘由旧的那个输入框交过来
+            .onAppear { if model.isAddressEditing { isLabelFaded = true } }
             .onChange(of: model.isAddressEditing) { _, isEditing in
                 if isEditing { openField() } else {
                     isFieldActive = false
@@ -321,20 +323,10 @@ private struct AddressCapsule: View {
                 }
             )
             .frame(maxWidth: .infinity, minHeight: 38)
-
-            if !model.addressQuery.isEmpty {
-                Button { model.addressQuery = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 17))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除文本")
-            }
         }
-        .padding(.horizontal, Self.labelPadding)
+        .padding(.leading, Self.labelPadding)
+        // 清空按钮是输入框自带的，图标离框边 5pt。这样离胶囊边 16pt，和左边的放大镜一样，也和 Safari 一样
+        .padding(.trailing, 11)
     }
 
     private func idleContent(collapse: CGFloat, frame: VisualFrame?, isEditing: Bool) -> some View {
@@ -522,6 +514,7 @@ private struct AutoSelectTextField: UIViewRepresentable {
         field.autocorrectionType = .no
         field.spellCheckingType = .no
         field.returnKeyType = .go
+        field.clearButtonMode = .always
         field.placeholder = placeholder
         field.text = text
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -533,7 +526,7 @@ private struct AutoSelectTextField: UIViewRepresentable {
         context.coordinator.parent = self
         if field.placeholder != placeholder { field.placeholder = placeholder }
         if text.isEmpty && !(field.text ?? "").isEmpty {
-            // 用户点清除按钮时若处于中文输入法组字态，先取消组字再清空，避免拼音残留
+            // 外面清空的（搜索开着时又按 ⌘L）。正在组字就先取消组字，避免拼音残留；自带的清空按钮不走这里
             if field.markedTextRange != nil {
                 field.unmarkText()
             }
@@ -576,14 +569,38 @@ private struct AutoSelectTextField: UIViewRepresentable {
 }
 
 /// 外接键盘按 Esc 退出地址栏（审计第十节第 7 部分）。
+/// 打着字转屏、拖窗口边，窄顶栏和宽顶栏互换，输入框也换了一个：旧的带着键盘离开窗口时，当场交给新的，键盘不掉，光标在字的后面。
+/// 键盘已经收起来的不交。
 final class EscapableTextField: UITextField {
     var onEscape: (() -> Void)?
     var onMoveToWindow: (() -> Void)?
+    /// 刚在哪个窗口里失去焦点。系统先让它失去焦点，再把它移出窗口，中间不隔别的事
+    private weak var windowLeftWithFocus: UIWindow?
+    /// 旧的先走、新的还没进来：这个窗口的键盘等人接。新的在同一轮里进来（iOS 27.3 模拟器上隔约 1 毫秒），过了就不算
+    private static weak var windowAwaitingField: UIWindow?
+
+    override func resignFirstResponder() -> Bool {
+        windowLeftWithFocus = isFirstResponder ? window : nil
+        DispatchQueue.main.async { [weak self] in self?.windowLeftWithFocus = nil }
+        return super.resignFirstResponder()
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil {
+        if let window {
+            if window === Self.windowAwaitingField {
+                Self.windowAwaitingField = nil
+                becomeFirstResponder()
+            }
             onMoveToWindow?()
+        } else if let old = windowLeftWithFocus {
+            func find(in view: UIView) -> EscapableTextField? {
+                view as? EscapableTextField ?? view.subviews.lazy.compactMap(find).first
+            }
+            if let next = find(in: old) { next.becomeFirstResponder() } else {
+                Self.windowAwaitingField = old
+                DispatchQueue.main.async { Self.windowAwaitingField = nil }
+            }
         }
     }
 
@@ -629,7 +646,7 @@ struct QuickOpenOverlay: View {
         List {
             switch resolution {
             case .document(let path):
-                Section("路径直达") {
+                Section {
                     Button {
                         model.endAddressEditing()
                         model.openFile(path)
@@ -661,7 +678,7 @@ struct QuickOpenOverlay: View {
                 }
 
             case .folder(let folder):
-                Section("路径直达") {
+                Section {
                     Button {
                         model.endAddressEditing()
                         model.revealInFileTree(folder, usesSidebar: usesSidebar)
@@ -690,7 +707,7 @@ struct QuickOpenOverlay: View {
 
             case .notFound:
                 if let newPath = suggestedNew {
-                    Section("路径不存在") {
+                    Section {
                         Button {
                             model.endAddressEditing()
                             model.createDocumentAtFullPath(newPath)
@@ -727,18 +744,22 @@ struct QuickOpenOverlay: View {
                 }
 
                 if !model.recent.isEmpty {
-                    Section("最近打开") {
+                    Section {
                         ForEach(model.recent, id: \.self) { path in
                             DocumentRow(path: path) {
                                 model.endAddressEditing()
                                 model.openFile(path)
                             }
                         }
+                    } header: {
+                        Text("最近打开")
+                            .foregroundStyle(Color.primary)
+                            .listRowInsets(.leading, StartPageView.headingIndent)
                     }
                 }
             } else if activeMode == .files {
                 let matches = model.searchFiles(searchNeedle)
-                Section("匹配文件（\(matches.count)）") {
+                Section {
                     if matches.isEmpty {
                         Text("没有匹配的文件")
                             .font(.subheadline)
@@ -751,54 +772,29 @@ struct QuickOpenOverlay: View {
                             }
                         }
                     }
+                } header: {
+                    ResultsHeader(count: "已找到\(matches.count)项")
                 }
             } else {
                 let hits = model.searchHits
                 Section {
-                    HStack {
-                        if model.isSearchingText {
-                            ProgressView()
-                            Text("正在查找…")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Text(hits.count >= TextSearch.limit ? "找到\(TextSearch.limit)处以上" : "找到\(hits.count)处")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                } footer: {
-                    // 放在上面这一节：排在结果后面，要滚到底才看得见
-                    let gaps = model.textSearchGaps
-                    if !gaps.isEmpty { Text(gaps.joined(separator: "\n")) }
-                }
-
-                Section("正文") {
                     if hits.isEmpty && !model.isSearchingText {
                         Text("没有找到“\(searchNeedle)”")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(hits) { hit in
-                            Button {
+                            DocumentRow(path: hit.path, excerpt: hit.excerpt) {
                                 model.endAddressEditing()
                                 model.openFile(hit.path, atOneBasedLine: hit.lineNumber)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(hit.line)
-                                        .font(.subheadline)
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(2)
-                                    Text("\(model.displayPath(of: hit.path)) · 第\(hit.lineNumber)行")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.head)
-                                }
                             }
-                            .buttonStyle(.plain)
                         }
                     }
+                } header: {
+                    ResultsHeader(
+                        count: "已找到\(hits.count)项" + (model.didSearchStopEarly ? "以上" : ""),
+                        isSearching: model.isSearchingText, gaps: model.textSearchGaps
+                    )
                 }
             }
         }
@@ -819,6 +815,32 @@ struct QuickOpenOverlay: View {
                 model.updateTextSearchQuery(searchNeedle)
             }
         }
+    }
+}
+
+/// 结果上面那一条：右边写找到几项，左边不写名称（作者定）。
+private struct ResultsHeader: View {
+    let count: String
+    var isSearching = false
+    /// 哪些没查到，各一句。写在这里，排在结果后面要滚到底才看得见。
+    var gaps: [String] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                if isSearching { ProgressView().controlSize(.small) }
+                Text(isSearching ? "正在查找…" : count)
+                    .font(.subheadline)
+            }
+            if !gaps.isEmpty {
+                Text(gaps.joined(separator: "\n"))
+                    .font(.footnote)
+            }
+        }
+        .fontWeight(.regular)
+        .foregroundStyle(Color.secondary)
+        .listRowInsets(.horizontal, StartPageView.headingIndent)
     }
 }
 

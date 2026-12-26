@@ -23,16 +23,71 @@ final class TextSearchTests: XCTestCase {
         return last
     }
 
+    /// 「路径 行号 显示的一截」，命中的字放在方括号里。
+    private static func described(_ hit: TextSearch.Hit) -> String { "\(hit.path) \(hit.lineNumber) \(marked(hit.excerpt))" }
+
+    private static func marked(_ excerpt: TextSearch.Excerpt) -> String {
+        var text = "", end = excerpt.text.startIndex
+        for match in excerpt.matches {
+            text += excerpt.text[end..<match.lowerBound] + "[" + excerpt.text[match] + "]"
+            end = match.upperBound
+        }
+        return text + excerpt.text[end...]
+    }
+
+    /// 只显示一行：命中的字要露在前头，标出来的正是它。
+    func testExcerptKeepsTheMatchInSight() {
+        let far = String(repeating: "前", count: 50)
+        for (what, line, needle, expected) in [
+            ("整行放得下，不截", "今天吃苹果", "苹果", "今天吃[苹果]"),
+            ("行首的空白不要", "\t    苹果和梨", "苹果", "[苹果]和梨"),
+            ("前面刚好 8 个汉字，不截", "一二三四五六七八苹果", "苹果", "一二三四五六七八[苹果]"),
+            ("多一个字就截", "一二三四五六七八九苹果", "苹果", "…二三四五六七八九[苹果]"),
+            ("离得很远", far + "苹果，好吃", "苹果", "…" + String(repeating: "前", count: 8) + "[苹果]，好吃"),
+            ("同一截里的都标", far + "苹果和青苹果", "苹果", "…" + String(repeating: "前", count: 8) + "[苹果]和青[苹果]"),
+            ("不分大小写，照原文写", "An Apple and an APPLE", "apple", "An [Apple] and an [APPLE]"),
+            ("不从英文单词中间开始", "The understanding of a red apple", "apple", "…of a red [apple]"),
+            ("命中的就在一个长单词里，只好从中间开始", "supercalifragilisticexpialidocious", "docious", "…agilisticexpiali[docious]"),
+            ("省略号不算命中", far + "等等…苹果…", "…", "…" + String(repeating: "前", count: 6) + "等等[…]苹果[…]"),
+            ("表情不拆开", String(repeating: "👨‍👩‍👧", count: 20) + "苹果", "苹果", "…" + String(repeating: "👨‍👩‍👧", count: 8) + "[苹果]"),
+            ("行首的组合表情，搜它的后半个", "👩‍💻 程序员", "💻", "[👩‍💻] 程序员"),
+            ("行首有空格的也一样", "  👨‍👩‍👧苹果", "👩", "[👨‍👩‍👧]苹果"),
+            ("一个表情里有两个，只标一次", "👩‍❤️‍👩 好", "👩", "[👩‍❤️‍👩] 好"),
+            ("旗子、带肤色的", "🇨🇳👍🏽好", "🏽", "🇨🇳[👍🏽]好"),
+        ] {
+            let excerpt = TextSearch.Excerpt(of: line[...], finding: needle)
+            XCTAssertEqual(excerpt.map(Self.marked), expected, what)
+        }
+        XCTAssertNil(TextSearch.Excerpt(of: "梨", finding: "苹果"))
+        // 几万字的一段只留一截，后面也有省略号
+        let long = TextSearch.Excerpt(of: "苹果" + String(repeating: "后", count: 50_000), finding: "苹果")
+        XCTAssertEqual(long?.text, "苹果" + String(repeating: "后", count: TextSearch.Excerpt.countAfter) + "…")
+    }
+
+    /// 随便什么字拼在一起都不越界；找不找得到和系统的「包含」一样，标出来的不重叠、都在这一截里。
+    func testExcerptOfRandomTextStaysInBounds() {
+        let pieces = ["苹果", "a", "B", " ", "\t", "👩", "\u{200D}", "💻", "❤️", "🇨", "🇳", "👍", "🏽", "e", "\u{301}", "…", "กำ", "ำ", "ക്ഷ", "ß", "İ", "ﬁ", "，", "**"]
+        var random = SeededGenerator(seed: 20261226)
+        for _ in 0..<20_000 {
+            func text(_ count: ClosedRange<Int>) -> String { (0..<Int.random(in: count, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined() }
+            let line = text(0...30), needle = text(1...2)
+            let excerpt = TextSearch.Excerpt(of: line[...], finding: needle)
+            XCTAssertEqual(excerpt != nil, line.localizedCaseInsensitiveContains(needle), "\(line.debugDescription) 搜 \(needle.debugDescription)")
+            guard let excerpt else { continue }
+            XCTAssertFalse(excerpt.matches.isEmpty, "\(line.debugDescription) 搜 \(needle.debugDescription)")
+            for (one, next) in zip(excerpt.matches, excerpt.matches.dropFirst()) { XCTAssertLessThanOrEqual(one.upperBound, next.lowerBound) }
+            _ = Self.marked(excerpt)
+        }
+    }
+
     func testHitsComeInPathOrderFromOpenAndSavedDocuments() async {
         let onDisk = ["乙/2.md": "苹果\n梨\n青苹果", "乙/10.md": "苹果"]
         let list = [DocumentSweep.Source(path: "甲.md", text: "梨\nApple 苹果")] + sources(["乙/10.md", "乙/2.md", "读不出.md"])
         var last: [TextSearch.Hit] = []
         for await report in TextSearch.reports(for: "苹果", in: list, reading: { onDisk[$0] }) { last = report.hits }
-        XCTAssertEqual(last, [
-            .init(path: "甲.md", lineNumber: 2, line: "Apple 苹果"),
-            .init(path: "乙/2.md", lineNumber: 1, line: "苹果"), .init(path: "乙/2.md", lineNumber: 3, line: "青苹果"),
-            .init(path: "乙/10.md", lineNumber: 1, line: "苹果"),
-        ].sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending })
+        XCTAssertEqual(last.map(Self.described), [
+            ("甲.md", "2 Apple [苹果]"), ("乙/2.md", "1 [苹果]"), ("乙/2.md", "3 青[苹果]"), ("乙/10.md", "1 [苹果]"),
+        ].sorted { $0.0.localizedStandardCompare($1.0) == .orderedAscending }.map { "\($0) \($1)" })
         var english: [TextSearch.Hit] = []
         for await report in TextSearch.reports(for: "APPLE", in: list, reading: { onDisk[$0] }) { english = report.hits }
         XCTAssertEqual(english.map(\.lineNumber), [2])
@@ -47,7 +102,8 @@ final class TextSearchTests: XCTestCase {
         }
         var last = TextSearch.Report()
         for await report in TextSearch.reports(for: "苹果", in: sources(missing + ["b/1.md", "b/最后.md"]), reading: read) { last = report }
-        XCTAssertEqual(last, .init(hits: [.init(path: "b/1.md", lineNumber: 1, line: "苹果")], unread: missing.count + 1))
+        XCTAssertEqual(last.hits.map(Self.described), ["b/1.md 1 [苹果]"])
+        XCTAssertEqual(last.unread, missing.count + 1)
         // 都读得出的，一篇也不报
         for await report in TextSearch.reports(for: "苹果", in: sources(["b/1.md"]), reading: read) { last = report }
         XCTAssertEqual(last.unread, 0)

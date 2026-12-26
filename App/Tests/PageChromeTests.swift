@@ -250,6 +250,34 @@ final class PageChromeTests: SwipeTestCase {
         }
     }
 
+    /// 打着字转屏、拖窗口边，窄顶栏和宽顶栏互换，地址框也换了一个：键盘还在，打的字也在，换回来也一样。
+    func testRotatingWhileSearchingKeepsTheKeyboard() async throws {
+        let app = try await openInAWindow(.phone), win = app.win
+        func field() -> UITextField? {
+            func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+            return app.window.rootViewController.flatMap { all($0.view).lazy.compactMap { $0 as? UITextField }.first { $0.isFirstResponder } }
+        }
+        win.beginAddressEditing()
+        try await waitUntil("输入框要到键盘") { win.isSearchPageShown && field() != nil }
+        win.addressQuery = "苹果"
+        var before = try XCTUnwrap(field())
+        for layout in [Layout.landscape, .phone] {
+            resize(app.window, to: layout)
+            try await waitUntil("换上另一套顶栏，键盘还在：\(layout)") { field().map { $0 !== before } == true }
+            before = try XCTUnwrap(field())
+            XCTAssertEqual(before.text, "苹果")
+            XCTAssertEqual(before.selectedTextRange?.isEmpty, true, "没有全选，接着打不会换掉前面的")
+        }
+        // 往下滑结果把键盘收了，再转屏也不弹回来
+        before.resignFirstResponder()
+        try await Task.sleep(for: .milliseconds(100))
+        resize(app.window, to: .landscape)
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertNil(field(), "键盘自己弹回来了")
+        win.endAddressEditing()
+        try await waitUntil("搜索页收走") { !win.isSearchPageShown }
+    }
+
     /// SwiftUI放动画时在它自己的线程上取色（长按标签条的一格，灰底淡入）。跟着深浅色变的颜色不在主线程上也取得到，不闪退。
     func testColorsResolveOffTheMainThread() async {
         let colors = [

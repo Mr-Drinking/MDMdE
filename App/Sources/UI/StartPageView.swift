@@ -76,8 +76,8 @@ struct StartPageView: View {
     /// 自己画的卡片（总览里的替身、文稿统计）的圆角：和 iOS 27 分组列表的分区一样大，连续曲率。
     static let cardCornerRadius: CGFloat = 26
 
-    /// 大标题、标语和各分区的标题离卡片左边多远。都用这一个，左边对齐成一条线（作者定）。
-    private static let headingIndent: CGFloat = 4
+    /// 大标题、标语和各分区的标题离卡片边多远，搜索页也用。都用这一个，左边对齐成一条线（作者定）。
+    static let headingIndent: CGFloat = 4
 
     /// 起始页、搜索结果的卡片怎么摆。`safeArea`：左右的安全区（横屏刘海、iPad 浮动边栏）；`width`：去掉它们以后的宽度。最宽 720pt，再宽就居中。
     static func cardMargins(in width: CGFloat, safeArea: EdgeInsets, isRegularWidth: Bool) -> EdgeInsets {
@@ -237,6 +237,8 @@ struct DocumentRow: View {
     var showsStar = false
     /// 名称、图标和星标都用次要颜色（找不到的、iCloud 用不了的）。
     var isDimmed = false
+    /// 搜到的那一截正文，写在名称下面。
+    var excerpt: TextSearch.Excerpt?
     let action: () -> Void
     @Environment(WindowModel.self) private var model
 
@@ -244,7 +246,7 @@ struct DocumentRow: View {
         Button(action: action) {
             PageListLabel(
                 title: WorkspacePath.name(of: path), folder: model.displayParent(of: path),
-                symbol: isFolder ? "folder.fill" : "doc.text", isFolder: isFolder, showsStar: showsStar, isDimmed: isDimmed
+                symbol: isFolder ? "folder.fill" : "doc.text", isFolder: isFolder, showsStar: showsStar, isDimmed: isDimmed, excerpt: excerpt
             )
         }
         .anchoredContextMenu { anchor in
@@ -259,11 +261,11 @@ struct DocumentRow: View {
 }
 
 private extension View {
-    /// 文稿那一行上下各留 10pt，每行高 60pt，照「备忘录」（作者定）。系统默认各留 15pt。
+    /// 文稿那一行上下各留 10pt，两行字高 60pt、带正文的三行高 80pt，照「备忘录」（作者定）。系统默认各留 15pt。
     func documentRowInsets() -> some View { listRowInsets(.vertical, 10) }
 }
 
-/// 一行的样子：图标、名称，下面一行灰色的文件夹图标加所在文件夹（照「备忘录」列表）。
+/// 一行的样子：图标、名称，下面一行灰色的文件夹图标加所在文件夹，搜正文时中间再有一行命中的字（照「备忘录」列表、搜索结果）。
 private struct PageListLabel: View {
     let title: String
     let folder: String?
@@ -271,6 +273,8 @@ private struct PageListLabel: View {
     var isFolder = false
     var showsStar = false
     var isDimmed = false
+    var excerpt: TextSearch.Excerpt?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Label {
@@ -280,6 +284,13 @@ private struct PageListLabel: View {
                     Text(title)
                         .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                         .lineLimit(1)
+                    if let excerpt {
+                        // 字调到辅助功能那几档，一行放不下几个字，命中的字会露不出来
+                        Text(highlighted(excerpt))
+                            .font(.subheadline)
+                            .foregroundStyle(Color.secondary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+                    }
                     if let folder, !folder.isEmpty {
                         Label(folder, systemImage: "folder")
                             .labelStyle(InlineFolderLabelStyle())
@@ -301,6 +312,19 @@ private struct PageListLabel: View {
             Image(systemName: symbol)
                 .foregroundStyle(isFolder && !isDimmed ? Color.accentColor : Color.secondary)
         }
+    }
+
+    /// 命中的字加粗、用强调色。
+    private func highlighted(_ excerpt: TextSearch.Excerpt) -> AttributedString {
+        var text = AttributedString(), end = excerpt.text.startIndex
+        for match in excerpt.matches {
+            var found = AttributedString(excerpt.text[match])
+            found.font = .subheadline.weight(.semibold)
+            found.foregroundColor = .accentColor
+            text += AttributedString(excerpt.text[end..<match.lowerBound]) + found
+            end = match.upperBound
+        }
+        return text + AttributedString(excerpt.text[end...])
     }
 }
 

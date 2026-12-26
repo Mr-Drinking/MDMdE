@@ -85,8 +85,9 @@ extension WindowModel {
         for i in recentlyClosed.indices { recentlyClosed[i].rewriteDocumentPaths(rewritten) }
         if let mappedLast = rewritten(lastOpenedFolder) { lastOpenedFolder = mappedLast }
         if searchHits.contains(where: { rewritten($0.path) != nil }) {
-            searchHits = searchHits.map { TextHit(path: rewritten($0.path) ?? $0.path, lineNumber: $0.lineNumber, line: $0.line) }
+            searchHits = searchHits.map { $0.moved(to: rewritten($0.path) ?? $0.path) }
         }
+        restartTextSearchIfRunning()
         if let highlight = fileTreeHighlight, let next = rewritten(highlight) { fileTreeHighlight = next }
         rewriteDialogs(rewritten)
         if let item = fileClipboard, let next = rewritten(item.path) {
@@ -142,6 +143,7 @@ extension WindowModel {
         if let item = fileClipboard, matches(item.path) { clearFileClipboard() }
         if matches(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
         if searchHits.contains(where: { matches($0.path) }) { searchHits.removeAll { matches($0.path) } }
+        restartTextSearchIfRunning()
     }
 
     func clearSessionBindings(for ids: Set<SessionID>) {

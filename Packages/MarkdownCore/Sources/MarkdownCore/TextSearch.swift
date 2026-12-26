@@ -11,13 +11,59 @@ public enum TextSearch {
         public let path: String
         /// 从 1 数起。
         public let lineNumber: Int
-        public let line: String
+        public let excerpt: Excerpt
         public var id: String { "\(path)#\(lineNumber)" }
 
-        public init(path: String, lineNumber: Int, line: String) {
-            self.path = path
-            self.lineNumber = lineNumber
-            self.line = line
+        /// 文稿改名、挪走以后的同一处。
+        public func moved(to path: String) -> Hit { Hit(path: path, lineNumber: lineNumber, excerpt: excerpt) }
+    }
+
+    /// 命中的那一行里拿来显示的一截。只显示一行，命中的字太靠后时把前面截掉，让它露出来。
+    public struct Excerpt: Equatable, Sendable {
+        public let text: String
+        /// `text` 里命中的字，按先后排，不重叠。
+        public let matches: [Range<String.Index>]
+
+        /// 命中的字前面最多留多宽，汉字算 2，西文算 1：最窄的手机上一行约 34。
+        static let widthBefore = 16
+        /// 后面最多留几个字：一段就是一行，长的有几万字，界面不用全排一遍。
+        static let countAfter = 120
+
+        /// 这一行里没有这个词时为空。不分大小写。
+        init?(of line: Substring, finding needle: String) {
+            guard let found = line.range(of: needle, options: .caseInsensitive, locale: .current) else { return nil }
+            // 命中的可能是组合表情的后半个（👩‍💻里的💻），按整个算
+            let first = line.rangeOfComposedCharacterSequences(for: found)
+            // 往前数只在这一截里走：在整行里数，不在字的边界上时会退过行首，闪退
+            let before = line[..<first.lowerBound]
+            let lineStart = before.firstIndex { !$0.isWhitespace } ?? before.endIndex
+            var start = before.endIndex, width = 0
+            while start > lineStart {
+                let previous = before.index(before: start)
+                width += before[previous].isASCII ? 1 : 2
+                if width > Self.widthBefore { break }
+                start = previous
+            }
+            if start > lineStart {
+                // 不从一个英文单词中间开始
+                func isWord(_ character: Character) -> Bool { character.isASCII && (character.isLetter || character.isNumber) }
+                if isWord(before[before.index(before: start)]), let end = before[start...].firstIndex(where: { !isWord($0) }) { start = end }
+                start = before[start...].firstIndex { !$0.isWhitespace } ?? before.endIndex
+            }
+            let end = line.index(first.upperBound, offsetBy: Self.countAfter, limitedBy: line.endIndex) ?? line.endIndex
+            let head = start > lineStart ? "…" : "", tail = end < line.endIndex ? "…" : ""
+            let text = head + line[start..<end] + tail
+            self.text = text
+
+            // 省略号是另加的，不算命中
+            var matches: [Range<String.Index>] = [], rest = text.index(text.startIndex, offsetBy: head.count)
+            let last = text.index(text.endIndex, offsetBy: -tail.count)
+            while rest < last, let match = text.range(of: needle, options: .caseInsensitive, range: rest..<last, locale: .current) {
+                let whole = text.rangeOfComposedCharacterSequences(for: match)
+                matches.append(whole)
+                rest = whole.upperBound
+            }
+            self.matches = matches
         }
     }
 
@@ -53,7 +99,7 @@ public enum TextSearch {
     /// 正文里有这个词的各行，不分大小写。
     static func matches(for needle: String, in text: String, at path: String) -> [Hit] {
         text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated().compactMap { index, line in
-            line.localizedCaseInsensitiveContains(needle) ? Hit(path: path, lineNumber: index + 1, line: String(line)) : nil
+            Excerpt(of: line, finding: needle).map { Hit(path: path, lineNumber: index + 1, excerpt: $0) }
         }
     }
 }

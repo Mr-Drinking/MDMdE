@@ -164,6 +164,49 @@ final class MainThreadTests: XCTestCase {
         XCTAssertTrue(window.submitAddress("% 会议", usesSidebar: false))
     }
 
+    /// 查到一半，已经列出来的一篇改了名、删掉了：剩下的查完以后，旧名字不回来。
+    func testRenamingOrDeletingAHitWhileStillSearching() async throws {
+        for isDeleting in [false, true] {
+            let env = try makeEnvironment(), window = env.window
+            let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            let release = await hold(try XCTUnwrap(env.store.url(for: paths[0])))
+            window.updateTextSearchQuery("#")
+            try await waitUntil { window.searchHits.map(\.path) == [paths[1]] }
+            if isDeleting {
+                window.requestDelete([paths[1]])
+                window.confirmDelete(try XCTUnwrap(window.pendingDeleteRequest))
+            } else {
+                window.rename(path: paths[1], to: "改名.md")
+            }
+            let left = isDeleting ? [] : [WorkspacePath.parent(of: paths[1]) + "/改名.md"]
+            try await waitUntil { window.searchHits.map(\.path) == left }
+            XCTAssertTrue(window.isSearchingText)
+            release.signal()
+            try await waitUntil { !window.isSearchingText }
+            XCTAssertEqual(Set(window.searchHits.map(\.path)), Set(left + [paths[0]]), isDeleting ? "删掉" : "改名")
+        }
+    }
+
+    /// 找够数就停了，再删掉列出来的一篇：后面的还是没有查，不能当成全找完了。
+    func testDeletingAHitDoesNotMakeAStoppedSearchComplete() async throws {
+        let many = Array(repeating: "苹果", count: TextSearch.limit - 1).joined(separator: "\n")
+        let env = try makeEnvironment(texts: [many, many]), window = env.window
+        window.updateTextSearchQuery("苹果")
+        try await waitUntil { !window.isSearchingText }
+        XCTAssertEqual(window.searchHits.count, TextSearch.limit)
+        XCTAssertTrue(window.didSearchStopEarly)
+        window.requestDelete([try XCTUnwrap(window.searchHits.last).path])
+        window.confirmDelete(try XCTUnwrap(window.pendingDeleteRequest))
+        try await waitUntil { window.searchHits.count == TextSearch.limit - 1 }
+        window.searchUnread = 3
+        XCTAssertTrue(window.didSearchStopEarly)
+        XCTAssertEqual(window.textSearchGaps, [], "数不全，不说")
+        // 换个词查完，又说得出了
+        window.updateTextSearchQuery("没有这个词")
+        try await waitUntil { !window.isSearchingText }
+        XCTAssertFalse(window.didSearchStopEarly)
+    }
+
     /// 查不到的词，上一个词的结果要换掉。
     func testWordWithoutHitsClearsTheList() async throws {
         let env = try makeEnvironment()

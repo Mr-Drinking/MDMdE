@@ -1578,6 +1578,15 @@ final class MDMdERegressionTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["已找到3项"].waitForExistence(timeout: 8))
         }
         search()
+        // 搜着的时候也能换一种搜法：换成文件名，`%`跟着去掉；再换回来，结果照旧
+        let scope = list.segmentedControls.firstMatch, field = app.textFields.firstMatch
+        XCTAssertTrue(scope.buttons["全部正文"].isSelected)
+        scope.buttons["文件名或路径"].tap()
+        XCTAssertTrue(app.staticTexts["没有匹配的文件"].waitForExistence(timeout: 4))
+        XCTAssertEqual(field.value as? String, "加粗")
+        snap("search-scope-files")
+        scope.buttons["全部正文"].tap()
+        XCTAssertTrue(app.staticTexts["已找到3项"].waitForExistence(timeout: 8))
         let collapsed = list.cells.count
         snap("search-hits-collapsed")
 

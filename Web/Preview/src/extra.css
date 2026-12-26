@@ -35,6 +35,12 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
 /* 编号靠右写在这块地方里（浏览器自己用等宽数字，点号对得齐）。三位数起两个字放不下，照这个列表里最长的编号加宽，仍是整数个字：
    1ch 是一位数字宽，多算一位给后面的点和空格；最长的有几位由 preview.js 数好填进来 */
 .markdown-body ol { padding-left: max(2 * var(--mdmde-han-width), round(up, (var(--mdmde-digits, 1) + 1) * 1ch, var(--mdmde-han-width))); }
+/* 待办的方框只有十几个像素，手指点不准：外面那一层往四周多接一圈点按，不占排版的地方。上下不碰到相邻的两项，左边不碰到上一级的方框，
+   右边不盖住字。GitHub 写在方框上的左右边距挪到这一层上，不然它的位置和方框对不上。
+   方框自己不能写 position: relative，写了 WebKit 会把点按区往右多伸十来个像素，后面是链接的就点不开了 */
+.markdown-body .task-box { position: relative; margin-inline: -1.4em .2em; -webkit-tap-highlight-color: transparent; }
+.markdown-body .task-box::before { content: ""; position: absolute; inset-block: calc(-.16em - 2px); inset-inline: -1em -.2em; }
+.markdown-body .task-box .task-list-item-checkbox { margin-inline: 0; }
 /* 中西文之间的间距：编辑器里由系统排版处理，网页要显式打开（Safari 18.4 起支持）。代码保持等宽对齐，不加间距。 */
 .markdown-body { text-autospace: normal; }
 .markdown-body pre, .markdown-body code, .markdown-body kbd, .markdown-body samp { text-autospace: no-autospace; }

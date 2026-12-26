@@ -1063,6 +1063,81 @@ for (const { markdown, reaches, misses } of JSON.parse(fs.readFileSync(new URL('
   assert.deepEqual(jumps, reaches, `${JSON.stringify(markdown)}：跳得到的应和表里一致`);
 }
 
+// ---- 10b. 待办的方框 ----
+// 哪一行有方框、勾没勾：同一张表，这里问预览，包测试 TaskListTests 拿它核对改的是源码里哪个字
+for (const marked of JSON.parse(fs.readFileSync(new URL('tasks.json', import.meta.url), 'utf8'))) {
+  const markdown = marked.replace(/[⟦⟧]/g, '');
+  const expected = marked.split(/\r\n|\r|\n/).flatMap((text, line) => [...text.matchAll(/⟦(.)⟧/g)].map(([, mark]) => [line, mark !== ' ']));
+  const shown = await page.evaluate(async (text) => {
+    await window.MDPreview.render(text);
+    return [...document.querySelectorAll('#content input')].map((box) => [Number(box.dataset.task), box.checked]).sort((a, b) => a[0] - b[0]);
+  }, markdown);
+  assert.deepEqual(shown, expected, `${JSON.stringify(markdown)}：方框在哪几行`);
+}
+
+const tasks = '正文\n\n- [ ] 甲\n- [x] 乙 `a`[丙](b.md)\n  - [ ] 丁\n\n<input type="checkbox" class="task-list-item-checkbox">\n';
+const boxes = () => page.evaluate(() => [...document.querySelectorAll('#content input')].map((box) => [box.disabled, box.checked]));
+await page.evaluate((text) => window.MDPreview.render(text, { serial: 7 }), tasks);
+assert.equal(await page.evaluate(() => document.documentElement.dataset.renderSerial), '7', 'App 靠它认出点的是哪一遍画的');
+assert.deepEqual(await boxes(), [[true, false], [true, true], [true, false], [true, false]], '没说能点以前都不能点');
+await page.evaluate(() => window.MDPreview.setTasksEnabled(true));
+assert.deepEqual(await boxes(), [[false, false], [false, true], [false, false], [true, false]], '用标签写的方框对不上源码，不能点');
+await page.evaluate(() => window.MDPreview.setTask(2, true));
+await page.evaluate(() => window.MDPreview.setTask(3, false));
+assert.deepEqual((await boxes()).map(([, checked]) => checked), [true, false, false, false]);
+await page.evaluate((text) => window.MDPreview.render(text), tasks);
+assert.deepEqual((await boxes()).map(([disabled]) => disabled), [false, false, false, true], '重画以后还能点');
+assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#content input[data-task]')].map((box) => box.getAttribute('aria-label'))), ['甲', '乙 a丙', '丁']);
+const odd = ["用 `grep 'foo$'` 找", '花 $& 元', '$$ 和 $` 和 $1', '<b>"粗"</b>'];
+const oddNames = await page.evaluate(async (lines) => {
+  await window.MDPreview.render(lines.map((line) => `- [ ] ${line}`).join('\n'));
+  return [...document.querySelectorAll('#content li')].map((item) => [item.querySelector('input[data-task]')?.getAttribute('aria-label'), item.textContent.trim()]);
+}, odd);
+assert.deepEqual(oddNames, ["用 grep 'foo$' 找", '花 $& 元', '$$ 和 $` 和 $1', '"粗"'].map((text) => [text, text]), '待办的字里有替换用的符号、引号、标签');
+await page.evaluate((text) => window.MDPreview.render(text), tasks);
+assert.equal(await page.evaluate((text) => window.MDPreview.toRichTextHtml(text).match(/<label|task-box|data-task|aria-label/), tasks), null, '拷贝成富文本时不带');
+
+// 包着的那一层不改排版；点按区比方框大，不和别的方框叠在一起，也不盖住后面的字：头一个字就是链接的，点它的左边沿还是打开链接。
+// 从右往左写的一样。在方框四周偏一点的地方点，收到的是它。自己写的 <label> 不受影响
+const layout = () => page.evaluate(() => [...document.querySelectorAll('#content li')].map((item) => {
+  const range = document.createRange();
+  const text = document.createTreeWalker(item, NodeFilter.SHOW_TEXT, (node) => (node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP)).nextNode();
+  range.selectNodeContents(text);
+  const [box, words] = [item.querySelector('input').getBoundingClientRect(), range.getBoundingClientRect()];
+  return [item.getBoundingClientRect().height, box.x, box.y, words.x, words.y].map((n) => Math.round(n * 10) / 10);
+}));
+for (const size of [13, 17, 25]) {
+  await page.evaluate((px) => window.MDPreview.setFontSize(px), size);
+  const wrapped = await layout();
+  const missed = await page.evaluate(() => [...document.querySelectorAll('#content input[data-task]')].flatMap((box) => {
+    const r = box.getBoundingClientRect();
+    const spots = { 正中: [r.x + r.width / 2, r.y + r.height / 2], 上: [r.x + r.width / 2, r.y - 4], 下: [r.x + r.width / 2, r.bottom + 4], 左: [r.x - 9, r.y + r.height / 2] };
+    return Object.entries(spots).filter(([, [x, y]]) => document.elementFromPoint(x, y)?.closest('label')?.control !== box).map(([name]) => `${box.dataset.task}${name}`);
+  }));
+  assert.deepEqual(missed, [], `字号${size}：这几处点不中方框`);
+  // 拆掉那一层，就是原来的样子
+  await page.evaluate(() => { for (const label of document.querySelectorAll('#content .task-box')) label.replaceWith(...label.childNodes); });
+  assert.deepEqual(wrapped, await layout(), `字号${size}：包了一层以后排版变了`);
+  await page.evaluate((text) => window.MDPreview.render(text), tasks);
+}
+for (const [size, dir] of [[13, 'ltr'], [17, 'ltr'], [25, 'ltr'], [17, 'rtl']]) {
+  const place = await page.evaluate(async ([px, direction]) => {
+    window.MDPreview.setFontSize(px);
+    await window.MDPreview.render(`<div dir="${direction}">\n\n- [ ] [甲乙丙](a.md)\n- [ ] <label>丁戊</label>\n\n</div>\n`);
+    const [link, own] = [document.querySelector('#content a'), [...document.querySelectorAll('#content label')].at(-1)];
+    const [first, second] = [...document.querySelectorAll('#content input[data-task]')].map((box) => box.getBoundingClientRect());
+    const [a, b] = [link.getBoundingClientRect(), own.getBoundingClientRect()];
+    const start = direction === 'ltr' ? a.left + 1 : a.right - 1;
+    return {
+      edge: document.elementFromPoint(start, a.y + a.height / 2) === link,
+      gaps: direction === 'ltr' ? [a.left - first.right, b.left - second.right] : [first.left - a.right, second.left - b.right],
+    };
+  }, [size, dir]);
+  assert.ok(place.edge, `字号${size}，${dir}：头一个字被方框的点按区盖住了`);
+  for (const gap of place.gaps) assert.ok(gap > 0 && gap < size, `字号${size}，${dir}：方框和字隔${gap}`);
+}
+await page.evaluate(() => { window.MDPreview.setFontSize(16); window.MDPreview.setTasksEnabled(false); });
+
 // ---- 11. 强调和 GitHub 一致：源码在 emphasis.test.mjs 里核对过，这里核对打包出来的 preview.js、links.js ----
 const { styled } = await import('../../../scripts/gen-github-fixtures.mjs');
 const styledCases = Object.values(JSON.parse(fs.readFileSync(

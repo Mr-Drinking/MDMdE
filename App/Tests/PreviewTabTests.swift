@@ -425,6 +425,110 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertFalse(model.canDeleteFromOutline(ofDocument: env.docA), "断开")
     }
 
+    /// 在预览里点待办的方框：源码里只改那一个字，方框跟着变，网页不重画；另一个窗口跟着换，能撤销，会存盘。
+    /// 正文刚改过、网页还没换上，或者不能改的，点了不动；网页换上了、能改了，照常能点。
+    func testTappingATaskInThePreviewChangesTheSource() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        let text = "第一段\n\n- [ ] 甲\n- [x] 乙\n", url = try XCTUnwrap(env.store.url(for: env.docA))
+        try Data(text.utf8).write(to: url)
+        model.openFile(env.docA, display: .preview)
+        let session = try await loadedSession(env.docA, in: model)
+        env.second.openFile(env.docA)
+        let peer = try XCTUnwrap(env.second.documentSession(for: env.docA))
+            .editorController(for: env.second.windowID, preferences: env.second.editorPreferences)
+        let window = try host(model)
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一段")
+
+        func run(_ script: String) async throws -> String? {
+            try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page) as? String
+        }
+        /// 网页上的方框，勾上的写 `x`，不能点的加括号
+        func waitForBoxes(_ expected: String, _ what: String, line: UInt = #line) async throws {
+            var shown: String?
+            for _ in 0..<150 {
+                shown = try await run("""
+                return [...document.querySelectorAll('#content input')].map((b) => {
+                  const box = b.getAttribute('aria-label') + (b.checked ? 'x' : '');
+                  return b.disabled ? `(${box})` : box;
+                }).join(' ')
+                """)
+                if shown == expected { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTFail("\(what)：网页上是\(shown ?? "空的")", line: line)
+        }
+        /// 点一下，交回点的时候网页画的是第几遍
+        func tap(_ name: String) async throws -> String? {
+            try await run("""
+            document.querySelector('#content input[aria-label="\(name)"]').click();
+            return document.documentElement.dataset.renderSerial;
+            """)
+        }
+
+        try await waitForBoxes("甲 乙x", "刚打开")
+        _ = try await run("document.querySelector('#content p').dataset.same = 'yes'")
+        _ = try await tap("甲")
+        let done = "第一段\n\n- [x] 甲\n- [x] 乙\n"
+        try await waitUntil("源码跟着改") { session.currentText == done }
+        try await waitForBoxes("甲x 乙x", "点了甲")
+        XCTAssertEqual(peer.currentText, done, "另一个窗口")
+        _ = await session.flushSaveIfNeeded()
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), done, "存盘")
+        _ = try await tap("乙")
+        let swapped = "第一段\n\n- [x] 甲\n- [ ] 乙\n"
+        try await waitUntil("接着点另一个") { session.currentText == swapped }
+        try await waitForBoxes("甲x 乙", "点了乙")
+        try await Task.sleep(for: .milliseconds(600))
+        let kept = try await run("return document.querySelector('#content p').dataset.same ?? null")
+        XCTAssertEqual(kept, "yes", "只换方框，不整页重画")
+
+        let undo = try XCTUnwrap(session.existingEditorController(for: model.windowID)?.textView.undoManager)
+        undo.undo()
+        XCTAssertEqual(session.currentText, done, "撤销")
+        try await waitForBoxes("甲x 乙x", "撤销以后")
+
+        // 上面刚打了一行，预览要等一会儿才换。它的第3行是乙，此刻的第3行是甲
+        let editor = try XCTUnwrap(session.existingEditorController(for: model.windowID)).textView
+        let before = try await run("return document.documentElement.dataset.renderSerial")
+        editor.textStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "新的一行\n")
+        let tapped = try await tap("乙")
+        XCTAssertEqual(tapped, before, "前提：点的时候网页还没换上")
+        _ = try await waitForPreview(in: window, containing: "新的一行")
+        XCTAssertEqual(session.currentText, "新的一行\n" + done, "行号对不上，不改")
+        try await waitForBoxes("甲x 乙x", "没改成，方框还是原来的样子")
+        // 新的一版已经发给网页，网页还没换上：扣住这一遍，点了再放
+        _ = try await run("""
+        const render = MDPreview.render;
+        MDPreview.render = (...version) => { window.held = () => { MDPreview.render = render; render(...version); }; };
+        """)
+        session.applyExternalBatchReplacement("又一行\n" + session.currentText)
+        var isHeld = false
+        for _ in 0..<150 where !isHeld {
+            isHeld = try await run("return window.held ? 'yes' : null") != nil
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(isHeld, "前提：新的一版已经发给网页")
+        _ = try await tap("乙")
+        try await Task.sleep(for: .milliseconds(300))
+        _ = try await run("window.held()")
+        _ = try await waitForPreview(in: window, containing: "又一行")
+        XCTAssertEqual(session.currentText, "又一行\n新的一行\n" + done)
+        _ = try await tap("乙")
+        try await waitUntil("换上以后照常能点") { session.currentText == "又一行\n新的一行\n" + swapped }
+
+        session.hasExternalConflict = true
+        try await waitForBoxes("(甲x) (乙)", "有冲突，不能改")
+        session.hasExternalConflict = false
+        try await waitForBoxes("甲x 乙", "冲突解决了")
+        // 系统重读文件的那一下
+        session.backing.lockWritesPermanently()
+        _ = try await tap("甲")
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(session.currentText, "又一行\n新的一行\n" + swapped, "锁写以后")
+        try await waitForBoxes("甲x 乙", "没改成，方框不变")
+    }
+
     /// 删掉的后面有同名的：收起的还是原来那几个。
     func testDeletingKeepsTheOtherHeadingsCollapsed() async throws {
         let env = try await makeEnvironment(), model = env.first

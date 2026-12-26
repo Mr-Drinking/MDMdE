@@ -20,7 +20,7 @@
 | 列表和引用里的按键 | 回车接着开下一项或结束列表，退格删掉整个标记，Tab、Shift+Tab 进退一级，照 VS Code 内置的 Markdown 编辑器（ADR-006） | **已实现并通过测试**（`ListEditing`） |
 | 表格自动对齐 | 按东亚字符宽度补齐 | **已实现并通过测试**（`TableFormatter`）；显示效果依赖等宽中文字体 |
 | 可选显示行号，每篇各记各的 | iOS 27 的视口扩展点：`UITextView` 子类覆盖视口布局的代理方法，WWDC26 第 370 讲有示例代码（ADR-008） | **已实现**（`LineNumberModule`） |
-| 预览：LaTeX、任务列表、Mermaid、脚注、内联 HTML 标签、YAML Frontmatter | [Web/Preview](../Web/Preview/README.md)的离线markdown-it管线 | 已通过WebKit回归，迁移后的真机表现未验证 |
+| 预览：LaTeX、任务列表（能点，改的是源码）、Mermaid、脚注、内联 HTML 标签、YAML Frontmatter | [Web/Preview](../Web/Preview/README.md)的离线markdown-it管线 | 已通过WebKit回归，迁移后的真机表现未验证 |
 | 预览：打开时同步、一直绑定、独立存在 | 源码行号标记加插值 | **已实测通过**，误差小于一个像素 |
 | 其他文件：预览或按纯文本打开 | 纯文本在编辑器里打开，其余用App内的快速查看；交给别的App走「共享…」 | **已实现**。没有直接唤起「预览」App的接口 |
 | CJK 字数统计 | 汉字、假名、谚文逐字，西文按词 | **已实现并通过测试**（`WordCounter`） |

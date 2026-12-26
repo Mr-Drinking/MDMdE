@@ -448,6 +448,13 @@ private struct DocumentSessionContentView: View {
                 }
             }
         )
+        // 看横幅说的那几种，不看 `canEdit`：它在系统重读文件时会断一下，方框会跟着灰一下。那一下点了不改
+        preview.allowsTasks = !(session.isFrozen || session.isDetached || session.hasExternalConflict || session.encoding.isReadOnly)
+        preview.onSetTask = { line, isDone, shown in
+            // 撤销记在这个窗口的编辑区里
+            _ = editorController
+            return session.setTask(isDone, onLine: line, of: shown)
+        }
         preview.lineAfterReplacement = { session.takePreviewLineAfterReplacement(for: windowID) }
         preview.onUserBeganScrolling = {
             session.previewUserDidInteract(windowID: model.windowID)

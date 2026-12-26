@@ -250,6 +250,82 @@ final class PageChromeTests: SwipeTestCase {
         }
     }
 
+    /// 点「×」退出，紧接着又点开：键盘照样出来，路径全选着。头一次的输入框还在淡出，SwiftUI 会接着用它，不新建。
+    func testReopeningTheAddressFieldRightAwayBringsBackTheKeyboard() async throws {
+        for layout in [Layout.phone, .wide] {
+            let app = try await openInAWindow(layout), win = app.win
+            func field() -> UITextField? {
+                func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+                return app.window.rootViewController.flatMap { all($0.view).lazy.compactMap { $0 as? UITextField }.first { $0.isFirstResponder } }
+            }
+            win.beginAddressEditing()
+            try await waitUntil("头一次") { win.isSearchPageShown && field() != nil }
+            // 0 是还没来得及收，1200 是已经收完了
+            for gap in [0, 150, 400, 1200] {
+                win.addressQuery = "段"
+                try await waitUntil("打的字") { field()?.text == "段" }
+                win.endAddressEditing()
+                try await Task.sleep(for: .milliseconds(gap))
+                XCTAssertNil(field(), "退出以后键盘收起来，\(layout)，隔\(gap)毫秒")
+                win.beginAddressEditing()
+                try await waitUntil("键盘再出来，\(layout)，隔\(gap)毫秒", timeout: 4) { win.isSearchPageShown && field() != nil }
+                let reopened = try XCTUnwrap(field())
+                XCTAssertEqual(reopened.text, win.currentEditableAddress)
+                try await waitUntil("全选，\(layout)，隔\(gap)毫秒", timeout: 2) {
+                    reopened.selectedTextRange.flatMap(reopened.text(in:)) == win.currentEditableAddress
+                }
+            }
+            win.endAddressEditing()
+            try await waitUntil("搜索页收走") { !win.isSearchPageShown }
+            app.close()
+        }
+    }
+
+    /// 搜着的时候换范围：打了 `%` 的换成文件名，`%` 都去掉，拼音还没上屏也一样，输入框、查询词、选中的那一格三样对得上。平常组字不受打扰。
+    func testChoosingFileNamesDropsThePrefixEvenWhileComposing() async throws {
+        let app = try await openInAWindow(.phone), win = app.win
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        func views<T: UIView>(_ type: T.Type) -> [T] { app.window.rootViewController.map { all($0.view).compactMap { $0 as? T } } ?? [] }
+        win.beginAddressEditing()
+        try await waitUntil("输入框要到键盘") { win.isSearchPageShown && views(UITextField.self).contains { $0.isFirstResponder } }
+        let field = try XCTUnwrap(views(UITextField.self).first { $0.isFirstResponder })
+        func scope() throws -> UISegmentedControl { try XCTUnwrap(views(UISegmentedControl.self).first) }
+        func choose(_ index: Int) throws {
+            let scope = try scope()
+            scope.selectedSegmentIndex = index
+            scope.sendActions(for: .valueChanged)
+        }
+        for (typed, composing, left) in [("%", "jia cu", "jia cu"), ("%加粗", nil, "加粗"), ("%% 甲", nil, "甲")] as [(String, String?, String)] {
+            field.selectAll(nil)
+            field.insertText(typed)
+            var query = typed
+            if let composing {
+                // 一个字母一个字母地打，中间界面一直在更新，拼音不能被打断
+                for length in 1...composing.count {
+                    field.setMarkedText(String(composing.prefix(length)), selectedRange: NSRange(location: length, length: 0))
+                    query = typed + composing.prefix(length)
+                    try await waitUntil("查询词跟着变：\(query)") { win.addressQuery == query }
+                    try await Task.sleep(for: .milliseconds(30))
+                    XCTAssertNotNil(field.markedTextRange, "打到\(query)，组字被打断了")
+                }
+            }
+            try await waitUntil("\(typed)是搜正文") { win.addressQuery == query && (try? scope().selectedSegmentIndex) == 1 }
+            try choose(0)
+            try await waitUntil("\(typed)换成文件名") { field.text == left && (try? scope().selectedSegmentIndex) == 0 }
+            XCTAssertNil(field.markedTextRange)
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(win.addressQuery, left)
+            XCTAssertEqual(win.quickOpenMode, .files)
+            XCTAssertTrue(field.isFirstResponder, "键盘不掉")
+            try choose(1)
+            try await waitUntil("换回来") { win.quickOpenMode == .text }
+            XCTAssertEqual(field.text, left, "换成正文不改查询词")
+            try choose(0)
+        }
+        win.endAddressEditing()
+        try await waitUntil("搜索页收走") { !win.isSearchPageShown }
+    }
+
     /// 打着字转屏、拖窗口边，窄顶栏和宽顶栏互换，地址框也换了一个：键盘还在，打的字也在，换回来也一样。
     func testRotatingWhileSearchingKeepsTheKeyboard() async throws {
         let app = try await openInAWindow(.phone), win = app.win

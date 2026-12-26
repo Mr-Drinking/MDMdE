@@ -64,6 +64,8 @@ npm test
 - 断链检查和反向链接用`dist/links.js`（源码`src/links.mjs`）：`MDLinks.analyze(markdown)`交回一段JSON，列出链接、各在哪儿、有哪些锚点、标题各在哪一行（从大纲里删掉一节以前核对用）。
   App在`JSContext`里跑，那里没有`document`、`URL`、`setTimeout`，网页不加载它。解析规则在`src/markdown.mjs`，和预览共用：加语法扩展改这一处，`test/verify.mjs`第10节核对两边认得一样。
   哪些锚点跳得到，对照表是`test/anchors.json`，`Packages/MarkdownCore`的测试也用它。
+- 待办：`MDPreview.setTasksEnabled(on)`说能不能点，不说就是不能。点了方框不会当场变，要由原生端在捕获阶段拦下`input[data-task]`的`click`，`data-task`是源码第几行（从0数），
+  改好源码再调`MDPreview.setTask(line, done)`换过去。`render`的`serial`写在`<html>`的`data-render-serial`上，用来认出点的是哪一遍画的。规则见[ADR-003](../../docs/decisions/003-preview-pipeline.md#待办)。
 - 页内锚点：`MDPreview.scrollToAnchor(id)`（不带 `#`），`MDPreview.anchorTarget(id)` 只找不滚。点 `#` 链接时页面自己调它；
   App 的桥接脚本在 `.defaultClient` 世界，调不到这两个，对 `#` 链接只拦默认行为。
 - App通过`mdmde-preview-status`事件把就绪和渲染状态交给隔离的桥接脚本。滚动与链接由桥接脚本监听，统一通过`webkit.messageHandlers.preview`上报。

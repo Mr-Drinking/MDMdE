@@ -1909,7 +1909,7 @@ open class DocumentSessionCore {
     // MARK: - 整篇换文字
 
     /// 把整篇文字换成新的：最近取过编辑器的那个窗口记进撤销栈，别的窗口跟着换；标脏，排 2 秒后自动保存。
-    /// 从大纲里删掉一节走这里，`edit` 是改的那一段；测试也拿它模拟一次编辑。
+    /// 从大纲里删掉一节、在预览里点待办走这里，`edit` 是改的那一段；测试也拿它模拟一次编辑。
     public func applyExternalBatchReplacement(_ newText: String, edit: TextEdit? = nil) {
         guard isLoaded, canEdit, !DocumentSaveSnapshot.sameText(newText, latestTextSnapshot()) else { return }
         mutationRevision += 1
@@ -1921,6 +1921,15 @@ open class DocumentSessionCore {
         if !isFrozen && !isDetached {
             scheduleAutosave()
         }
+    }
+
+    /// 在预览里点了待办的方框，改源码里那一个字。`shown` 是预览上画着的正文：和此刻的不一样，行号就对不上，会改到别的地方，不改。
+    /// 交回改好的正文和它的 `textRevision`。没改成为 nil，方框留在原来的样子。
+    public func setTask(_ isDone: Bool, onLine line: Int, of shown: String) -> (text: String, revision: Int)? {
+        guard isLoaded, canEdit, DocumentSaveSnapshot.sameText(shown, latestTextSnapshot()),
+              let change = TaskList.setting(isDone, onLine: line, of: shown) else { return nil }
+        applyExternalBatchReplacement(change.text, edit: change.edit)
+        return (change.text, textRevision)
     }
 
     /// 所有输入来源在文本变化时调用；先同步记版本，预览刷新和保存各自防抖。

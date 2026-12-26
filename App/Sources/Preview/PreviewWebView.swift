@@ -710,6 +710,10 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
     let theme: AppTheme
     /// 打开链接：第二个参数指定在不在新标签页打开，nil 按设置
     let onOpenLink: (String, Bool?) -> Void
+    /// 待办的方框能不能点。只读的不能，方框是灰的
+    var allowsTasks = false
+    /// 点了待办的方框：源码第几行、要改成做完还是没做完、网页上画着的正文。改好了交回新的正文和版本号，没改成为 nil
+    var onSetTask: ((_ line: Int, _ isDone: Bool, _ shown: String) -> (text: String, revision: Int)?)?
     /// 预览滚动了：最顶端对应的源码行（带小数，并排滚动用），和最先看到的那一段从哪一行开始（大纲标「当前位置」用）
     let onScrollToLine: ((_ topLine: Double, _ readingLine: Int) -> Void)?
     /// 用户开始拖动预览：并排时从这时起由预览带编辑区滚（ScrollSyncLogic，和编辑区那一头同一套规则）
@@ -915,6 +919,17 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
         else reportMedia();
       });
 
+      // 待办的方框：先拦下来，不当场变。App 改好源码再换过去（MDPreview.setTask），没改成就还是原来的样子
+      document.addEventListener('click', (event) => {
+        const box = event.target && event.target.closest ? event.target.closest('input[data-task]') : null;
+        if (!box) return;
+        event.preventDefault();
+        post({
+          type: 'task', line: Number(box.dataset.task), done: box.checked,
+          serial: Number(document.documentElement.dataset.renderSerial || 0),
+        });
+      }, true);
+
       let scrollRaf = 0;
       // 手指按上预览（或用触控板滚）时，程序滚动留下的「不回报」窗口作废：接下来是人在滚，要马上报，
       // 编辑区才能立刻跟上（编辑区那一头的程序滚动标记是同步清掉的，两边一样快）
@@ -962,10 +977,13 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
         private var lastRenderedRevision: Int = -1
         /// 第几次渲染：网页说「字换上了」时带回来，认得出是不是最新这一次
         private var renderSerial = 0
+        /// 网页上画着的（或者正在画的）正文
+        private var renderedText = ""
         /// 字已经换上的是第几次重排
         private var shownSerial = 0
         /// 页面上此刻是哪一篇的字
         private var shownDocumentIdentity: ObjectIdentifier?
+        private var lastAllowsTasks: Bool?
         private var lastOLED: Bool?
         private var lastFontSize: CGFloat?
         private var lastMaxTextWidth: Double?
@@ -1046,6 +1064,7 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                 self.parent.onCrashLimitReached?(self.crashLimit.hasStopped)
             }
             lastRenderedRevision = -1
+            lastAllowsTasks = nil
             lastOLED = nil
             lastFontSize = nil
             lastMaxTextWidth = nil
@@ -1120,6 +1139,12 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                 webView.evaluateJavaScript("MDPreview.setOLED(\(usesOLEDBlack ? "true" : "false")); 0", in: nil, in: .page, completionHandler: nil)
             }
 
+            let allowsTasks = parent.allowsTasks
+            if lastAllowsTasks != allowsTasks {
+                lastAllowsTasks = allowsTasks
+                webView.evaluateJavaScript("MDPreview.setTasksEnabled(\(allowsTasks)); 0", in: nil, in: .page, completionHandler: nil)
+            }
+
             let bodyFontSize = parent.bodyFontSize
             if lastFontSize == nil || abs((lastFontSize ?? 0) - bodyFontSize) > 0.25 {
                 lastFontSize = bodyFontSize
@@ -1174,6 +1199,7 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
             guard let webView else { return }
             renderTask?.cancel()
             renderSerial += 1
+            renderedText = markdown
             parent.onTypeset?(false)
             var options: [String: Any] = ["serial": renderSerial]
             if let line { options["line"] = line }
@@ -1352,6 +1378,15 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                     lastReportedTopLine = line
                     parent.onScrollToLine?(line, readingLine)
                 }
+            case "task":
+                // 新的一版已经发过去、网页还没换上时，点到的是旧的那一版
+                guard (dict["serial"] as? NSNumber)?.intValue == renderSerial, lastRenderedDocumentIdentity == activeDocumentIdentity,
+                      let line = (dict["line"] as? NSNumber)?.intValue, let isDone = dict["done"] as? Bool,
+                      let changed = parent.onSetTask?(line, isDone, renderedText) else { return }
+                // 只差方框里的一个字，换一下方框就是新的样子。整页重画的话，图要重新载入，还没画到的公式又收起来，正文会跳
+                renderedText = changed.text
+                lastRenderedRevision = changed.revision
+                webView?.evaluateJavaScript("MDPreview.setTask(\(line), \(isDone)); 0", in: nil, in: .page, completionHandler: nil)
             case "link":
                 if let href = dict["href"] as? String {
                     parent.onOpenLink(href, nil)

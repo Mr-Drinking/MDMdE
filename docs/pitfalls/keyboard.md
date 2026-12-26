@@ -12,6 +12,8 @@
   编辑到一半接上、拔掉键盘，要 `reloadInputViews()` 才换，组着字时不能调。用屏幕键盘时它是键盘的最上面一排，清空了只剩一条空的，所以拔掉键盘要放回去。
   - 模拟器里 `GCKeyboard.coalesced` 刚启动时有、半秒后又没了，看不到真实的情形，用例自己给接没接键盘（`EditorInteractionTests.testHardwareKeyboardLeavesOnlyOurBar`）。
   - Firefox 在 iPadOS 26 上有过自定义输入附件加实体键盘的闪退，只在真机上出现（[它的问题单](https://github.com/mozilla-mobile/firefox-ios/issues/35991)）。我们会不会**未验证**。
+- `UIViewRepresentable`退场时又回来，SwiftUI接着用同一个视图和协调器，不新建。地址栏退出后约0.7秒内再点开就是这样（iOS 27.3模拟器，动画本身只有0.34秒）：
+  协调器里「要过键盘了」那个标记还在，搜索页出来了，键盘不出来，路径也不全选。这类「只做一次」的标记要在退出时清掉，不能指望换了新的（`AutoSelectTextField`）。
 - 光标由系统自己让到键盘上面：点按、打字（组字、上屏、换行都算）、收到`keyboardDidShow`、`keyboardDidChangeFrame`时，`UITextView`会调`scrollRectToVisible`把光标露出来，露着就不动。
   看得见的范围它只认`bounds`减`contentInset`。键盘盖住的那一截算在`textContainerInset`里，它就当成看得见，点靠下的一行、接着打字都躲在键盘后面。
   所以盖住多高写进`contentInset.bottom`，文末其余的空留在`textContainerInset.bottom`（`EditorViewController.updateBottomInset`）。单独的编辑器测不出来，

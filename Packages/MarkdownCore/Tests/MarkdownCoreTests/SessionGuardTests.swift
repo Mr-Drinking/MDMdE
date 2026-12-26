@@ -28,6 +28,47 @@ extension SessionTimingTests {
         })
     }
 
+    // MARK: - 在预览里点待办
+
+    /// 预览上画着的就是此刻的正文才改，只改方框里的一个字，照常存盘。正文变过、不能改的时候一个字都不动，能改了照常能改。
+    func testSettingATaskNeedsTheTextThatWasShown() async throws {
+        let w = World()
+        let draft = try await w.open("待办")
+        XCTAssertNil(draft.setTask(true, onLine: 0, of: draft.currentText), "这一行没有方框")
+        let first = "# 清单\n- [ ] 甲\n- [x] 乙\n"
+        draft.applyExternalBatchReplacement(first)
+
+        let changed = try XCTUnwrap(draft.setTask(true, onLine: 1, of: first))
+        XCTAssertEqual(changed.text, "# 清单\n- [x] 甲\n- [x] 乙\n")
+        XCTAssertEqual(draft.currentText, changed.text)
+        XCTAssertEqual(draft.textRevision, changed.revision, "预览照这个版本号认出自己已经是新的")
+        let saved = await draft.flushSaveIfNeeded()
+        XCTAssertTrue(saved)
+        XCTAssertEqual(w.files.text(at: draft.fileURL), changed.text)
+
+        // 上面多了一行，预览还没换上：它的第2行是乙，此刻的第2行是甲
+        let newer = "新的一行\n" + changed.text
+        draft.applyExternalBatchReplacement(newer)
+        XCTAssertNil(draft.setTask(false, onLine: 2, of: changed.text))
+        XCTAssertEqual(draft.currentText, newer)
+
+        for (name, block, allow) in [
+            ("只读", { draft.encoding = .legacy("GB18030") }, { draft.encoding = .utf8 }),
+            ("冲突", { draft.hasExternalConflict = true }, { draft.hasExternalConflict = false }),
+        ] as [(String, () -> Void, () -> Void)] {
+            block()
+            XCTAssertNil(draft.setTask(false, onLine: 3, of: newer), name)
+            XCTAssertEqual(draft.currentText, newer, name)
+            allow()
+            XCTAssertNotNil(draft.setTask(false, onLine: 3, of: newer), "\(name)解除")
+            XCTAssertNotNil(draft.setTask(true, onLine: 3, of: draft.currentText), "再点回来")
+            XCTAssertEqual(draft.currentText, newer)
+        }
+        draft.detach(.deletedRemotely)
+        XCTAssertNil(draft.setTask(false, onLine: 3, of: newer), "和原件断开了")
+        XCTAssertEqual(draft.currentText, newer)
+    }
+
     // MARK: - 等待后的复核
 
     /// 保存前先比对磁盘：别处改过、本机又有改动，进冲突，不覆盖。

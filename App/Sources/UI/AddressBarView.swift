@@ -525,25 +525,36 @@ private struct AutoSelectTextField: UIViewRepresentable {
     func updateUIView(_ field: EscapableTextField, context: Context) {
         context.coordinator.parent = self
         if field.placeholder != placeholder { field.placeholder = placeholder }
-        if text.isEmpty && !(field.text ?? "").isEmpty {
-            // 外面清空的（搜索开着时又按 ⌘L）。正在组字就先取消组字，避免拼音残留；自带的清空按钮不走这里
-            if field.markedTextRange != nil {
-                field.unmarkText()
-            }
-            field.text = ""
-        } else if field.markedTextRange == nil && field.text != text {
-            field.text = text
-        }
+        context.coordinator.takeOutsideChange(field)
         context.coordinator.focusIfNeeded(field)
     }
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var parent: AutoSelectTextField
-        var didFocus = false
+        private var didFocus = false
+        /// 输入框上次交出去的、收进来的字。和外面的不一样，就是外面改过了
+        private var known: String
+        /// 正在写进外面改的字：上屏组字会报一次「改了」，那是旧的，不收
+        private var isTakingChange = false
 
-        init(_ parent: AutoSelectTextField) { self.parent = parent }
+        init(_ parent: AutoSelectTextField) {
+            self.parent = parent
+            known = parent.text
+        }
+
+        /// 外面改的（搜索开着时又按 ⌘L、换范围时去掉 `%`）才写进输入框，正在组字也写，拼音不留着。自己打的字不写回去，不打断组字。
+        func takeOutsideChange(_ field: UITextField) {
+            guard parent.text != known else { return }
+            known = parent.text
+            isTakingChange = true
+            if field.markedTextRange != nil { field.unmarkText() }
+            field.text = known
+            isTakingChange = false
+        }
 
         func focusIfNeeded(_ field: UITextField) {
+            // 退出后还在淡出时又点开，SwiftUI 接着用这一个输入框，不新建：这一次的键盘也要再要一次
+            if !parent.isActive { didFocus = false }
             guard parent.isActive, !didFocus, field.window != nil else { return }
             didFocus = true
             DispatchQueue.main.async { [weak field] in
@@ -556,12 +567,15 @@ private struct AutoSelectTextField: UIViewRepresentable {
         }
 
         @objc func editingChanged(_ sender: UITextField) {
+            guard !isTakingChange else { return }
             let value = sender.text ?? ""
+            known = value
             if parent.text != value { parent.text = value }
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-            parent.text = textField.text ?? ""
+            known = textField.text ?? ""
+            parent.text = known
             parent.onSubmit()
             return false
         }
@@ -635,6 +649,12 @@ struct QuickOpenOverlay: View {
             .trimmingCharacters(in: .whitespaces)
     }
 
+    /// 打了 `%` 的一直搜正文，换成搜文件名要连它一起去掉。
+    private func choose(_ mode: QuickOpenMode) {
+        if mode == .files, typedTextPrefix { model.addressQuery = String(effectiveInput.drop { $0 == "%" || $0 == " " }) }
+        model.quickOpenMode = mode
+    }
+
     var body: some View {
         let resolution: PathResolution = (!typedTextPrefix && !effectiveInput.isEmpty)
             ? model.resolvePath(effectiveInput)
@@ -644,6 +664,19 @@ struct QuickOpenOverlay: View {
             : nil
 
         List {
+            // 一直在最上面，输入以后也不收：搜到一半可以换一种搜法（作者定）
+            Section {
+                Picker("搜索范围", selection: Binding(get: { activeMode }, set: choose)) {
+                    Text("文件名或路径").tag(QuickOpenMode.files)
+                    Text("全部正文").tag(QuickOpenMode.text)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+            }
+            // 结果挨着它：横屏手机弹着键盘时，剩下的地方不高
+            .listSectionSpacing(searchNeedle.isEmpty ? .default : .custom(0))
+
             switch resolution {
             case .document(let path):
                 Section {
@@ -730,19 +763,6 @@ struct QuickOpenOverlay: View {
             }
 
             if searchNeedle.isEmpty {
-                Section {
-                    Picker("搜索范围", selection: Binding(
-                        get: { model.quickOpenMode },
-                        set: { model.quickOpenMode = $0 }
-                    )) {
-                        Text("文件名或路径").tag(QuickOpenMode.files)
-                        Text("全部正文").tag(QuickOpenMode.text)
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                }
-
                 if !model.recent.isEmpty {
                     Section {
                         ForEach(model.recent, id: \.self) { path in

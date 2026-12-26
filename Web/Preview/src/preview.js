@@ -35,6 +35,20 @@ md.core.ruler.push('source_lines', (state) => {
 
 md.use(headingAnchors);
 
+// 待办的方框记下自己在源码哪一行（从 0 数）：点它时 App 照这个去改。方框写在这一项头一段的开头，不一定和列表标记同一行。
+// 外面包一层，手指点偏一点也点得中（extra.css）
+md.core.ruler.push('task_lines', (state) => {
+  state.tokens.forEach((token, i) => {
+    const item = state.tokens[i - 2];
+    if (token.type !== 'inline' || item?.type !== 'list_item_open' || !(item.attrGet('class') || '').split(' ').includes('task-list-item')) return;
+    const [box, ...content] = token.children;
+    const name = content.filter((t) => t.type === 'text' || t.type === 'code_inline').map((t) => t.content).join('').trim();
+    // 换上去的要写成函数：直接给字的话，待办里写的 `$'`、`$&` 会被当成替换用的符号
+    const input = box.content.replace('<input', () => `<input data-task="${token.map[0]}" aria-label="${escapeHtml(name)}"`);
+    box.content = `<label class="task-box">${input}</label>`;
+  });
+});
+
 // 原始 HTML 块的渲染结果不带属性，在前面放一个零高度的行号标记。
 const marker = (token) => (token.map ? `<div class="code-line line-marker" data-line="${token.map[0]}"></div>` : '');
 {
@@ -160,6 +174,13 @@ function toRichTextHtml(markdown) {
     inline.replaceWith(code);
   }
   for (const markerEl of host.querySelectorAll('.line-marker')) markerEl.remove();
+  for (const box of host.querySelectorAll('input[data-task]')) {
+    box.removeAttribute('data-task');
+    box.removeAttribute('aria-label');
+    // 用标签照样写了一个的，外面不一定有这一层
+    const label = box.closest('.task-box');
+    if (label) label.replaceWith(...label.childNodes);
+  }
   return host.innerHTML;
 }
 
@@ -705,6 +726,14 @@ document.addEventListener('click', (event) => {
   }
 });
 
+// ---------- 待办 ----------
+
+// 能不能点。只读的文稿不能，方框是灰的
+let tasksEnabled = false;
+function updateTasks() {
+  for (const box of article.querySelectorAll('input[data-task]')) box.disabled = !tasksEnabled;
+}
+
 // ---------- 对外接口 ----------
 
 let renderGeneration = 0;
@@ -714,7 +743,9 @@ async function render(markdown, options) {
   const t0 = performance.now();
   const root = document.getElementById('content');
   root.innerHTML = toHtml(markdown);
+  document.documentElement.dataset.renderSerial = String((options && options.serial) || 0);
   countDigits();
+  updateTasks();
   const htmlMs = performance.now() - t0;
   if (options && typeof options.line === 'number') scrollToLine(options.line);
   // 字已经换上、滚到位了，公式和图在后面补。App 换文稿时等这一声再露出网页，免得闪出上一篇
@@ -757,6 +788,16 @@ window.MDPreview = {
   scrollToLine,
   flashHeading,
   topLine,
+  // 待办的方框能不能点。点了不会当场变：App 的桥接脚本拦下来，改好源码再调 setTask 换过去
+  setTasksEnabled(on) {
+    tasksEnabled = !!on;
+    updateTasks();
+  },
+  // 源码第 line 行的待办已经改成做完、没做完了，方框跟着换，不用整页重画
+  setTask(line, done) {
+    const box = article.querySelector(`input[data-task="${Number(line)}"]`);
+    if (box) box.checked = !!done;
+  },
   // 页内锚点（不带 #）：anchorTarget 返回目标元素，scrollToAnchor 滚过去。只在 .page 世界里调得到
   anchorTarget,
   scrollToAnchor,

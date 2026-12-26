@@ -2,8 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// SHA-256（FIPS 180-4），只用来给同步的收藏取 KVS 键名（R1）。包要在 Linux 上也能 `swift test`，
-// 不用 CryptoKit；测试里在苹果平台上拿 CryptoKit 对照。不用于任何安全用途。
+// SHA-256（FIPS 180-4），只用来给同步的收藏取 KVS 键名（R1），不用于任何安全用途。测试里拿 CryptoKit 对照。
 
 import Foundation
 

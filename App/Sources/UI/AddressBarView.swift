@@ -783,12 +783,7 @@ struct QuickOpenOverlay: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
-                        ForEach(hits) { hit in
-                            DocumentRow(path: hit.path, excerpt: hit.excerpt) {
-                                model.endAddressEditing()
-                                model.openFile(hit.path, atOneBasedLine: hit.lineNumber)
-                            }
-                        }
+                        ForEach(hits) { SearchHitRow(hit: $0) }
                     }
                 } header: {
                     ResultsHeader(
@@ -815,6 +810,56 @@ struct QuickOpenOverlay: View {
                 model.updateTextSearchQuery(searchNeedle)
             }
         }
+    }
+}
+
+/// 全文搜索里的一篇，和大纲一样（作者定）：点它跳到第一处，点右边的箭头才展开、收起后面的几处。只有一处的没有箭头。
+private struct SearchHitRow: View {
+    let hit: TextHit
+    @Environment(WindowModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if hit.others.isEmpty {
+            document
+        } else {
+            DisclosureGroup(isExpanded: Binding(
+                get: { model.expandedHits.contains(hit.path) },
+                set: { if $0 { model.expandedHits.insert(hit.path) } else { model.expandedHits.remove(hit.path) } }
+            )) {
+                Group {
+                    ForEach(hit.others) { line in
+                        Button { open(line) } label: { underTitle(ExcerptText(excerpt: line.excerpt)) }
+                    }
+                    if hit.isCutOff {
+                        underTitle(Text("只列出前\(TextSearch.linesPerDocument)处").font(.subheadline).foregroundStyle(Color.secondary))
+                    }
+                }
+                // 去掉系统给下一级加的缩进
+                .listRowInsets(.leading, 0)
+            } label: {
+                document
+            }
+            // 写在标签里的不管用，要写在这儿
+            .documentRowInsets()
+        }
+    }
+
+    /// 展开出来的字和文件名、分隔线左边对齐，空出图标那么宽。字调到辅助功能那几档，系统让字绕着图标排，不空。
+    @ViewBuilder
+    private func underTitle(_ text: some View) -> some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            text
+        } else {
+            Label { text } icon: { Image(systemName: "doc.text").hidden() }
+        }
+    }
+
+    private var document: some View { DocumentRow(path: hit.path, excerpt: hit.first.excerpt) { open(hit.first) } }
+
+    private func open(_ line: TextSearch.Line) {
+        model.endAddressEditing()
+        model.openFile(hit.path, atOneBasedLine: line.number)
     }
 }
 

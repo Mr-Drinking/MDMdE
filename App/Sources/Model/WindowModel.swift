@@ -232,6 +232,8 @@ final class WindowModel {
     var addressQuery = ""
     var addressOriginal = ""
     var searchHits: [TextHit] = []
+    /// `searchHits` 里展开着的几篇。换了词都收起来。
+    var expandedHits: Set<String> = []
     /// 没查成的有几篇：没下载、读不出。
     var searchUnread = 0
     /// `searchHits` 查的是哪个词。
@@ -239,7 +241,7 @@ final class WindowModel {
     /// 正在查的词，没在查为空。
     var searchingText: String?
     var isSearchingText: Bool { searchingText != nil }
-    /// 找够 `TextSearch.limit` 处就停了，后面的没有查。之后从列表里删掉几处也还是这样，不能看还剩几处。
+    /// 找够 `TextSearch.limit` 篇就停了，后面的没有查。之后从列表里删掉几篇也还是这样，不能看还剩几篇。
     var didSearchStopEarly = false
 
     /// 窄屏常驻文件底栏 sheet 及其当前高度档位；宽屏侧边栏可见性。

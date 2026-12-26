@@ -1563,6 +1563,59 @@ final class MDMdERegressionTests: XCTestCase {
         }
     }
 
+    /// 搜正文，一篇列一项，默认收着。点箭头只展开、收起，搜索还开着；点文稿到第一处，点展开出来的到那一处。
+    @MainActor
+    func testTextSearchHitsExpandLikeTheOutline() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let list = app.collectionViews["searchResults"]
+        func search() {
+            app.buttons["搜索或输入路径"].firstMatch.tap()
+            XCTAssertTrue(app.textFields.firstMatch.waitForExistence(timeout: 4))
+            app.typeText("%加粗")
+            // 「10万字长文」里有几百处，也只占一项，不挡着后面的
+            XCTAssertTrue(app.staticTexts["已找到3项"].waitForExistence(timeout: 8))
+        }
+        search()
+        let collapsed = list.cells.count
+        snap("search-hits-collapsed")
+
+        let row = list.cells.containing(NSPredicate(format: "label BEGINSWITH %@", "全特性样例.md")).firstMatch
+        let second = list.buttons.matching(NSPredicate(format: "label CONTAINS %@", "<kbd>B</kbd>")).firstMatch
+        func toggle(_ arrow: String) { row.images[arrow].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertFalse(second.exists)
+        toggle("collapsed")
+        XCTAssertTrue(second.waitForExistence(timeout: 4), "应展开出第二处")
+        XCTAssertEqual(list.cells.count, collapsed + 1)
+        snap("search-hits-expanded")
+        toggle("expanded")
+        XCTAssertTrue(second.waitForNonExistence(timeout: 4), "应收起来")
+        toggle("collapsed")
+        XCTAssertTrue(second.waitForExistence(timeout: 4))
+        // 转屏以后还展开着
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        sleep(2)
+        snap("search-hits-expanded-landscape")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
+        XCTAssertTrue(second.exists, "转屏以后应还展开着")
+        second.tap()
+        XCTAssertTrue(list.waitForNonExistence(timeout: 6), "点展开出来的一处，应打开文稿")
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6))
+        snap("search-hit-second")
+
+        MDMdEUITestSupport.resetToStartPage(app)
+        search()
+        XCTAssertFalse(second.exists, "重新搜，又是收着的")
+        documentRow("全特性样例.md", in: list).staticTexts["全特性样例.md"].firstMatch.tap()
+        XCTAssertTrue(list.waitForNonExistence(timeout: 6), "点文稿应打开，不是展开")
+        XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 6))
+        snap("search-hit-first")
+        MDMdEUITestSupport.resetToStartPage(app)
+    }
+
     /// 起始页、搜索结果里的文稿，长按出来的是文件面板的那份菜单，点了管用。在搜索里新建文稿，建好就到那一页，搜索收起来。
     @MainActor
     func testStartPageAndSearchUseTheFilePanelMenu() {

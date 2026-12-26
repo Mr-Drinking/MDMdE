@@ -43,6 +43,7 @@
   逐层累加，子行自己的`.swipeActions`盖不掉它。三层深的文稿左滑有6个按钮，右滑有3个「收藏」。排在边上的是这一行自己的，往里依次是上级、再上级文件夹的：
   靠里的「删除」删的是文件夹，「收藏」不问就收藏文件夹；一滑到底执行的是这一行自己的。根文件夹的「删除」同样会渗下去
   （外部文件夹的「移除」是同一段代码，没单独测）。挂在标签上时整行连同展开箭头照样跟着滑，只有一份（iOS 27.3模拟器，iPhone、iPad横竖屏实测）。
+  反过来，`.listRowInsets`写在标签里不起作用，要挂在`DisclosureGroup`本身上（iOS 27.3模拟器，搜索结果的`SearchHitRow`）。
   和上面的`listRowBackground`、`selectionDisabled`是同一类：往`DisclosureGroup`本身上挂行修饰符，先想想子行会不会也得到一份。
   测试要数按钮个数，取`firstMatch`发现不了（`testSwipeButtonsBelongToTheSwipedRow`、`testRootFolderSwipeButtonStaysOnItsOwnRow`）。
 - 卡片整块带`.glassEffect(.regular.interactive(), …)`、里面放`Menu`时，菜单弹出来盖着卡片的那一截点不中，没盖着的正常（iOS 27.3模拟器）。

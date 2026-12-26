@@ -78,6 +78,7 @@ extension WindowModel {
         let names = store.folderNames()
         for await report in TextSearch.reports(for: needle, in: texts.sources, reading: texts.read) {
             guard !Task.isCancelled else { return }
+            if searchedText != needle { expandedHits = [] }
             searchedText = needle
             searchHits = report.hits.map { $0.moved(to: store.currentPath($0.path, since: names)) }
             searchUnread = report.unread + texts.skipped
@@ -107,6 +108,7 @@ extension WindowModel {
 
     private func clearTextSearch() {
         searchHits = []
+        expandedHits = []
         searchUnread = 0
         searchedText = ""
         didSearchStopEarly = false
@@ -139,7 +141,7 @@ extension WindowModel {
             let needle = trimmed.hasPrefix("%") ? trimmed.dropFirst().trimmingCharacters(in: .whitespaces) : trimmed
             if searchedText == needle, let hit = searchHits.first {
                 endAddressEditing()
-                openFile(hit.path, atOneBasedLine: hit.lineNumber)
+                openFile(hit.path, atOneBasedLine: hit.first.number)
                 return true
             }
         } else if let first = searchFiles(trimmed).first {

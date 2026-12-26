@@ -86,6 +86,7 @@ extension WindowModel {
         if let mappedLast = rewritten(lastOpenedFolder) { lastOpenedFolder = mappedLast }
         if searchHits.contains(where: { rewritten($0.path) != nil }) {
             searchHits = searchHits.map { $0.moved(to: rewritten($0.path) ?? $0.path) }
+            expandedHits = Set(expandedHits.map { rewritten($0) ?? $0 })
         }
         restartTextSearchIfRunning()
         if let highlight = fileTreeHighlight, let next = rewritten(highlight) { fileTreeHighlight = next }

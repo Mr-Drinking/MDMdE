@@ -189,8 +189,7 @@ final class MainThreadTests: XCTestCase {
 
     /// 找够数就停了，再删掉列出来的一篇：后面的还是没有查，不能当成全找完了。
     func testDeletingAHitDoesNotMakeAStoppedSearchComplete() async throws {
-        let many = Array(repeating: "苹果", count: TextSearch.limit - 1).joined(separator: "\n")
-        let env = try makeEnvironment(texts: [many, many]), window = env.window
+        let env = try makeEnvironment(texts: ["苹果", "苹果"], copies: TextSearch.limit - 1), window = env.window
         window.updateTextSearchQuery("苹果")
         try await waitUntil { !window.isSearchingText }
         XCTAssertEqual(window.searchHits.count, TextSearch.limit)
@@ -205,6 +204,26 @@ final class MainThreadTests: XCTestCase {
         window.updateTextSearchQuery("没有这个词")
         try await waitUntil { !window.isSearchingText }
         XCTAssertFalse(window.didSearchStopEarly)
+    }
+
+    /// 展开着的一篇：同一个词再查一遍、改了名，都还展开着；换了词就收起来。
+    func testExpandedHitsLastAsLongAsTheWord() async throws {
+        let env = try makeEnvironment(texts: ["苹果\n梨\n苹果", "苹果"]), window = env.window
+        func search(_ word: String) async throws {
+            window.updateTextSearchQuery(word)
+            try await waitUntil { !window.isSearchingText }
+        }
+        try await search("苹果")
+        XCTAssertEqual(window.expandedHits, [], "默认收着")
+        window.expandedHits = ["斟酌笔记/稿.md"]
+        try await search("苹果")
+        XCTAssertEqual(window.expandedHits, ["斟酌笔记/稿.md"])
+        window.rename(path: "斟酌笔记/稿.md", to: "改名.md")
+        try await waitUntil { !window.isSearchingText && window.searchHits.contains { $0.path == "斟酌笔记/改名.md" } }
+        XCTAssertEqual(window.expandedHits, ["斟酌笔记/改名.md"])
+        try await search("梨")
+        XCTAssertEqual(window.searchHits.map(\.path), ["斟酌笔记/改名.md"])
+        XCTAssertEqual(window.expandedHits, [])
     }
 
     /// 查不到的词，上一个词的结果要换掉。
@@ -227,7 +246,8 @@ final class MainThreadTests: XCTestCase {
         let window: WindowModel
     }
 
-    private func makeEnvironment(cloud: Bool = false, texts: [String] = ["# 稿", "# 里面"]) throws -> Environment {
+    /// `copies`：「里面.md」再放几份。
+    private func makeEnvironment(cloud: Bool = false, texts: [String] = ["# 稿", "# 里面"], copies: Int = 0) throws -> Environment {
         let (root, defaults) = makeIsolatedStorage()
         let documents = root.appending(path: "Documents", directoryHint: .isDirectory), cloudFolder = root.appending(path: "Cloud")
         let folder = documents.appending(path: "斟酌笔记/夹", directoryHint: .isDirectory)
@@ -235,6 +255,7 @@ final class MainThreadTests: XCTestCase {
         try FileManager.default.createDirectory(at: cloudFolder, withIntermediateDirectories: true)
         try Data("\(texts[0])\n".utf8).write(to: documents.appending(path: "斟酌笔记/稿.md"))
         try Data("\(texts[1])\n".utf8).write(to: folder.appending(path: "里面.md"))
+        for index in 0..<copies { try Data("\(texts[1])\n".utf8).write(to: folder.appending(path: "里面\(index).md")) }
         let store = WorkspaceStore(
             defaults: defaults, documentsDirectoryURL: documents, iCloudDocumentsDirectoryURL: cloud ? cloudFolder : nil,
             trashItem: { try FileManager.default.removeItem(at: $0) }

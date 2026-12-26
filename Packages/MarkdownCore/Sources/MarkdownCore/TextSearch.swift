@@ -7,15 +7,26 @@ import Foundation
 /// 在很多篇文稿的正文里查找。读的先后在 `DocumentSweep`。
 @available(macOS 14, iOS 17, *)
 public enum TextSearch {
+    /// 有这个词的一篇。
     public struct Hit: Identifiable, Equatable, Sendable {
         public let path: String
-        /// 从 1 数起。
-        public let lineNumber: Int
-        public let excerpt: Excerpt
-        public var id: String { "\(path)#\(lineNumber)" }
+        public let first: Line
+        /// 第一处后面的，展开才看得见。
+        public let others: [Line]
+        /// 有这个词的行比 `linesPerDocument` 还多，再后面的没有列。
+        public let isCutOff: Bool
+        public var id: String { path }
 
-        /// 文稿改名、挪走以后的同一处。
-        public func moved(to path: String) -> Hit { Hit(path: path, lineNumber: lineNumber, excerpt: excerpt) }
+        /// 文稿改名、挪走以后的同一篇。
+        public func moved(to path: String) -> Hit { Hit(path: path, first: first, others: others, isCutOff: isCutOff) }
+    }
+
+    /// 有这个词的一行。同一行里有几次也只算一处。
+    public struct Line: Identifiable, Equatable, Sendable {
+        /// 从 1 数起。
+        public let number: Int
+        public let excerpt: Excerpt
+        public var id: Int { number }
     }
 
     /// 命中的那一行里拿来显示的一截。只显示一行，命中的字太靠后时把前面截掉，让它露出来。
@@ -70,7 +81,7 @@ public enum TextSearch {
     public struct Report: Equatable, Sendable {
         /// 按路径的先后排。
         public var hits: [Hit] = []
-        /// 读不出的有几篇。它们里面有没有，不知道。找够 `limit` 处就停了，后面的没有看，这时数不全。
+        /// 读不出的有几篇。它们里面有没有，不知道。找够 `limit` 篇就停了，后面的没有看，这时数不全。
         public var unread = 0
 
         public init(hits: [Hit] = [], unread: Int = 0) {
@@ -79,8 +90,10 @@ public enum TextSearch {
         }
     }
 
-    /// 最多给多少处。
+    /// 最多给多少篇。按篇数，不按处数：按处数的话，一篇长文就占满了，后面的文稿查都不查。
     public static let limit = 200
+    /// 一篇最多列多少处。很大的文本文件里搜一个字，能有几万行。
+    public static let linesPerDocument = 200
 
     /// 按路径的先后，一次次交出目前找到的全部；都读完了结束。不再要了（任务取消），在读的一起取消。
     /// `read`：读一篇的正文，读不出为空，取消了要马上返回。
@@ -89,17 +102,21 @@ public enum TextSearch {
     ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
         DocumentSweep.results(in: sources, limit: limit, counting: \.hits.count, reading: read) { path, text in
             guard let text else { return [Report(unread: 1)] }
-            let hits = matches(for: needle, in: text, at: path)
-            return hits.isEmpty ? [] : [Report(hits: hits)]
+            return hit(for: needle, in: text, at: path).map { [Report(hits: [$0])] } ?? []
         }.map { reports in
             Report(hits: Array(reports.flatMap(\.hits).prefix(limit)), unread: reports.reduce(0) { $0 + $1.unread })
         }
     }
 
-    /// 正文里有这个词的各行，不分大小写。
-    static func matches(for needle: String, in text: String, at path: String) -> [Hit] {
-        text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated().compactMap { index, line in
-            Excerpt(of: line, finding: needle).map { Hit(path: path, lineNumber: index + 1, excerpt: $0) }
+    /// 正文里有这个词的各行，不分大小写。一行都没有时为空。
+    static func hit(for needle: String, in text: String, at path: String) -> Hit? {
+        var lines: [Line] = [], isCutOff = false
+        for (index, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+            guard let excerpt = Excerpt(of: line, finding: needle) else { continue }
+            isCutOff = lines.count == linesPerDocument
+            if isCutOff { break }
+            lines.append(Line(number: index + 1, excerpt: excerpt))
         }
+        return lines.first.map { Hit(path: path, first: $0, others: Array(lines.dropFirst()), isCutOff: isCutOff) }
     }
 }

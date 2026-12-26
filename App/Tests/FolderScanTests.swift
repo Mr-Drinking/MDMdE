@@ -415,10 +415,10 @@ final class FolderScanTests: XCTestCase {
         for folder in [one, two] { try await pick(folder, in: window) }
         window.updateTextSearchQuery("苹果")
         try await waitUntil { !window.isSearchingText }
-        XCTAssertEqual(Set(window.searchHits.map(\.excerpt.text)), ["苹果一", "苹果二"])
+        XCTAssertEqual(Set(window.searchHits.map(\.first.excerpt.text)), ["苹果一", "苹果二"])
         window.removeWorkspace(named: "Device:资料")
         try await waitUntil { names(store) == ["Device:资料"] }
-        XCTAssertEqual(window.searchHits.map(\.excerpt.text), ["苹果二"])
+        XCTAssertEqual(window.searchHits.map(\.first.excerpt.text), ["苹果二"])
         XCTAssertEqual(window.searchHits.map(\.path), ["Device:资料/稿.md"])
         window.openFile(try XCTUnwrap(window.searchHits.first).path)
         let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))

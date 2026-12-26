@@ -260,7 +260,7 @@ struct DocumentRow: View {
     }
 }
 
-private extension View {
+extension View {
     /// 文稿那一行上下各留 10pt，两行字高 60pt、带正文的三行高 80pt，照「备忘录」（作者定）。系统默认各留 15pt。
     func documentRowInsets() -> some View { listRowInsets(.vertical, 10) }
 }
@@ -274,23 +274,18 @@ private struct PageListLabel: View {
     var showsStar = false
     var isDimmed = false
     var excerpt: TextSearch.Excerpt?
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         Label {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     // 用 Color.primary 而不是 .primary：按钮里的 .primary 跟着按钮的强调色走，文件名会变成蓝色
+                    // 带正文的三层，文件名加粗、正文黑、文件夹灰（作者定）
                     Text(title)
+                        .fontWeight(excerpt == nil ? nil : .semibold)
                         .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                         .lineLimit(1)
-                    if let excerpt {
-                        // 字调到辅助功能那几档，一行放不下几个字，命中的字会露不出来
-                        Text(highlighted(excerpt))
-                            .font(.subheadline)
-                            .foregroundStyle(Color.secondary)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                    }
+                    if let excerpt { ExcerptText(excerpt: excerpt) }
                     if let folder, !folder.isEmpty {
                         Label(folder, systemImage: "folder")
                             .labelStyle(InlineFolderLabelStyle())
@@ -313,9 +308,22 @@ private struct PageListLabel: View {
                 .foregroundStyle(isFolder && !isDimmed ? Color.accentColor : Color.secondary)
         }
     }
+}
 
-    /// 命中的字加粗、用强调色。
-    private func highlighted(_ excerpt: TextSearch.Excerpt) -> AttributedString {
+/// 搜到的那一截正文，命中的字加粗、用强调色。
+struct ExcerptText: View {
+    let excerpt: TextSearch.Excerpt
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        Text(highlighted)
+            .font(.subheadline)
+            .foregroundStyle(Color.primary)
+            // 字调到辅助功能那几档，一行放不下几个字，命中的字会露不出来
+            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
+    }
+
+    private var highlighted: AttributedString {
         var text = AttributedString(), end = excerpt.text.startIndex
         for match in excerpt.matches {
             var found = AttributedString(excerpt.text[match])

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import MarkdownCore
 import SwiftUI
 import UIKit
 
@@ -21,6 +22,13 @@ final class WorkspaceScreen {
     @ObservationIgnored var isTopChromeExpanded = true
     /// 起始页的视图，拍画面用（`StartPageSnapshotHost` 登记）
     @ObservationIgnored var startPageView: (() -> UIView?)?
+    /// 设置各级的视图，拍画面用（`SettingsPageHost` 登记）
+    @ObservationIgnored var settingsPageViews: [SettingsPlace: () -> UIView?] = [:]
+    /// 设置各级翻到了哪里，切走、往里走再回来还停在原处。回不去的由 `WindowModel.tabs` 放掉。
+    /// 不留着整个页面：托管控制器换一个 SwiftUI 父层，里面的视图全部重建（docs/pitfalls/layout-and-sizing.md）
+    @ObservationIgnored var settingsPositions: [SettingsPlace: ListPageController.Position] = [:]
+    /// 「第三方组件」里筛着的字，点进一个组件再回来还在
+    var componentQuery = ""
     /// 预览里画好的是哪一篇（会话的标识），由哪个网页视图画的。换文稿要重新渲染，画好以前还是上一篇
     private(set) var renderedPreview: (document: ObjectIdentifier, view: ObjectIdentifier)?
     /// 预览里网页接连没了两次、停下了的是哪一篇（会话的标识）。屏幕上只剩横幅，不会自己再画

@@ -389,7 +389,10 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await closeOverview()
         try await expectNothing()
         model.presentSettings()
-        try await waitUntil("设置") { self.model.activeSheet != nil && self.chain.count == 2 && self.isMainSettled }
+        XCTAssertEqual(model.currentPage, .settings(.main))
+        try await expectNothing("设置是一页，面板还在")
+        model.presentSheet(.stats("笔记/旧编码.md"))
+        try await waitUntil("表单") { self.model.activeSheet != nil && self.chain.count == 2 && self.isMainSettled }
 
         XCTAssertTrue(model.isPresentingShareSheet, "还在准备")
         model.shareFileTreeItem("笔记/旧编码.md")
@@ -524,7 +527,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
     }
 
-    /// 弹窗、撤下、总览、设置、转屏随机交错。每一段都放开以后，剩下的一个个都出得来，窗口回到能操作的样子。
+    /// 弹窗、撤下、总览、表单、转屏随机交错。每一段都放开以后，剩下的一个个都出得来，窗口回到能操作的样子。
     /// 重放一段：TEST_RUNNER_MDMDE_DIALOG_UI_SEED=种子；多跑几段：TEST_RUNNER_MDMDE_DIALOG_UI_SEQUENCES=n，从给的种子（默认1）往后。
     func testRandomPresentations() async throws {
         try await launch()
@@ -552,8 +555,8 @@ final class WindowDialogPresentationTests: XCTestCase {
                     if model.showsOverview { try await closeOverview() } else { model.openTabOverview() }
                 case 9:
                     let isOpen = model.activeSheet != nil || model.pendingActiveSheet != nil
-                    steps.append(isOpen ? "收设置" : "开设置")
-                    if isOpen { closeSheet() } else { model.presentSettings() }
+                    steps.append(isOpen ? "收表单" : "开表单")
+                    if isOpen { closeSheet() } else { model.presentSheet(.stats("笔记/旧编码.md")) }
                 default:
                     let regular = !model.usesSidebarLayout
                     if !model.dialogs.isAtRest { turns += 1 }
@@ -590,26 +593,26 @@ final class WindowDialogPresentationTests: XCTestCase {
         model.activeSheet = nil
     }
 
-    /// 设置开着、正要弹出来、正要收起来的时候都能问，设置不受影响。
+    /// 表单开着、正要弹出来、正要收起来的时候都能问，表单不受影响。
     func testDialogsAppearOverSheets() async throws {
         try await launch()
         let panel = chain.last
-        model.presentSettings()
-        let early = ask("设置还没出来")
-        try await expect("设置还没出来")
+        model.presentSheet(.stats("笔记/旧编码.md"))
+        let early = ask("表单还没出来")
+        try await expect("表单还没出来")
         model.cancelDialog(early)
-        try await waitUntil("设置") { self.chain.count == 2 && self.chain.last !== panel && self.isMainSettled }
-        let settings = chain.last
-        let first = ask("设置里出的错"), next = ask("后面一个")
-        try await expect("设置里出的错")
+        try await waitUntil("表单") { self.chain.count == 2 && self.chain.last !== panel && self.isMainSettled }
+        let sheet = chain.last
+        let first = ask("开着表单出的错"), next = ask("后面一个")
+        try await expect("开着表单出的错")
         model.cancelDialog(first)
         try await expect("后面一个")
-        XCTAssertTrue(chain.last === settings)
-        // 「打开文稿」：答了提示框，设置跟着收起，后来的照样出得来
+        XCTAssertTrue(chain.last === sheet)
+        // 「打开文稿」：答了提示框，表单跟着收起，后来的照样出得来
         model.cancelDialog(next)
         model.activeSheet = nil
-        let last = ask("设置收了以后")
-        try await expect("设置收了以后")
+        let last = ask("表单收了以后")
+        try await expect("表单收了以后")
         model.cancelDialog(last)
         try await expectNothing()
     }
@@ -671,7 +674,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         XCTAssertEqual(model.fileTreeDetent, WindowModel.collapsedFileSheetDetent)
     }
 
-    /// 键盘弹起期间，起始页、编辑区、预览页与并排双栏都必须保持铺满整个窗口高度：
+    /// 键盘弹起期间，起始页、设置、编辑区、预览页与并排双栏都必须保持铺满整个窗口高度：
     /// 只忽略`.container`或分两次忽略`.container`和`.keyboard`时，底部会退缩一个主屏指示条的高度（34pt），
     /// 导致收起键盘瞬间底端文字被齐齐截断。
     func testPagesKeepFullHeightWhileKeyboardIsShown() async throws {
@@ -736,6 +739,19 @@ final class WindowDialogPresentationTests: XCTestCase {
         }, close: {
             model.endAddressEditing()
         })
+
+        // 设置：同样
+        model.presentSettings()
+        try await waitUntil("设置就绪") { self.model.screen.settingsPageViews[.main]?()?.window != nil }
+        let settingsHost = try XCTUnwrap(model.screen.settingsPageViews[.main]?())
+        try await whileKeyboardShown("设置编辑地址栏", open: {
+            model.beginAddressEditing()
+        }, check: {
+            XCTAssertEqual(heightInWindow(settingsHost), fullHeight, accuracy: 0.5, "设置页不应退缩")
+        }, close: {
+            model.endAddressEditing()
+        })
+        model.closeCurrentTab()
 
         // 2. 编辑区：正文打字
         let session = try await openPlainDocument()

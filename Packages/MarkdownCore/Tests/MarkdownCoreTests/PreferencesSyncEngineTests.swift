@@ -321,6 +321,52 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(server.values[SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)] as? Bool, false)
     }
 
+    // MARK: 升级以后多出来的一项
+
+    /// 已经在同步的设备升级以后，基线里没有新加的那一项。没动过的默认值不能盖掉别的设备设好的；本机改过的照样推上去；谁都没设过就不写。
+    func testASettingAddedLaterIsNotOverwrittenByItsDefault() throws {
+        let field = SyncedPreferenceField.opensInPreview, key = field.kvsKey(for: .phone)
+        /// 同步着的设备，基线和云端都换成旧版本留下的样子。
+        func upgraded(_ server: FakeServer) throws -> FakeDevice {
+            let d = device("机", server: server, identity: accountA)
+            d.launch()
+            d.setShowsLineNumbers(true)
+            d.syncNow()
+            let baselineKey = PreferencesSyncEngine.preferencesBaselineDefaultsKey
+            var baseline = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(d.defaults.data(forKey: baselineKey))) as? [String: Any])
+            var values = try XCTUnwrap(baseline["values"] as? [String: Any])
+            XCTAssertNotNil(values.removeValue(forKey: field.rawValue))
+            baseline["values"] = values
+            d.defaults.set(try JSONSerialization.data(withJSONObject: baseline), forKey: baselineKey)
+            XCTAssertNil(server.values[key], "没设过的不写")
+            return d
+        }
+
+        let setElsewhere = FakeServer(name: "甲", hardLimit: 1024), first = try upgraded(setElsewhere)
+        setElsewhere.values[key] = true
+        first.launch()
+        first.syncNow()
+        first.kvs.upload()
+        XCTAssertTrue(first.preferences.opensInPreview, "跟着别的设备变")
+        XCTAssertEqual(setElsewhere.values[key] as? Bool, true, "没被本机的默认值盖掉")
+        XCTAssertTrue(first.preferences.showsLineNumbers, "别的设置不动")
+
+        let setHere = FakeServer(name: "乙", hardLimit: 1024), second = try upgraded(setHere)
+        second.launch()
+        second.preferences.opensInPreview = true
+        second.engine.localStateDidChange()
+        second.syncNow()
+        XCTAssertEqual(setHere.values[key] as? Bool, true)
+        XCTAssertTrue(second.preferences.opensInPreview)
+
+        let untouched = FakeServer(name: "丙", hardLimit: 1024), third = try upgraded(untouched)
+        third.launch()
+        third.syncNow()
+        third.kvs.upload()
+        XCTAssertNil(untouched.values[key])
+        XCTAssertFalse(third.preferences.opensInPreview)
+    }
+
     // MARK: 第 7 行：大小写、NFC 写法不同
 
     func testRenameAndDeleteMatchFavoritesByCanonicalIdentity() {

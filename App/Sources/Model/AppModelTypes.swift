@@ -392,7 +392,6 @@ enum AppVersion {
 }
 
 enum ActiveSheet: Identifiable, Equatable {
-    case settings
     case outline(String)
     case stats(String)
     /// 一篇文稿里的断链，和引用它的文稿；图片、附件只有后一样。`tab` 是在哪一页上打开的，从文件列表里打开的为空。
@@ -401,7 +400,6 @@ enum ActiveSheet: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case .settings: return "settings"
         case .outline(let p): return "outline:\(p)"
         case .stats(let p): return "stats:\(p)"
         case .links(let p, _): return "links:\(p)"

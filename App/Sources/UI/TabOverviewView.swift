@@ -19,10 +19,10 @@ import UIKit
 struct OverviewPicture {
     enum Content {
         case shot(UIImage)
-        /// 没有合用的截图，画个替身：起始页跟着 `StartPageView` 画，打开着的文稿画开头的字，没打开过的不去读盘、只写名字。
+        /// 没有合用的截图，画个替身：起始页跟着 `StartPageView` 画，打开着的文稿画开头的字，没打开过的不去读盘、只写名字，设置也只写名字。
         case startPage(recent: [String])
         case text(String, isEditing: Bool)
-        case name(String)
+        case name(String, symbol: String)
     }
 
     let background: Color
@@ -541,9 +541,11 @@ struct TabOverviewCard: View {
                     UIPasteboard.general.string = model.copyablePath(of: doc)
                 }
             }
-            Button("复制标签页", systemImage: "plus.square.on.square") {
-                withAnimation(.snappy(duration: 0.25)) {
-                    model.duplicateTab(tab.id)
+            if !tab.currentPage.isSettings {
+                Button("复制标签页", systemImage: "plus.square.on.square") {
+                    withAnimation(.snappy(duration: 0.25)) {
+                        model.duplicateTab(tab.id)
+                    }
                 }
             }
         }
@@ -616,9 +618,9 @@ struct TabThumbnailPreview: View {
                     .font(isEditing ? .body : .callout)
                     .foregroundStyle(.primary)
             }
-        case .name(let name):
+        case .name(let name, let symbol):
             document {
-                Image(systemName: "doc.text")
+                Image(systemName: symbol)
                     .font(.system(size: 44))
                     .foregroundStyle(.tertiary)
                 Text(name)

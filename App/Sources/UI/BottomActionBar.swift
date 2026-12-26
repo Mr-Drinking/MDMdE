@@ -150,6 +150,15 @@ struct BackNavButton: View {
     var body: some View {
         Menu {
             switch model.navBehavior {
+            case .parentPath where model.currentPage.isSettings:
+                let levels = Array(model.currentPage.settingsPlace?.trail.dropLast().reversed() ?? [])
+                if !levels.isEmpty {
+                    Section("上级页面") {
+                        ForEach(levels, id: \.self) { level in
+                            Button(model.title(of: level), systemImage: "gearshape") { model.goUpInSettings(to: level) }
+                        }
+                    }
+                }
             case .parentPath:
                 let levels = model.upLevelsForCurrentDocument()
                 if !levels.isEmpty {
@@ -237,7 +246,7 @@ struct ForwardNavButton: View {
                 }
             } else {
                 switch model.navBehavior {
-                case .parentPath:
+                case .parentPath where !model.currentPage.isSettings:
                     let stack = Array(model.currentTab.pathForwardStack.reversed())
                     if !stack.isEmpty {
                         Section("刚才离开的位置") {
@@ -252,10 +261,11 @@ struct ForwardNavButton: View {
                             }
                         }
                     }
-                case .previousFile:
+                // 设置里刚退出来的那几级在访问记录里
+                case .parentPath, .previousFile:
                     let entries = model.forwardHistoryEntries()
                     if !entries.isEmpty {
-                        Section("前进记录") {
+                        Section(model.navBehavior == .parentPath ? "刚才离开的位置" : "前进记录") {
                             ForEach(entries, id: \.index) { entry in
                                 PageMenuButton(page: entry.page, symbol: model.kind(of: entry.page).symbol) {
                                     model.jumpToHistory(index: entry.index)

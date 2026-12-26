@@ -326,12 +326,12 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(win.currentTab.pathForwardStack, [docC])
         XCTAssertTrue(win.isFileSheetExpanded)
 
-        // 在这里删甲：挡下；设置页开着的时候点「打开文稿」
+        // 在这里删甲：挡下；开着一张表单的时候点「打开文稿」
         win.pendingDeleteRequest = win.makeDeleteRequest([docA], permanently: false)
         win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         let deleteAlert = try await alert(titled: "删除失败", in: win)
         XCTAssertEqual(deleteAlert.blockingDocument, docA)
-        win.activeSheet = .settings
+        win.activeSheet = .movePicker(MoveRequest(paths: [docB]))
         XCTAssertTrue(win.press("打开文稿"))
         XCTAssertEqual(win.tabs.count, 2, "就在空的起始页上打开，不另开")
         XCTAssertEqual(win.selectedID, startTab, "还是原来的当前页")
@@ -340,7 +340,7 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertTrue(sessionA.hasExternalConflict, "冲突还在，横幅照样显示")
         XCTAssertEqual(sessionA.currentText, textInSession, "不是从磁盘重新读的")
         XCTAssertEqual(win.currentTab.pathForwardStack, [], "路径「前进」栈清掉，和从文件列表打开的一样")
-        XCTAssertNil(win.activeSheet, "设置页先收起")
+        XCTAssertNil(win.activeSheet, "表单先收起")
         XCTAssertFalse(win.isFileSheetExpanded, "窄屏的文件面板收到最低一档")
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "别的标签页不动")
     }

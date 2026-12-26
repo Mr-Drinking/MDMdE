@@ -154,6 +154,26 @@ final class R1AuditTests: XCTestCase {
         XCTAssertEqual(d.cloud.doubleStorage[removedKey], 1.5, "旧版本的设备还在用")
     }
 
+    /// 「默认打开方式」是后加的：旧版本存的编辑器设置里没有选不选预览，别的照样读得出。选了预览，重开还在，也同步出去。
+    func testEditorPreferencesSavedBeforeOpeningInPreviewStillLoad() throws {
+        let d = try Device(test: self)
+        d.enable()
+        let s = d.launch(), key = "mdmde_editorPrefs_v1"
+        s.editorPreferences.fontSizeOffset = 3
+        s.editorPreferences.defaultOpening = .lineNumbers
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(d.defaults.data(forKey: key))) as? [String: Any])
+        XCTAssertNotNil(saved.removeValue(forKey: "opensInPreview"))
+        d.defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: key)
+
+        let next = d.launch()
+        XCTAssertEqual(next.editorPreferences, EditorPreferences(showsLineNumbers: true, fontSizeOffset: 3))
+        XCTAssertNil(d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1"), "不能当成读不出")
+        next.editorPreferences.defaultOpening = .preview
+        XCTAssertEqual(d.cloud.boolStorage[SyncedPreferenceField.opensInPreview.kvsKey(for: .phone)], true)
+        XCTAssertEqual(d.cloud.boolStorage[SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)], false)
+        XCTAssertEqual(d.launch().editorPreferences.defaultOpening, .preview)
+    }
+
     func testFileRowObservesMembership() throws {
         let d = try Device(test: self)
         let s = d.launch()

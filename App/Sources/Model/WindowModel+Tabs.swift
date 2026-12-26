@@ -55,7 +55,8 @@ extension WindowModel {
 
     /// 复制标签页：在原标签页右边插一个一模一样的（停在哪种页上、前进后退记录都带上），选中不变。
     func duplicateTab(_ id: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        // 设置一个窗口只开一个
+        guard let index = tabs.firstIndex(where: { $0.id == id }), !tabs[index].currentPage.isSettings else { return }
         var copy = tabs[index]
         copy.id = UUID()
         copy.openerID = id
@@ -195,7 +196,9 @@ extension WindowModel {
         } else if let session = existingSession(for: tab) {
             .text(String(session.currentText.prefix(1200)), isEditing: tab.display == .edit)
         } else if let path = tab.documentPath {
-            .name(WorkspacePath.name(of: path))
+            .name(WorkspacePath.name(of: path), symbol: "doc.text")
+        } else if tab.currentPage.isSettings {
+            .name(title(of: tab), symbol: kind(of: tab).symbol)
         } else {
             .startPage(recent: Array(recent.prefix(4)))
         }
@@ -457,6 +460,7 @@ extension WindowModel {
     func title(of page: TabPage) -> String {
         switch page {
         case .startPage: return "起始页"
+        case .settings(let place): return title(of: place)
         case .document(let path), .preview(let path), .splitPreview(let path): return WorkspacePath.name(of: path)
         }
     }
@@ -464,6 +468,7 @@ extension WindowModel {
     func title(of tab: BrowserTab) -> String { title(of: tab.currentPage) }
 
     func subtitle(of tab: BrowserTab) -> String? {
+        if let place = tab.currentPage.settingsPlace { return place.parent.map { settingsMap.path(to: $0) } }
         guard let path = tab.documentPath else { return nil }
         let parent = displayParent(of: path)
         return parent.isEmpty ? nil : parent
@@ -472,6 +477,7 @@ extension WindowModel {
     func kind(of page: TabPage) -> TabKind {
         switch page {
         case .startPage: return TabKind(label: "起始页", symbol: "house")
+        case .settings: return TabKind(label: "设置", symbol: "gearshape")
         case .document: return TabKind(label: "文稿", symbol: "doc.text")
         case .preview: return TabKind(label: "预览", symbol: "eye")
         case .splitPreview: return TabKind(label: "并排预览", symbol: "rectangle.split.2x1")

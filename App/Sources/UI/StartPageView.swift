@@ -14,48 +14,23 @@ import UIKit
 /// 托管 StartPageView 的轻量容器，专门注册纯内容截图钩子，供标签页总览展示真实起始页截图。
 struct StartPageSnapshotHost: UIViewControllerRepresentable {
     let usesSidebar: Bool
-    let cardMargins: EdgeInsets
-    let chromeTopInset: CGFloat
-    /// 横幅占掉多少，没有是 0。
-    let noticeInset: CGFloat
-    let chromeBottomInset: CGFloat
-    let topSafeArea: CGFloat
-    let bottomSafeArea: CGFloat
+    let insets: ListPageInsets
     @Environment(WindowModel.self) private var model
 
-    private func makeRootView() -> AnyView {
-        AnyView(
-            StartPageView(
-                usesSidebar: usesSidebar,
-                cardMargins: cardMargins,
-                chromeTopInset: chromeTopInset,
-                noticeInset: noticeInset,
-                chromeBottomInset: chromeBottomInset,
-                topSafeArea: topSafeArea,
-                bottomSafeArea: bottomSafeArea
-            )
-            .environment(model)
-            .preferredColorScheme(model.editorPreferences.theme.colorScheme)
-        )
-    }
+    private var page: StartPageView { StartPageView(usesSidebar: usesSidebar, insets: insets) }
 
-    func makeUIViewController(context: Context) -> UIHostingController<AnyView> {
-        let controller = UIHostingController(rootView: makeRootView())
-        // 上下的安全区由列表自己忽略，卡片离边多远从屏幕边算起（`cardMargins`）；留着左右的，横屏时系统才会让滚动条避开刘海
-        controller.safeAreaRegions = .container
-        controller.overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
-        controller.view.backgroundColor = .systemGroupedBackground
+    func makeUIViewController(context: Context) -> ListPageController {
+        let controller = ListPageController(page, in: model)
         registerProvider(for: controller)
         return controller
     }
 
-    func updateUIViewController(_ controller: UIHostingController<AnyView>, context: Context) {
-        controller.overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
-        controller.rootView = makeRootView()
+    func updateUIViewController(_ controller: ListPageController, context: Context) {
+        controller.display(page, in: model)
         registerProvider(for: controller)
     }
 
-    private func registerProvider(for controller: UIHostingController<AnyView>) {
+    private func registerProvider(for controller: ListPageController) {
         model.screen.startPageView = { [weak controller] in controller?.view }
     }
 }
@@ -63,14 +38,7 @@ struct StartPageSnapshotHost: UIViewControllerRepresentable {
 /// 起始页：系统的分组列表（作者定），上面是大标题「斟酌」和两张启动卡片。
 struct StartPageView: View {
     let usesSidebar: Bool
-    /// 卡片离屏幕左右边多远，连同安全区。搜索结果用同一份，点顶栏前后卡片在同一处。
-    let cardMargins: EdgeInsets
-    let chromeTopInset: CGFloat
-    /// 横幅占掉多少，没有是 0。
-    let noticeInset: CGFloat
-    let chromeBottomInset: CGFloat
-    let topSafeArea: CGFloat
-    let bottomSafeArea: CGFloat
+    let insets: ListPageInsets
     @Environment(WindowModel.self) private var model
 
     /// 自己画的卡片（总览里的替身、文稿统计）的圆角：和 iOS 27 分组列表的分区一样大，连续曲率。
@@ -87,17 +55,9 @@ struct StartPageView: View {
 
     var body: some View {
         List {
-            // 横幅、大标题和标语放在标题区，不当成一行：列表的行都照圆角卡片裁，没有底色也裁，
-            // 标语第一个字的左下角、横幅玻璃的描边和阴影会被切掉
-            if model.shared.isICloudRecoveredAwaitingReload {
-                Section {} header: {
-                    ICloudRecoveryBannerView()
-                        .font(.body)
-                        .listRowInsets(EdgeInsets())
-                }
-                .listSectionSpacing(14)
-            }
+            ICloudRecoverySection()
 
+            // 大标题和标语放在标题区，不当成一行：列表的行都照圆角卡片裁，没有底色也裁，标语第一个字的左下角会被切掉
             // 两张卡片上下各占一行（作者定，2026-12-10）：并排时窄屏上「打开文件夹…」放不下
             Section {
                 startAction("新建文稿", symbol: "square.and.pencil", tint: .blue) { model.requestCreateDocument() }
@@ -173,15 +133,7 @@ struct StartPageView: View {
         .headerProminence(.increased)
         // 界面用例按它区分这里和搜索结果里的同一篇
         .accessibilityIdentifier("startPage")
-        // 顶栏和横幅分开让：顶栏用安全区，写进内容边距的话，停在最顶时系统也当成滚到了顶栏底下，大标题的字顶被虚化糊掉；
-        // 横幅用内容边距，写进安全区的话，它出来、收起时，滚到中间的内容会跟着跳
-        .safeAreaPadding(.top, topSafeArea + chromeTopInset)
-        .contentMargins(.top, noticeInset, for: .scrollContent)
-        .contentMargins(.bottom, bottomSafeArea + chromeBottomInset + 24, for: .scrollContent)
-        .contentMargins(.horizontal, cardMargins, for: .scrollContent)
-        .ignoresSafeArea([.container, .keyboard], edges: [.top, .bottom])
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .background(Color(.systemGroupedBackground).ignoresSafeArea())
+        .listPage(insets)
     }
 
     /// 分区标题，右边可带「清除」。连上系统给的上下留白，正常字号下高 44pt，和系统 App 的一样；字调小了也不矮于 44pt，「清除」才好点。
@@ -266,7 +218,7 @@ extension View {
 }
 
 /// 一行的样子：图标、名称，下面一行灰色的文件夹图标加所在文件夹，搜正文时中间再有一行命中的字（照「备忘录」列表、搜索结果）。
-private struct PageListLabel: View {
+struct PageListLabel: View {
     let title: String
     let folder: String?
     let symbol: String

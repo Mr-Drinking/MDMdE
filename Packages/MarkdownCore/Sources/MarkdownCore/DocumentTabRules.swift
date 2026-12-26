@@ -75,7 +75,7 @@ public enum DocumentTabRules {
     private static func home(of current: BrowserTab, among tabs: [BrowserTab]) -> BrowserTab? {
         let others = tabs.filter { $0.id != current.id }
         switch current.currentPage {
-        case .startPage, .document: return nil
+        case .startPage, .settings, .document: return nil
         case .splitPreview: return others.first { $0.id == current.openerID && $0.currentPage.isDocumentPage }
         case .preview:
             let homes = others.filter { $0.currentPage.isDocumentPage || $0.display == .split }

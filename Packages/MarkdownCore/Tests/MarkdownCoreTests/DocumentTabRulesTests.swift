@@ -282,7 +282,11 @@ final class DocumentTabRulesTests: XCTestCase {
             XCTAssertEqual(alternatives(.splitPreview(a), to: mode, allowsSplit: false), [.newTab], "\(mode)")
             XCTAssertEqual(alternatives(.preview(a), to: mode, allowsSplit: true), [.split], "\(mode)")
             XCTAssertEqual(alternatives(.preview(a), to: mode, allowsSplit: false), [], "\(mode)")
-            XCTAssertEqual(alternatives(.startPage, to: mode, allowsSplit: true), [], "\(mode)")
+            for page in [TabPage.startPage, .settings(.main)] {
+                XCTAssertEqual(alternatives(page, to: mode, allowsSplit: true), [], "\(page) \(mode)")
+                let tab = BrowserTab(page: page)
+                XCTAssertNil(DocumentTabRules.togglingPreview(of: tab, among: [tab], mode: mode, allowsSplit: true), "\(page) \(mode)")
+            }
         }
     }
 
@@ -397,7 +401,10 @@ final class DocumentTabRulesTests: XCTestCase {
         XCTAssertEqual(emptied([document, walked(to: .splitPreview(a))]), [:], "预览标签页还能退回别的文稿")
         XCTAssertEqual(emptied([split, preview]).count, 1)
         XCTAssertEqual(emptied([split]), [:])
-        XCTAssertEqual(emptied([split, BrowserTab(), BrowserTab(page: .document(b)), BrowserTab(page: .splitPreview(b))]), [:], "别的起始页不算")
+        XCTAssertEqual(
+            emptied([split, BrowserTab(), BrowserTab(page: .settings(.legal)), BrowserTab(page: .document(b)), BrowserTab(page: .splitPreview(b))]),
+            [:], "别的起始页、设置不算"
+        )
         XCTAssertEqual(emptied([document, BrowserTab(page: .document(a))]), [:], "复制出来的文稿页照旧各自换成起始页")
     }
 

@@ -65,9 +65,11 @@ extension WindowModel {
     }
 
     private func shoot(_ tab: BrowserTab) -> PageShot? {
-        let views = tab.currentPage == .startPage
-            ? screen.startPageView?().map { [$0] }
-            : existingSession(for: tab)?.pageViews(display: shownDisplay(tab.display), windowID: windowID)
+        let views: [UIView]? = switch tab.currentPage {
+        case .startPage: screen.startPageView?().map { [$0] }
+        case .settings(let place): screen.settingsPageViews[place]?().map { [$0] }
+        case .document, .preview, .splitPreview: existingSession(for: tab)?.pageViews(display: shownDisplay(tab.display), windowID: windowID)
+        }
         return views.flatMap { TabContentSnapshotter.shoot($0, in: screen.layout) }
     }
 

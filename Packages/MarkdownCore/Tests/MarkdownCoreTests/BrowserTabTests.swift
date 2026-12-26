@@ -96,9 +96,102 @@ final class BrowserTabTests: XCTestCase {
         preview.display = .preview
         XCTAssertEqual(preview.currentPage, .preview("甲.md"))
 
-        var start = BrowserTab()
-        start.display = .split
-        XCTAssertEqual(start, BrowserTab(id: start.id), "起始页没有可换的")
+        for page in [TabPage.startPage, .settings(.main)] {
+            for display in [DocDisplay.preview, .split, .edit] {
+                var tab = BrowserTab(page: page)
+                tab.display = display
+                XCTAssertEqual(tab, BrowserTab(id: tab.id, historyEntries: [entry(page)]), "\(page)没有可换的")
+            }
+        }
+    }
+
+    // MARK: 设置
+
+    /// 设置没有文稿：不算文稿页，也不算预览标签页；文稿改名、删掉都碰不到它。
+    func testSettingsHasNoDocument() {
+        for place in [SettingsPlace.main, .legal, .legalText(.gpl)] {
+            let page = TabPage.settings(place)
+            XCTAssertEqual(page.settingsPlace, place)
+            XCTAssertTrue(page.isSettings)
+            XCTAssertNil(page.documentPath)
+            XCTAssertFalse(page.isDocumentPage || page.isPreviewTab)
+            XCTAssertEqual(page.showing("甲.md"), page)
+        }
+        XCTAssertFalse(TabPage.startPage.isSettings || TabPage.document("甲.md").isSettings)
+
+        var original = BrowserTab(page: .settings(.main), openerID: UUID())
+        original.navigate(to: .settings(.legal))
+        var tab = original
+        tab.rewriteDocumentPaths { "归档/" + $0 }
+        tab.replaceDocumentsWithStartPage { _ in true }
+        tab.removeDocuments { _ in true }
+        XCTAssertEqual(tab, original)
+    }
+
+    /// 每一级都退得到第一级，路径从第一级写起。
+    func testSettingsLevels() {
+        let trails: [[SettingsPlace]] = [
+            [.main],
+            [.main, .attachments, .assetFolder(.folder(UUID()))],
+            [.main, .attachments, .assetFolder(.localRoot)],
+            [.main, .about, .legal, .legalText(.gpl)],
+            [.main, .about, .legal, .thirdParty, .component("mermaid")],
+        ]
+        for trail in trails {
+            for (index, place) in trail.enumerated() {
+                XCTAssertEqual(place.trail, Array(trail.prefix(index + 1)))
+                XCTAssertEqual(place.parent, index > 0 ? trail[index - 1] : nil)
+            }
+        }
+    }
+
+    /// 隔着几级往上走，往前一级一级回到刚退出来的；不是上级的不动。
+    func testGoingUpInSettings() {
+        var tab = BrowserTab(page: .settings(.thirdParty))
+        tab.goUpInSettings(to: .main)
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.settings(.main), .settings(.about), .settings(.legal), .settings(.thirdParty)])
+        XCTAssertEqual(tab.historyIndex, 0)
+        let there = tab
+        for place in [SettingsPlace.main, .editor, .thirdParty] { tab.goUpInSettings(to: place) }
+        XCTAssertEqual(tab, there)
+        var document = BrowserTab(page: .document("甲.md"))
+        document.goUpInSettings(to: .main)
+        XCTAssertEqual(document.currentPage, .document("甲.md"))
+    }
+
+    /// 那一级没有了，记录里换成它的上一级，不留下点了没反应的一步；正停在哪里还停在哪里。
+    func testRemovingASettingsLevel() {
+        let gone = SettingsPlace.assetFolder(.folder(UUID())), other = SettingsPlace.assetFolder(.localRoot)
+        let cases: [(before: [SettingsPlace], at: Int, after: [SettingsPlace], now: Int)] = [
+            ([.main, .attachments, gone], 2, [.main, .attachments], 1),
+            ([.main, .attachments, gone], 1, [.main, .attachments], 1),
+            ([gone], 0, [.attachments], 0),
+            ([gone, .editor], 1, [.attachments, .editor], 1),
+            ([.main, gone, .editor, gone], 0, [.main, .attachments, .editor, .attachments], 0),
+            ([.attachments, other], 1, [.attachments, other], 1),
+        ]
+        for (index, item) in cases.enumerated() {
+            var tab = BrowserTab(historyEntries: item.before.map { entry(.settings($0)) }, historyIndex: item.at)
+            tab.removeSettings(gone)
+            XCTAssertEqual(tab.historyEntries.map(\.page), item.after.map(TabPage.settings), "第\(index)种")
+            XCTAssertEqual(tab.historyIndex, item.now, "第\(index)种")
+        }
+    }
+
+    /// 停在设置的哪一级都只存第一级，来源照存；以后的版本多存了什么也读得进来。
+    func testSettingsAreSavedAsTheFirstLevel() throws {
+        var tab = BrowserTab(page: .settings(.main), openerID: UUID())
+        let first = tab
+        tab.navigate(to: .settings(.legal))
+        tab.navigate(to: .settings(.thirdParty))
+        var history = tab.history
+        XCTAssertTrue(history.goBack())
+        tab.history = history
+        XCTAssertEqual(try JSONDecoder().decode(BrowserTab.self, from: JSONEncoder().encode(tab)), first)
+        for value in [#""以后才有的一级""#, #"{"level":"legal"}"#] {
+            let entry = try JSONDecoder().decode(TabHistoryEntry.self, from: Data(#"{"display":"edit","page":{"settings":{"_0":\#(value)}}}"#.utf8))
+            XCTAssertEqual(entry.page, .settings(.main), value)
+        }
     }
 
     // MARK: 空的起始页
@@ -107,6 +200,7 @@ final class BrowserTabTests: XCTestCase {
     func testEmptyStartPageIsAStartPageWithNothingToGoBackTo() {
         XCTAssertTrue(BrowserTab().isEmptyStartPage, "新开的标签页")
         XCTAssertFalse(BrowserTab(page: .document("甲.md")).isEmptyStartPage, "停在文稿上的，没有可以后退的记录也不算")
+        XCTAssertFalse(BrowserTab(page: .settings(.main)).isEmptyStartPage, "打开文稿时不能把设置当成空的用掉")
 
         // 开过的文稿被删了，那一页换成了起始页：停在起始页，但能后退，不算空的
         var reverted = BrowserTab()
@@ -215,6 +309,7 @@ final class BrowserTabTests: XCTestCase {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let unchanged: [(String, TabHistoryEntry)] = [
             (#"{"display":"edit","page":{"startPage":{}}}"#, entry(.startPage)),
+            (#"{"display":"edit","page":{"settings":{"_0":"main"}}}"#, entry(.settings(.main))),
             (#"{"display":"edit","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"))),
             (#"{"display":"preview","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"), .preview)),
             (#"{"display":"preview","page":{"preview":{"_0":"笔记/甲.md"}}}"#, entry(.preview("笔记/甲.md"))),
@@ -225,6 +320,17 @@ final class BrowserTabTests: XCTestCase {
             XCTAssertEqual(String(decoding: try encoder.encode(expected), as: UTF8.self), json)
         }
         XCTAssertEqual(try decode(#"{"display":"split","page":{"document":{"_0":"笔记/甲.md"}}}"#), entry(.splitPreview("笔记/甲.md")))
+    }
+
+    /// 旧版本读到认不得的页：那一个标签页换成起始页、标识不变，别的标签页照旧。所以设置不和文稿记在同一个标签页里。
+    func testUnknownPageOnlyAffectsItsOwnTab() throws {
+        let ids = [UUID(), UUID()]
+        let json = """
+        [{"id":"\(ids[0])","historyEntries":[{"page":{"document":{"_0":"甲.md"}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]},
+         {"id":"\(ids[1])","historyEntries":[{"page":{"以后才有的页":{}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]}]
+        """
+        let tabs = try JSONDecoder().decode([BrowserTab].self, from: Data(json.utf8))
+        XCTAssertEqual(tabs, [BrowserTab(id: ids[0], historyEntries: [entry(.document("甲.md"))]), BrowserTab(id: ids[1])])
     }
 
     /// 不能预览的文稿怎么都停在编辑着的文稿页：直接要预览、旧版本存下的预览页、看着预览时改了扩展名。改回来也不自己变回预览。

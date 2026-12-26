@@ -104,8 +104,6 @@ extension WindowModel {
 
     private func rewrittenSheet(_ sheet: ActiveSheet, rewritten: (String) -> String?) -> ActiveSheet? {
         switch sheet {
-        case .settings:
-            return .settings
         case .outline(let path):
             return .outline(rewritten(path) ?? path)
         case .stats(let path):
@@ -120,8 +118,6 @@ extension WindowModel {
 
     private func sheetMatches(_ sheet: ActiveSheet, predicate: (String) -> Bool) -> Bool {
         switch sheet {
-        case .settings:
-            return false
         case .outline(let path), .stats(let path), .links(let path, _):
             return predicate(path)
         case .movePicker(let req):

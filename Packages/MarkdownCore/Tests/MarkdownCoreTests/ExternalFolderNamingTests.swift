@@ -4,7 +4,7 @@
 
 // 修复重构计划 3E-6 补（作者 2026-12-17 早上定）：用「打开文件夹…」挂整个「我的iPhone」时，文件面板里那一行叫「我的iPhone」
 // （iPad 上叫「我的iPad」，和「文件」App 一致），不再叫「本地文件」；别的名字的取法不变。
-// 根文件夹本身也可能叫「我的iPhone」以后，地址栏里的「我的iPhone/」「iPhone/」前缀只去掉一次，显示的路径和输入的路径来回对得上。
+// 根文件夹本身也可能叫「我的iPhone」，地址栏里写不写开头都认得出是它，显示的路径和输入的路径来回对得上。
 
 import XCTest
 @testable import MarkdownCore
@@ -71,19 +71,17 @@ final class ExternalFolderNamingTests: XCTestCase {
 
     // MARK: 地址栏：根文件夹也叫「我的iPhone」
 
-    /// 文件面板里叫「我的iPhone」的那一行，逻辑路径是 `Device:我的iPhone/…`，显示成「iPhone/我的iPhone/…」。
-    /// 输入显示的路径、或者把前缀写成「我的iPhone/」，都落到这一篇：前缀只去掉一次，后面的「我的iPhone」是根文件夹。
+    /// 文件面板里叫「我的iPhone」的那一行，逻辑路径是 `Device:我的iPhone/…`，写成`External://我的iPhone/…`。
+    /// 「我的iPhone」就是根文件夹的名字，写不写开头都不会当成分区去掉，别的文件夹里有同名文稿也不会认错。
     func testAddressOfTheRootNamedLikeTheDeviceRoundTrips() {
         for device in ["iPhone", "iPad"] {
             let rootName = WorkspaceDisplayScope.device.sectionTitle(localDeviceName: device)
             let root = WorkspacePath.deviceLogicalRoot(forFolderName: rootName)
             let doc = "\(root)/a.md"
-            let sibling = "\(root)/b.md"
             let nested = "\(root)/\(rootName)/a.md"
-            let other = "Device:资料/a.md"
-            // 「资料」排在前面，也有一篇 a.md：前缀多去掉一次的话会落到它上面
+            // 「资料」排在前面，也有一篇 a.md
             let workspaceNames = ["斟酌笔记", "Device:资料", root]
-            let documents: Set<String> = ["斟酌笔记/a.md", other, doc, sibling, nested]
+            let documents: Set<String> = ["斟酌笔记/a.md", "Device:资料/a.md", doc, "\(root)/b.md", nested]
             let folders: Set<String> = ["斟酌笔记", "Device:资料", root, "\(root)/\(rootName)"]
             let scopes: [String: WorkspaceDisplayScope] = ["斟酌笔记": .workspace, "Device:资料": .device, root: .device]
             func resolve(_ raw: String, from current: String? = nil) -> PathResolution {
@@ -92,49 +90,24 @@ final class ExternalFolderNamingTests: XCTestCase {
                     documents: documents, folders: folders, workspaceScopes: scopes
                 )
             }
-            func suggest(_ raw: String) -> String? {
+
+            XCTAssertEqual(WorkspacePath.displayPath(of: doc, in: .device), "External://\(rootName)/a.md")
+            for head in ["External://", ""] {
+                for current in [nil, "斟酌笔记/a.md", "Device:资料/a.md"] {
+                    XCTAssertEqual(resolve("\(head)\(rootName)/a.md", from: current), .document(doc), "\(head)，从\(current ?? "起始页")")
+                    XCTAssertEqual(resolve("\(head)\(rootName)/a", from: current), .document(doc))
+                    XCTAssertEqual(resolve("\(head)\(rootName)", from: current), .folder(root))
+                    XCTAssertEqual(resolve("\(head)\(rootName)/\(rootName)/a.md", from: current), .document(nested))
+                }
+            }
+            // 不存在的：建在这个根文件夹里
+            XCTAssertEqual(
                 PathResolver.suggestedNewDocumentPath(
-                    from: raw, currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: workspaceNames,
+                    from: "External://\(rootName)/新稿.md", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: workspaceNames,
                     documents: documents, folders: folders, workspaceScopes: scopes
-                )
-            }
-
-            let shown = WorkspacePath.displayPath(of: doc, scopePrefix: device)
-            XCTAssertEqual(shown, "\(device)/\(rootName)/a.md")
-            XCTAssertEqual(WorkspacePath.copyablePath(of: doc, scopePrefix: device, style: .absolute), shown)
-            XCTAssertEqual(WorkspacePath.displayPath(of: root, scopePrefix: device), "\(device)/\(rootName)")
-
-            // 短地址的第一段是分区，两个根都有同名文稿时会命中前一个。完整地址才能指明这个根。
-            XCTAssertEqual(resolve("\(rootName)/a.md"), .document(other))
-
-            // 显示的路径、前缀写成「我的iPhone/」、前缀大小写不一样、省略扩展名：都落到这一篇
-            for raw in [
-                shown, "\(rootName)/\(rootName)/a.md", "\(device.lowercased())/\(rootName)/a.md",
-                "\(rootName.uppercased())/\(rootName)/a.md", "\(device)/\(rootName)/a", "\(rootName)/\(rootName)/a",
-            ] {
-                XCTAssertEqual(resolve(raw), .document(doc), "输入：\(raw)")
-                // 当前开着的是同一个根文件夹里的另一篇，也一样
-                XCTAssertEqual(resolve(raw, from: sibling), .document(doc), "输入：\(raw)")
-            }
-            // 根文件夹本身
-            for raw in ["\(device)/\(rootName)", "\(rootName)/\(rootName)", rootName] {
-                XCTAssertEqual(resolve(raw), .folder(root), "输入：\(raw)")
-            }
-            // 里面同名的子文件夹：多写一层就是它，不跟根文件夹混
-            for raw in ["\(device)/\(rootName)/\(rootName)/a.md", "\(rootName)/\(rootName)/\(rootName)/a.md"] {
-                XCTAssertEqual(resolve(raw), .document(nested), "输入：\(raw)")
-            }
-            XCTAssertEqual(WorkspacePath.displayPath(of: nested, scopePrefix: device), "\(device)/\(rootName)/\(rootName)/a.md")
-            // iPhone、iPad 的前缀都认作本机这一节
-            let otherDevice = device == "iPhone" ? "iPad" : "iPhone"
-            XCTAssertEqual(resolve("\(otherDevice)/\(rootName)/a.md"), .document(doc))
-            XCTAssertEqual(resolve("我的\(otherDevice)/\(rootName)/a.md"), .document(doc))
-
-            // 不存在的路径：建议建在这个根文件夹里
-            for raw in ["\(device)/\(rootName)/新稿", "\(rootName)/\(rootName)/新稿", "\(rootName)/\(rootName)/新稿.md"] {
-                XCTAssertEqual(suggest(raw), "\(root)/新稿.md", "输入：\(raw)")
-            }
-            XCTAssertEqual(suggest("\(device)/\(rootName)/\(rootName)/新稿"), "\(root)/\(rootName)/新稿.md")
+                ),
+                "\(root)/新稿.md"
+            )
         }
     }
 

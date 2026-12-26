@@ -9,11 +9,11 @@ import Synchronization
 import MarkdownCore
 
 nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
-    /// App 内部本机工作区（`Documents/` 下的文件夹与根目录散文件，含其中的本地 Git 仓库，前缀 `Workspace/`）。
+    /// App 内部本机工作区（`Documents/` 下的文件夹与根目录散文件，含其中的本地 Git 仓库，路径写 `Local://`）。
     case workspace
-    /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，前缀 `iCloud/`）。
+    /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，路径写 `iCloud://`）。
     case iCloud
-    /// 工作区外的本机文件夹（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库，前缀 `iPhone/` 或 `iPad/`）。
+    /// 工作区外的本机文件夹（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库，路径写 `External://`）。
     case device
 
     var id: Self { self }
@@ -24,7 +24,7 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
         displayScope.sectionTitle(localDeviceName: localDeviceName)
     }
 
-    /// 界面路径展示使用的位置作用域：`Workspace/`、`iCloud/` 与 `iPhone/`（iPad 上为 `iPad/`）。
+    /// 路径写全时用哪个开头：`Local://`、`iCloud://` 或 `External://`。
     var displayScope: WorkspaceDisplayScope {
         switch self {
         case .workspace: return .workspace

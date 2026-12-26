@@ -28,6 +28,8 @@ public enum DocDisplay: String, Codable, Hashable, Sendable {
 /// 标签页停在哪种页上。文稿页和并排预览是同一个标签页的两种样子，在原位互相换；预览标签页是另开出来的，关掉预览就回文稿页。
 public enum TabPage: Hashable, Codable, Sendable {
     case startPage
+    /// 设置，一个窗口只开一个。不和文稿记在同一个标签页里：0.5.4和更早的版本认不得它，读到了会把那个标签页的记录整条丢掉。
+    case settings(SettingsPlace)
     /// 文稿页。编辑和预览在这一页里来回切（`TabHistoryEntry.display`）。
     case document(String)
     /// 另开的预览标签页。
@@ -37,7 +39,7 @@ public enum TabPage: Hashable, Codable, Sendable {
 
     public var documentPath: String? {
         switch self {
-        case .startPage: nil
+        case .startPage, .settings: nil
         case .document(let path), .preview(let path), .splitPreview(let path): path
         }
     }
@@ -46,13 +48,20 @@ public enum TabPage: Hashable, Codable, Sendable {
         if case .document = self { true } else { false }
     }
 
+    /// 设置，不管停在哪一级。
+    public var isSettings: Bool { settingsPlace != nil }
+
+    public var settingsPlace: SettingsPlace? {
+        if case .settings(let place) = self { place } else { nil }
+    }
+
     /// 看着预览的那两种，和文稿页同名，列出来时要写明是哪一种。
     public var isPreviewTab: Bool { documentPath != nil && !isDocumentPage }
 
-    /// 同一种页，换成另一篇文稿。起始页不变。
+    /// 同一种页，换成另一篇文稿。起始页、设置不变。
     public func showing(_ path: String) -> TabPage {
         switch self {
-        case .startPage: .startPage
+        case .startPage, .settings: self
         case .document: .document(path)
         case .preview: .preview(path)
         case .splitPreview: .splitPreview(path)
@@ -71,12 +80,12 @@ public struct TabHistoryEntry: Hashable, Sendable {
         self.display = display ?? self.display
     }
 
-    /// 此刻怎么摆。改它是在原位换：编辑、预览是文稿页，并排是并排预览；另开的预览标签页换成预览时不变。起始页没有可换的。
+    /// 此刻怎么摆。改它是在原位换：编辑、预览是文稿页，并排是并排预览；另开的预览标签页换成预览时不变。起始页、设置没有可换的。
     /// 不能预览的文稿（`DocDisplay.canPreview`）怎么换都是编辑着的文稿页，读进旧版本存下的、改名换了扩展名的也一样。
     public var display: DocDisplay {
         get {
             switch page {
-            case .startPage: .edit
+            case .startPage, .settings: .edit
             case .document: isPreviewing ? .preview : .edit
             case .preview: .preview
             case .splitPreview: .split
@@ -176,8 +185,9 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
-        try c.encode(historyEntries, forKey: .historyEntries)
-        try c.encode(historyIndex, forKey: .historyIndex)
+        // 设置只存第一级（`SettingsPlace`），里面的几条不留，不然读回来是几个一样的
+        try c.encode(currentPage.isSettings ? [TabHistoryEntry(page: .settings(.main))] : historyEntries, forKey: .historyEntries)
+        try c.encode(currentPage.isSettings ? 0 : historyIndex, forKey: .historyIndex)
         try c.encodeIfPresent(openerID, forKey: .openerID)
         try c.encode(pathForwardStack, forKey: .pathForwardStack)
     }
@@ -241,5 +251,23 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     public mutating func removeDocuments(preservingCurrentPage: Bool = false, where isGone: (String) -> Bool) {
         pathForwardStack.removeAll(where: isGone)
         replaceDocumentsWithStartPage(preservingCurrentPage: preservingCurrentPage, where: isGone)
+    }
+
+    /// 设置里往上走到 `place`，要是当前这一级的上级。隔着几级的一级一级走，往前也一级一级回到刚退出来的。
+    public mutating func goUpInSettings(to place: SettingsPlace) {
+        guard let levels = currentPage.settingsPlace?.trail.dropLast(), let target = levels.firstIndex(of: place) else { return }
+        for level in levels[target...].reversed() { history.goUp(to: TabHistoryEntry(page: .settings(level))) }
+    }
+
+    /// 设置里的这一级没有了：记录里都换成它的上一级，挨着的并成一条。
+    public mutating func removeSettings(_ place: SettingsPlace) {
+        guard let parent = place.parent, historyEntries.contains(where: { $0.page == .settings(place) }) else { return }
+        var kept: [TabHistoryEntry] = [], current = 0
+        for (offset, entry) in historyEntries.enumerated() {
+            let entry = entry.page == .settings(place) ? TabHistoryEntry(page: .settings(parent)) : entry
+            if kept.last != entry { kept.append(entry) }
+            if offset == historyIndex { current = kept.count - 1 }
+        }
+        history = TabHistory(entries: kept, currentIndex: current, fallback: .startPage)
     }
 }

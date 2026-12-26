@@ -40,6 +40,11 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertEqual(app.win.currentDocument, docB)
         check("打开已经开着的文稿") { app.win.openFile(docA) }
         XCTAssertEqual(app.win.currentDocument, docA)
+        for name in ["设置", "已经开着的设置"] {
+            check(name) { app.win.presentSettings() }
+            XCTAssertEqual(app.win.currentPage, .settings(.main), name)
+        }
+        app.win.closeCurrentTab()
         check("新建标签页") { app.win.newTab() }
         XCTAssertEqual(app.win.currentPage, .startPage)
         check("在当前页打开文稿") { app.win.openFile(docB, inNewTab: false) }
@@ -152,10 +157,16 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertEqual(seen.filter { $0 != before && $0 > before / 10 }, [], "蓝框一点点没的，原来有\(before)")
     }
 
-    /// 长按「✓」和标签页按钮，写明要关掉几个；只剩一个起始页就没有可关的。
+    /// 长按「✓」和标签页按钮，写明要关掉几个；只剩一个起始页就没有可关的，只剩设置还能关。
     func testClosingAllSaysHowMany() async throws {
         let app = launch(try makeEnvironment())
         XCTAssertFalse(app.win.hasClosableTab)
+        app.win.presentSettings()
+        app.win.closeOtherTabs(except: app.win.selectedID)
+        XCTAssertEqual(app.win.tabs.map(\.currentPage), [.settings(.main)])
+        XCTAssertTrue(app.win.hasClosableTab)
+        app.win.closeCurrentTab()
+        XCTAssertEqual(app.win.tabs.map(\.currentPage), [.startPage])
         app.win.openFile(try await app.store.createDocument(in: folder, named: "甲"))
         XCTAssertTrue(app.win.hasClosableTab)
         XCTAssertEqual(app.win.closeAllTabsTitle, "关闭标签页")

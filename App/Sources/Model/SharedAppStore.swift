@@ -1130,7 +1130,8 @@ final class SharedAppStore {
             alwaysShowTabStripOnWide: alwaysShowTabStripOnWide,
             imagePasteFormatRaw: imagePasteFormat.rawValue,
             defaultCreateLocationRaw: defaultCreateLocation.rawValue,
-            copyPathStyleRaw: copyPathStyle.rawValue
+            copyPathStyleRaw: copyPathStyle.rawValue,
+            opensInPreview: editorPreferences.opensInPreview
         )
     }
 
@@ -1142,7 +1143,8 @@ final class SharedAppStore {
                 fontSizeOffset: payload.fontSizeOffset,
                 maxLineWidth: payload.maxLineWidth,
                 usesOLEDBlack: payload.usesOLEDBlack,
-                theme: AppTheme(fromStored: payload.themeRaw)
+                theme: AppTheme(fromStored: payload.themeRaw),
+                opensInPreview: payload.opensInPreview
             )
             if editorPreferences != nextEditor { editorPreferences = nextEditor }
 
@@ -1677,6 +1679,8 @@ private struct EditorPreferencesCodable: Codable {
     var maxLineWidth: Double
     var usesOLEDBlack: Bool
     var theme: AppTheme
+    /// 0.5.4 以前存的没有这一项。写成必有的，旧的整份都读不出来
+    var opensInPreview: Bool?
 
     init(from prefs: EditorPreferences) {
         self.showsLineNumbers = prefs.showsLineNumbers
@@ -1684,6 +1688,7 @@ private struct EditorPreferencesCodable: Codable {
         self.maxLineWidth = prefs.maxLineWidth
         self.usesOLEDBlack = prefs.usesOLEDBlack
         self.theme = prefs.theme
+        self.opensInPreview = prefs.opensInPreview
     }
 
     func toPreferences() -> EditorPreferences {
@@ -1692,7 +1697,8 @@ private struct EditorPreferencesCodable: Codable {
             fontSizeOffset: fontSizeOffset,
             maxLineWidth: maxLineWidth,
             usesOLEDBlack: usesOLEDBlack,
-            theme: theme
+            theme: theme,
+            opensInPreview: opensInPreview ?? false
         )
     }
 }

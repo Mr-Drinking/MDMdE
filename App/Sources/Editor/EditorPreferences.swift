@@ -54,6 +54,21 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+/// 设置里的「默认打开方式」（作者定）：打开文稿时先看到什么。
+enum DefaultOpening: CaseIterable, Identifiable, Sendable {
+    case plain, lineNumbers, preview
+
+    var id: Self { self }
+
+    var displayTitle: String {
+        switch self {
+        case .plain: "不显示行号"
+        case .lineNumbers: "显示行号"
+        case .preview: "预览"
+        }
+    }
+}
+
 /// 编辑器外观与排版参数。变更时由各模块按代价分层更新（换色不动排版，换字号不动结构）。
 struct EditorPreferences: Equatable, Sendable {
     var showsLineNumbers: Bool = false
@@ -64,6 +79,17 @@ struct EditorPreferences: Equatable, Sendable {
     /// 深色模式下使用 OLED 纯黑背景。
     var usesOLEDBlack: Bool = false
     var theme: AppTheme = .system
+    /// 打开文稿时先看预览。只管打开的那一下，怎么用见 `WindowModel.openFile`
+    var opensInPreview: Bool = false
+
+    /// 先看预览的，切到编辑以后不显示行号。
+    var defaultOpening: DefaultOpening {
+        get { opensInPreview ? .preview : showsLineNumbers ? .lineNumbers : .plain }
+        set {
+            opensInPreview = newValue == .preview
+            showsLineNumbers = newValue == .lineNumbers
+        }
+    }
 
     var semanticStyle: SemanticStyle {
         SemanticStyle(showsLineNumbers: showsLineNumbers)

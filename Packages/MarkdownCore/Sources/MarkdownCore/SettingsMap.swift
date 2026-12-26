@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Mr. Drinking.
+// Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
+
+// 设置各级的名字和路径（`Settings://附件/斟酌笔记`）：写出来、照着找回去、按名字搜。规矩和文稿的路径一样，只是开头一定要写。
+
+import Foundation
+
+extension SettingsPlace {
+    /// 名字写死的各级。根文件夹、第三方组件叫什么要查，为 nil。
+    public var fixedTitle: String? {
+        switch self {
+        case .main: "设置"
+        case .iCloud: "iCloud"
+        case .appearance: "外观"
+        case .editor: "编辑器"
+        case .preview: "预览"
+        case .tabs: "标签页"
+        case .navigationButtons: "返回和前进按钮"
+        case .files: "文件"
+        case .attachments: "附件"
+        case .about: "关于斟酌"
+        case .legal: "法律信息"
+        case .legalText(let text): text.title
+        case .thirdParty: "第三方组件"
+        case .assetFolder, .component: nil
+        }
+    }
+}
+
+extension SettingsPlace.LegalText {
+    public var title: String {
+        switch self {
+        case .gpl: "GPL-3.0"
+        case .linkingException: "libgit2链接例外"
+        case .trademarks: "名称与品牌"
+        case .chromium: "Chromium"
+        case .vscodeLists: "VS Code（列表）"
+        case .vscodeMatching: "VS Code（链接）"
+        case .markdownIt: "markdown-it"
+        }
+    }
+}
+
+/// 每一级下面有哪些。根文件夹随时会增减、改名，要用时现拼一份，不留着。
+public struct SettingsMap: Sendable {
+    /// 「附件」里列着的一个根文件夹。
+    public struct Folder: Sendable {
+        public let target: AssetFolderTarget
+        public let name: String
+        /// 在文件面板的哪一节里。本地、iCloud 常各有一个「斟酌笔记」，同名的在名字后面添上它，路径才分得开
+        public let section: String
+
+        public init(target: AssetFolderTarget, name: String, section: String) {
+            self.target = target
+            self.name = name
+            self.section = section
+        }
+    }
+
+    public static let prefix = "Settings://"
+
+    private let folders: [(target: AssetFolderTarget, title: String)]
+    private let components: [(id: String, title: String)]
+
+    /// `components`：第三方组件，标识是 `ThirdPartyNotices.Component.id`。同名不同版本的，名字写成标识（`d3-array@2.12.1`）。
+    public init(folders: [Folder] = [], components: [(id: String, name: String)] = []) {
+        let folderCounts = Dictionary(folders.map { ($0.name, 1) }, uniquingKeysWith: +)
+        self.folders = folders.map { ($0.target, folderCounts[$0.name] == 1 ? $0.name : "\($0.name)（\($0.section)）") }
+        let componentCounts = Dictionary(components.map { ($0.name, 1) }, uniquingKeysWith: +)
+        self.components = components.map { ($0.id, componentCounts[$0.name] == 1 ? $0.name : $0.id) }
+    }
+
+    /// 页面上的大标题，标签条、菜单、路径里也是它。文件夹、组件已经不在了为空。
+    public func title(of place: SettingsPlace) -> String {
+        switch place {
+        case .assetFolder(let target): folders.first { $0.target == target }?.title ?? ""
+        case .component(let id): components.first { $0.id == id }?.title ?? ""
+        default: place.fixedTitle ?? ""
+        }
+    }
+
+    /// 下一级，先后和页面上列的一样。
+    public func children(of place: SettingsPlace) -> [SettingsPlace] {
+        switch place {
+        case .main: [.iCloud, .appearance, .editor, .preview, .tabs, .navigationButtons, .files, .attachments, .about]
+        case .attachments: folders.map { .assetFolder($0.target) }
+        case .about: [.legal]
+        case .legal:
+            [.gpl, .linkingException, .trademarks].map(SettingsPlace.legalText) + [.thirdParty]
+                + [.chromium, .vscodeLists, .vscodeMatching, .markdownIt].map(SettingsPlace.legalText)
+        case .thirdParty: components.map { .component($0.id) }
+        case .iCloud, .appearance, .editor, .preview, .tabs, .navigationButtons, .files, .assetFolder, .legalText, .component: []
+        }
+    }
+
+    /// 写全的路径，第一级是`Settings://`。地址栏点开、拷贝路径写它。
+    public func path(to place: SettingsPlace) -> String { Self.prefix + inner(place) }
+
+    /// `path(to:)` 去掉开头。第一级就是设置自己，不写名字
+    private func inner(_ place: SettingsPlace) -> String {
+        place.trail.dropFirst().map { title(of: $0) }.joined(separator: "/")
+    }
+
+    /// `Settings://`后面写的是哪一级，没有这一级为 nil。和文稿路径一样不分大小写，前后多写的斜杠不算。
+    public func place(at path: String) -> SettingsPlace? {
+        let path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
+        return path.isEmpty ? .main : find(path, under: .main)
+    }
+
+    private func find(_ path: String, under place: SettingsPlace) -> SettingsPlace? {
+        for child in children(of: place) {
+            let title = title(of: child)
+            if path.compare(title, options: .caseInsensitive) == .orderedSame { return child }
+            // 组件的名字里有斜杠（`@braintree/sanitize-url`），不能先按斜杠切开
+            if let head = path.range(of: title + "/", options: [.anchored, .caseInsensitive]),
+               let found = find(String(path[head.upperBound...]), under: child) { return found }
+        }
+        return nil
+    }
+
+    /// 从第一级往下，每一级后面紧跟着它里面的。
+    var all: [SettingsPlace] {
+        func below(_ place: SettingsPlace) -> [SettingsPlace] { [place] + children(of: place).flatMap(below) }
+        return below(.main)
+    }
+
+    /// 按名字、路径模糊找，排法和找文稿一样。空着的列出全部。
+    public func search(_ needle: String) -> [SettingsPlace] {
+        PathResolver.ranked(all, matching: needle, name: title(of:), path: inner)
+    }
+}

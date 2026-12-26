@@ -792,6 +792,26 @@ final class WorkspaceStore {
         persistAssetFolderSettings()
     }
 
+    /// 设置里这一行现在的附件位置；根文件夹已经不在了为 nil。
+    func assetFolderSetting(for target: AssetFolderTarget) -> AssetFolderSetting? {
+        switch target {
+        case .folder(let id): workspaces.first { $0.id == id }.map { assetFolderSetting(for: $0) }
+        case .localRoot: rootLooseAssetFolderSetting(isICloud: false)
+        case .iCloudRoot: isICloudContainerAvailable ? rootLooseAssetFolderSetting(isICloud: true) : nil
+        }
+    }
+
+    /// 根文件夹已经不在了的不存。
+    func setAssetFolderSetting(_ setting: AssetFolderSetting, for target: AssetFolderTarget) {
+        guard assetFolderSetting(for: target) != nil else { return }
+        switch target {
+        case .folder(let id):
+            if let workspace = workspaces.first(where: { $0.id == id }) { setAssetFolderSetting(setting, for: workspace) }
+        case .localRoot: setRootLooseAssetFolderSetting(setting, isICloud: false)
+        case .iCloudRoot: setRootLooseAssetFolderSetting(setting, isICloud: true)
+        }
+    }
+
     /// 本地/iCloud 根目录散文件的附件设置（去掉虚拟「斟酌（根目录）」后独立配置并禁用保留名）。
     func rootLooseAssetFolderSetting(isICloud: Bool) -> AssetFolderSetting {
         let key = isICloud ? Self.iCloudRootAssetKey : Self.localRootAssetKey

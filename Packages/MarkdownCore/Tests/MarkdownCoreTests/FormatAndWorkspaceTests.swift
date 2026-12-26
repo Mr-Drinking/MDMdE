@@ -445,6 +445,25 @@ final class WorkspaceLogicTests: XCTestCase {
         )
     }
 
+    /// 往上走一级：前一条就是上一级的退回去，不是的插一条；再往前都回到刚才那一条，更早的记录不动。
+    func testTabHistoryGoesUp() {
+        func up(_ entries: [String], at index: Int, to page: String, capacity: Int = 40) -> TabHistory<String> {
+            var history = TabHistory(entries: entries, currentIndex: index, fallback: "", capacity: capacity)
+            history.goUp(to: page)
+            return history
+        }
+        func history(_ entries: [String], at index: Int, capacity: Int = 40) -> TabHistory<String> {
+            TabHistory(entries: entries, currentIndex: index, fallback: "", capacity: capacity)
+        }
+        XCTAssertEqual(up(["顶", "中", "底"], at: 2, to: "中"), history(["顶", "中", "底"], at: 1))
+        XCTAssertEqual(up(["底"], at: 0, to: "中"), history(["中", "底"], at: 0))
+        XCTAssertEqual(up(["别处", "底", "再往前"], at: 1, to: "中"), history(["别处", "中", "底", "再往前"], at: 1))
+        XCTAssertEqual(up(["中", "底"], at: 0, to: "中"), history(["中", "底"], at: 0), "已经在那一级了")
+        // 装满了：先丢最早的，当前就是最早的才丢最远的前进记录
+        XCTAssertEqual(up(["一", "二", "底"], at: 2, to: "中", capacity: 3), history(["二", "中", "底"], at: 1, capacity: 3))
+        XCTAssertEqual(up(["底", "一", "二"], at: 0, to: "中", capacity: 3), history(["中", "底", "一"], at: 0, capacity: 3))
+    }
+
     func testTabHistoryNavigationAndCapacity() {
         var history = TabHistory<String>(initial: "start", capacity: 3)
         history.navigate(to: "a")

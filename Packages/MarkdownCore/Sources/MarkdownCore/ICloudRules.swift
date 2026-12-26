@@ -329,6 +329,7 @@ public enum SyncedPreferenceField: String, CaseIterable, Equatable, Hashable, Se
     case imagePasteFormatRaw
     case defaultCreateLocationRaw
     case copyPathStyleRaw
+    case opensInPreview
 
     /// 按设备类别隔离的 KVS 键名（长度均远小于 64 字节上限）。
     public func kvsKey(for family: SyncDeviceFamily) -> String {
@@ -358,6 +359,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
     public var imagePasteFormatRaw: String
     public var defaultCreateLocationRaw: String
     public var copyPathStyleRaw: String
+    public var opensInPreview: Bool
 
     public init(
         showsLineNumbers: Bool = false,
@@ -372,7 +374,8 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         alwaysShowTabStripOnWide: Bool = false,
         imagePasteFormatRaw: String = "original",
         defaultCreateLocationRaw: String = "local",
-        copyPathStyleRaw: String = "relative"
+        copyPathStyleRaw: String = "relative",
+        opensInPreview: Bool = false
     ) {
         self.showsLineNumbers = showsLineNumbers
         self.fontSizeOffset = fontSizeOffset
@@ -387,6 +390,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         self.imagePasteFormatRaw = imagePasteFormatRaw
         self.defaultCreateLocationRaw = defaultCreateLocationRaw
         self.copyPathStyleRaw = copyPathStyleRaw
+        self.opensInPreview = opensInPreview
     }
 
     public func value(for field: SyncedPreferenceField) -> SyncedPreferenceValue {
@@ -404,6 +408,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         case .imagePasteFormatRaw: .string(imagePasteFormatRaw)
         case .defaultCreateLocationRaw: .string(defaultCreateLocationRaw)
         case .copyPathStyleRaw: .string(copyPathStyleRaw)
+        case .opensInPreview: .bool(opensInPreview)
         }
     }
 
@@ -426,6 +431,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
             case (.imagePasteFormatRaw, .string(let v)): copy.imagePasteFormatRaw = v
             case (.defaultCreateLocationRaw, .string(let v)): copy.defaultCreateLocationRaw = v
             case (.copyPathStyleRaw, .string(let v)): copy.copyPathStyleRaw = v
+            case (.opensInPreview, .bool(let v)): copy.opensInPreview = v
             default: break
             }
         }
@@ -436,7 +442,8 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
     /// 类型不对、越界的数值、认不出的枚举（比如更新的版本写的）为 nil。
     public static func normalizedValue(_ value: SyncedPreferenceValue, for field: SyncedPreferenceField) -> SyncedPreferenceValue? {
         switch (field, value) {
-        case (.showsLineNumbers, .bool), (.usesOLEDBlack, .bool), (.opensFileLinksInNewTab, .bool), (.alwaysShowTabStripOnWide, .bool):
+        case (.showsLineNumbers, .bool), (.usesOLEDBlack, .bool), (.opensFileLinksInNewTab, .bool), (.alwaysShowTabStripOnWide, .bool),
+             (.opensInPreview, .bool):
             return value
         case (.fontSizeOffset, .double(let v)):
             return v.isFinite ? .double(min(8, max(-4, v.rounded()))) : nil
@@ -463,7 +470,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
 
     // MARK: 三方合并用的「键→值」（R1b）
 
-    /// 同步时比的那一份：全部 13 项。默认值也是值（决定第六节第 16 条）：云端明确写了默认值，和「没有这个键」不是一回事。
+    /// 同步时比的那一份：每一项都列。默认值也是值（决定第六节第 16 条）：云端明确写了默认值，和「没有这个键」不是一回事。
     public var fullMap: [SyncedPreferenceField: SyncedPreferenceValue] {
         Dictionary(uniqueKeysWithValues: SyncedPreferenceField.allCases.map { ($0, value(for: $0)) })
     }

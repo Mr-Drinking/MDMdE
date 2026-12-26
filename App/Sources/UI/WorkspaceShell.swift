@@ -56,7 +56,7 @@ struct WorkspaceShell: View {
                 isPageKeyboardShown: isPageKeyboardShown,
                 keyboardHeight: keyboardHeight
             )
-            // 顶层表单（设置、大纲、统计、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
+            // 顶层表单（大纲、统计、链接、移动）始终由主界面弹出，不挂在常驻面板上，转屏切换布局时不会先消失再重现；
             // 提示框、文件选择器、快速查看在自己的窗口里（DialogPresenter）
             .modifier(ActiveSheetPresenter())
             .background {
@@ -165,7 +165,7 @@ struct WorkspaceShell: View {
         }
     }
 
-    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏或显示顶层表单（设置/大纲/统计/移动）时收起，
+    /// 窄屏常驻文件面板此刻是否显示：编辑正文、编辑地址栏或显示顶层表单（大纲/统计/链接/移动）时收起，
     /// 键盘和格式条完全退下后才出来；有共享表单、弹窗时保持它们出来那一刻的状态，只有收着的底栏照样让给弹窗的键盘。
     /// 往下滚时不收，只收顶栏（作者定，2026-12-10）。
     private func persistentSheetVisible(usesSidebar: Bool) -> Bool {
@@ -617,7 +617,7 @@ private struct TabDetailWorkspace: View {
         return scrollChrome.isCollapsed
     }
 
-    /// 不跟着滚动走时顶栏固定在哪：编辑地址栏、起始页总是展开，横屏手机打字时收起，其余时候为 nil（跟着滚动）。
+    /// 不跟着滚动走时顶栏固定在哪：编辑地址栏、起始页和设置总是展开，横屏手机打字时收起，其余时候为 nil（跟着滚动）。
     private var forcedChromeProgress: CGFloat? {
         if model.isAddressEditing || model.currentDocument == nil { return 1 }
         if verticalSizeClass == .compact && isPageKeyboardShown { return 0 }
@@ -653,7 +653,7 @@ private struct TabDetailWorkspace: View {
         usesSidebar ? 20 : 80
     }
 
-    /// 根背景跟随当前页：起始页用分组底色，横屏两侧不再露出白边（审计第二节第 2 条）。
+    /// 根背景跟随当前页：起始页、设置用分组底色，横屏两侧不再露出白边（审计第二节第 2 条）。
     private var rootBackground: Color { model.pageBackground(of: model.currentTab) }
 
     var body: some View {
@@ -948,21 +948,21 @@ private struct TabDetailWorkspace: View {
         bottomSafeArea: CGFloat,
         cardMargins: EdgeInsets
     ) -> some View {
+        let insets = ListPageInsets(
+            cardMargins: cardMargins, chromeTop: topInset - noticeInset, notice: noticeInset, chromeBottom: bottomInset,
+            topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea
+        )
         switch page {
+        // 起始页、设置铺满整个窗口，左右的浮动边栏、横屏刘海由它们自己往里缩（cardMargins）：
+        // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App的顶栏）；
+        // 与.keyboard合并在同一次调用里，避免编辑地址栏弹键盘时底部退缩34pt（主屏指示条高度）。
         case .startPage:
-            StartPageSnapshotHost(
-                usesSidebar: usesSidebar,
-                cardMargins: cardMargins,
-                chromeTopInset: topInset - noticeInset,
-                noticeInset: noticeInset,
-                chromeBottomInset: bottomInset,
-                topSafeArea: topSafeArea,
-                bottomSafeArea: bottomSafeArea
-            )
-            // 铺满整个窗口，左右的浮动边栏、横屏刘海由起始页自己往里缩（cardMargins）：
-            // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App的顶栏）；
-            // 与.keyboard合并在同一次调用里，避免编辑地址栏弹键盘时底部退缩34pt（主屏指示条高度）。
-            .ignoresSafeArea([.container, .keyboard])
+            StartPageSnapshotHost(usesSidebar: usesSidebar, insets: insets)
+                .ignoresSafeArea([.container, .keyboard])
+        case .settings(let place):
+            SettingsPageHost(place: place, insets: insets)
+                .id(place)
+                .ignoresSafeArea([.container, .keyboard])
         // 三种页写在一处：同一篇在它们之间切换时视图身份不变，编辑器和预览网页都不重建
         case .document(let path), .preview(let path), .splitPreview(let path):
             DocumentTabView(
@@ -993,17 +993,18 @@ private struct TabDetailWorkspace: View {
         bottomSafeArea: CGFloat,
         cardMargins: EdgeInsets
     ) -> some View {
+        let insets = ListPageInsets(
+            cardMargins: cardMargins, chromeTop: topInset - noticeInset, notice: noticeInset, chromeBottom: bottomInset,
+            topSafeArea: topSafeArea, bottomSafeArea: bottomSafeArea
+        )
         switch page {
         case .startPage:
-            StartPageView(
-                usesSidebar: usesSidebar,
-                cardMargins: cardMargins,
-                chromeTopInset: topInset - noticeInset,
-                noticeInset: noticeInset,
-                chromeBottomInset: bottomInset,
-                topSafeArea: topSafeArea,
-                bottomSafeArea: bottomSafeArea
-            )
+            StartPageView(usesSidebar: usesSidebar, insets: insets)
+        case .settings(let place):
+            // 就是那一级自己，停在离开时的地方
+            SettingsPageHost(place: place, insets: insets)
+                .id(place)
+                .ignoresSafeArea([.container, .keyboard])
         case .document(let path), .preview(let path), .splitPreview(let path):
             ScrollView {
                 Text(model.trailSnippet(for: path, opener: opener))

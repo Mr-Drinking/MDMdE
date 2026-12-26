@@ -648,7 +648,7 @@ final class ExternalFolderMountTests: XCTestCase {
     // MARK: - 3E-6 补：挂整个「我的iPhone」时那一行的名字（作者 2026-12-17 早上定）
 
     /// 用「打开文件夹…」挂整个「我的iPhone」（磁盘上的目录名是「File Provider Storage」）：那一行叫「我的iPhone」，
-    /// iPad 上叫「我的iPad」，和文件面板这一节的标题一样（原来叫「本地文件」）；地址显示成「iPhone/我的iPhone/…」。
+    /// iPad 上叫「我的iPad」，和文件面板这一节的标题一样（原来叫「本地文件」）；路径写成「External://我的iPhone/…」。
     /// 同一个目录再挂一次还是这一行；另一个本来就叫「我的iPhone」的文件夹照列表的去重规则叫「我的iPhone 2」。退出 App 再打开，名字不变。
     func testMountingTheWholeOnMyDeviceIsNamedAfterTheDevice() async throws {
         for device in ["iPhone", "iPad"] {
@@ -663,7 +663,7 @@ final class ExternalFolderMountTests: XCTestCase {
             XCTAssertEqual(mounted.name, deviceName(title), device)
             XCTAssertEqual(mounted.displayName, title, device)
             XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
-            XCTAssertEqual(store?.displayPath(of: "\(mounted.name)/稿.md"), "\(device)/\(title)/稿.md")
+            XCTAssertEqual(store?.displayPath(of: "\(mounted.name)/稿.md"), "External://\(title)/稿.md")
             XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
             XCTAssertEqual(env.ledger.activeFolders, ["File Provider Storage": 1])
 
@@ -703,7 +703,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(restored.id, mounted.id)
         XCTAssertFalse(restored.bookmarkNeedsReauth)
         XCTAssertEqual(store?.isFile("\(legacy)/稿.md"), true)
-        XCTAssertEqual(store?.displayPath(of: "\(legacy)/稿.md"), "iPhone/本地文件/稿.md")
+        XCTAssertEqual(store?.displayPath(of: "\(legacy)/稿.md"), "External://本地文件/稿.md")
 
         // 挂别的文件夹：名字照存下来的
         let otherRecord = try await XCTUnwrap(store).mountExternalFolder(url: other)

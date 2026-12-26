@@ -181,10 +181,14 @@ struct PageSwipeInstaller: UIViewRepresentable {
 
         /// 预览里的音视频整块让给它。在进度条上横着拖，WebKit 不会替它挡住别的手势，页面会跟着一起滑走
         /// （WebKit 关掉自己的整页右滑也是因为这个，bug 295448），所以手指落在上面就不接。
+        /// 设置里的开关、输入框也一样：往右拨是打开开关，在字上横着拖是挪光标。
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard start(of: gestureRecognizer) == .content else { return true }
             var view = touch.view
-            while let current = view, !(current is WKWebView) { view = current.superview }
+            while let current = view, !(current is WKWebView) {
+                if current is UISwitch || current is UITextField { return false }
+                view = current.superview
+            }
             guard let webView = view as? WKWebView, let preview = webView.navigationDelegate as? GFMPreviewWebView.Coordinator else { return true }
             return !preview.hasMedia(at: touch.location(in: webView.scrollView))
         }

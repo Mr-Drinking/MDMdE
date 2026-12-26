@@ -152,8 +152,7 @@ extension WindowModel {
                 setLocationSectionExpanded(section, true)
                 openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
                 if case .inPlace = ready { return }
-                let root = section.sectionTitle(localDeviceName: store.localDevicePrefix)
-                let folder = parent.isEmpty ? root : root + "/" + WorkspacePath.stripScopePrefix(parent)
+                let folder = displayParent(of: path)
                 if case .reused = ready {
                     showToast("已打开“\(folder)”中的现有副本，原文件未修改。")
                 } else {
@@ -413,7 +412,7 @@ extension WindowModel {
                 setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(created) ? .iCloud : .workspace, true)
             }
             if !parent.isEmpty { setExpanded(parent, true) }
-            openFileFromFileTree(created)
+            openFileFromFileTree(created, display: editingDisplay)
         }
     }
 
@@ -424,7 +423,7 @@ extension WindowModel {
             if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
             let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
             guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            openFile(created)
+            openFile(created, display: editingDisplay)
         }
     }
 

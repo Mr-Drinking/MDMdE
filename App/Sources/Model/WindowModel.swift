@@ -131,11 +131,7 @@ final class WindowModel {
     }
 
     func copyablePath(of path: String) -> String {
-        WorkspacePath.copyablePath(
-            of: path,
-            scopePrefix: store.displayScopePrefix(for: path),
-            style: copyPathStyle
-        )
+        WorkspacePath.copyablePath(of: path, in: store.displayScope(for: path), style: copyPathStyle)
     }
     var expanded: Set<String> {
         get { shared.expanded }
@@ -171,6 +167,7 @@ final class WindowModel {
             saveTabs()
             // 关掉的、换了页的，磁盘上的画面当场删，不管有没有取回来过
             if isPrimaryTabPersistence { shared.thumbnailDisk?.keepOnly(documentsByTab) }
+            forgetClosedSettings()
             // 拿掉的是当前页时先不说，等选好接替的那一页一起说
             if live.contains(selectedID) { announceAgain(\.tabs) }
         }
@@ -326,13 +323,13 @@ final class WindowModel {
     var documentsByTab: [UUID: TabPage] {
         tabs.reduce(into: [:]) { if $1.documentPath != nil { $0[$1.id] = $1.currentPage } }
     }
-    /// 页面的底色：起始页用分组底色，编辑区、预览跟着外观设置。
+    /// 页面的底色：起始页、设置用分组底色，编辑区、预览跟着外观设置。
     func pageBackground(of tab: BrowserTab) -> Color { pageBackground(of: tab.currentPage) }
     func pageBackground(of page: TabPage) -> Color { Color(pageBackgroundColor(of: page)) }
     func pageBackgroundColor(of tab: BrowserTab) -> UIColor { pageBackgroundColor(of: tab.currentPage) }
 
     private func pageBackgroundColor(of page: TabPage) -> UIColor {
-        page == .startPage
+        page.documentPath == nil
             ? .systemGroupedBackground
             : EditorPreferences.editorBackgroundColor(usesOLEDBlack: editorPreferences.usesOLEDBlack)
     }
@@ -577,12 +574,16 @@ final class WindowModel {
     var addressTab: BrowserTab { screen.swipe.heading ?? currentTab }
 
     var currentAddressDisplayText: String {
+        if let place = addressTab.currentPage.settingsPlace { return settingsAddress(of: place) }
         guard let path = addressTab.documentPath else { return "" }
         let rel = WorkspacePath.relative(path)
         return rel.isEmpty ? WorkspacePath.name(of: path) : rel
     }
 
-    var currentEditableAddress: String { currentDocument.map(displayPath) ?? "" }
+    /// 地址栏点开以后写的，写全的路径。起始页是空的。
+    var currentEditableAddress: String {
+        currentDocument.map(displayPath) ?? currentPage.settingsPlace.map { settingsMap.path(to: $0) } ?? ""
+    }
 
     func dismissKeyboard() {
         guard let windowScene else {
@@ -769,10 +770,6 @@ extension WindowModel {
         guard let sheet = pendingActiveSheet else { return }
         pendingActiveSheet = nil
         activeSheet = sheet
-    }
-
-    func presentSettings() {
-        presentSheet(.settings)
     }
 
     /// 宽屏开合边栏（顶栏的边栏按钮）；窄屏展开或收起文件面板（菜单「显示文件」）。宽屏的 ⌃⌘S 由系统分栏自己处理。

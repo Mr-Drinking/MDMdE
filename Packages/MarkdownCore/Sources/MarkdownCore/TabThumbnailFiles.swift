@@ -66,6 +66,7 @@ public struct TabThumbnailFiles: Sendable {
         let path = page.documentPath ?? ""
         let content = switch page {
         case .startPage, .document: path
+        case .settings: "settings\n"
         case .preview: "preview\n\(path)"
         case .splitPreview: "splitPreview\n\(path)"
         }

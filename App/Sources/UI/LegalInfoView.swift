@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 设置 → 关于 → 法律信息。
+// 设置 › 关于斟酌 › 法律信息，和它下面的几级。
 // - GPLv3 第 5(d) 条要求的「适当的法律声明」：版权、不提供担保、可以按 GPL 再分发、怎样看到许可证全文；
 // - 第 6 条：从哪里取得对应的源代码；
 // - 第 7 条的附加许可与附加条款：libgit2 链接例外、名称与品牌；
@@ -146,149 +146,120 @@ enum LegalResources {
     }()
 }
 
-struct LegalInfoView: View {
-    var body: some View {
-        Form {
-            Section {
-                Text("© 2026 Mr. Drinking")
-                Text("斟酌（MDMdE）是自由软件：你可以按自由软件基金会发布的GNU通用公共许可证第3版（GPL-3.0-only）再分发和修改它。")
-                Text("发布它是希望它有用，但不提供任何担保，连适销性或适用于特定用途的默示担保也没有。详见许可证全文。")
-            } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("上面的中文是说明，以英文原文和许可证全文为准：")
-                    Text(verbatim: "This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.")
-                }
-            }
+/// 能看全文的几份，切好了的。
+enum LegalFullText {
+    /// 按固定列宽硬折行的纯文本，还原成了自然段
+    case plain([String])
+    /// 仓库里的 Markdown，块由 MarkdownCore 切分，行内的加粗、代码用系统解析
+    case markdown([LegalMarkdown.Block])
+    /// App 包里缺这个文件，正常构建不会出现
+    case missing(String)
 
-            Section("许可证与附加条款") {
-                NavigationLink("GNU通用公共许可证第3版（英文全文）") {
-                    LegalPlainTextView(title: "GPL-3.0", text: LegalResources.text("LICENSE"), missing: "LICENSE")
-                }
-                NavigationLink("libgit2链接例外（GPL第7条附加许可）") {
-                    LegalMarkdownView(title: "libgit2链接例外", markdown: LegalResources.text("LINKING-EXCEPTION", extension: "md"),
-                                      missing: "LINKING-EXCEPTION.md")
-                }
-                NavigationLink("名称、图标与品牌素材") {
-                    LegalMarkdownView(title: "名称与品牌", markdown: LegalResources.text("TRADEMARKS", extension: "md"),
-                                      missing: "TRADEMARKS.md")
-                }
-            }
+    private static var loaded: [SettingsPlace.LegalText: LegalFullText] = [:]
 
-            Section {
-                Link(destination: LegalResources.sourceCodeURL) {
-                    Label("源代码", systemImage: "chevron.left.forwardslash.chevron.right")
-                }
-            } footer: {
-                Text("当前版本\(AppVersion.displayString)。按GPL第6条，可以从这里取得与本App对应的完整源代码。")
-            }
+    /// 读一次、切一次就留着：列表每次更新都要用。
+    static func of(_ text: SettingsPlace.LegalText) -> LegalFullText {
+        if let known = loaded[text] { return known }
+        let full = load(text)
+        loaded[text] = full
+        return full
+    }
 
-            Section {
-                NavigationLink {
-                    ThirdPartyNoticesView(notices: LegalResources.thirdPartyNotices)
-                } label: {
-                    LabeledContent("第三方组件", value: LegalResources.thirdPartyNotices.map { "\($0.components.count)个" } ?? "")
-                }
-            } footer: {
-                Text("预览页里打包的开源组件，各按自己的许可证提供，不属于斟酌自己的GPL代码。")
-            }
-
-            Section {
-                NavigationLink("Chromium（顶栏随滚动收起）") {
-                    LegalPlainTextView(title: "Chromium", text: LegalResources.chromiumNotice, missing: "")
-                }
-                NavigationLink("VS Code（列表里的回车、退格和Tab）") {
-                    LegalPlainTextView(title: "VS Code", text: LegalResources.vscodeNotice, missing: "")
-                }
-                NavigationLink("VS Code（写链接时筛候选）") {
-                    LegalPlainTextView(title: "VS Code", text: LegalResources.vscodeMatchingNotice, missing: "")
-                }
-                NavigationLink("markdown-it（认标题、列表和代码块）") {
-                    LegalPlainTextView(title: "markdown-it", text: LegalResources.markdownItNotice, missing: "")
-                }
-            } header: {
-                Text("移植的代码")
-            } footer: {
-                Text("从Chromium移植成Swift的部分按BSD-3-Clause许可证提供，从VS Code、markdown-it移植的按MIT许可证提供。")
-            }
+    private static func load(_ text: SettingsPlace.LegalText) -> LegalFullText {
+        func plain(_ text: String) -> LegalFullText { .plain(HardWrapText.unwrap(text).components(separatedBy: "\n\n")) }
+        func markdown(_ name: String) -> LegalFullText {
+            LegalResources.text(name, extension: "md").map { .markdown(LegalMarkdown.blocks($0)) } ?? .missing("\(name).md")
         }
-        .navigationTitle("法律信息")
-        .navigationBarTitleDisplayMode(.inline)
+        return switch text {
+        case .gpl: LegalResources.text("LICENSE").map(plain) ?? .missing("LICENSE")
+        case .linkingException: markdown("LINKING-EXCEPTION")
+        case .trademarks: markdown("TRADEMARKS")
+        case .chromium: plain(LegalResources.chromiumNotice)
+        case .vscodeLists: plain(LegalResources.vscodeNotice)
+        case .vscodeMatching: plain(LegalResources.vscodeMatchingNotice)
+        case .markdownIt: plain(LegalResources.markdownItNotice)
+        }
     }
 }
 
-/// App 包里缺文件时的提示（正常构建不会出现）
-private struct MissingResourceView: View {
-    let name: String
+// MARK: - 各级的内容，放在设置页的列表里（SettingsPage.swift）
 
+/// 设置 › 关于斟酌 › 法律信息
+struct LegalInfoSections: View {
     var body: some View {
-        ContentUnavailableView("App包里缺少\(name)", systemImage: "doc.questionmark")
+        Section {
+            Text("© 2026 Mr. Drinking")
+            Text("斟酌（MDMdE）是自由软件：你可以按自由软件基金会发布的GNU通用公共许可证第3版（GPL-3.0-only）再分发和修改它。")
+            Text("发布它是希望它有用，但不提供任何担保，连适销性或适用于特定用途的默示担保也没有。详见许可证全文。")
+        } footer: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("上面的中文是说明，以英文原文和许可证全文为准：")
+                Text(verbatim: "This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, version 3. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.")
+            }
+        }
+
+        Section {
+            link(.gpl, "GNU通用公共许可证第3版（英文全文）")
+            link(.linkingException, "libgit2链接例外（GPL第7条附加许可）")
+            link(.trademarks, "名称、图标与品牌素材")
+        } header: {
+            SettingsHeading("许可证与附加条款")
+        }
+
+        Section {
+            Link(destination: LegalResources.sourceCodeURL) {
+                Label("源代码", systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+        } footer: {
+            Text("当前版本\(AppVersion.displayString)。按GPL第6条，可以从这里取得与本App对应的完整源代码。")
+        }
+
+        Section {
+            SettingsLink(place: .thirdParty, value: LegalResources.thirdPartyNotices.map { "\($0.components.count)个" } ?? "") { Text("第三方组件") }
+        } footer: {
+            Text("预览页里打包的开源组件，各按自己的许可证提供，不属于斟酌自己的GPL代码。")
+        }
+
+        Section {
+            link(.chromium, "Chromium（顶栏随滚动收起）")
+            link(.vscodeLists, "VS Code（列表里的回车、退格和Tab）")
+            link(.vscodeMatching, "VS Code（写链接时筛候选）")
+            link(.markdownIt, "markdown-it（认标题、列表和代码块）")
+        } header: {
+            SettingsHeading("移植的代码")
+        } footer: {
+            Text("从Chromium移植成Swift的部分按BSD-3-Clause许可证提供，从VS Code、markdown-it移植的按MIT许可证提供。")
+        }
+    }
+
+    private func link(_ text: SettingsPlace.LegalText, _ title: String) -> some View {
+        SettingsLink(place: .legalText(text)) { Text(title) }
     }
 }
 
-/// 按固定列宽硬折行的纯文本（GPL 全文）：还原成自然段，按屏幕宽度折行，可以选中拷贝
-struct LegalPlainTextView: View {
-    let title: String
-    let missing: String
-    private let paragraphs: [String]?
-
-    init(title: String, text: String?, missing: String) {
-        self.title = title
-        self.missing = missing
-        self.paragraphs = text.map { HardWrapText.unwrap($0).components(separatedBy: "\n\n") }
-    }
+/// 一份全文，一段一行，看上去是一整张卡片；可以选中拷贝。
+struct LegalTextSection: View {
+    let text: SettingsPlace.LegalText
 
     var body: some View {
-        Group {
-            if let paragraphs {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(paragraphs.indices, id: \.self) { i in
-                            Text(paragraphs[i])
-                                .font(.footnote)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .padding()
-                }
-            } else {
-                MissingResourceView(name: missing)
+        Section {
+            switch LegalFullText.of(text) {
+            case .plain(let paragraphs):
+                ForEach(paragraphs.indices, id: \.self) { row(Text(verbatim: paragraphs[$0]).font(.footnote)) }
+            case .markdown(let blocks):
+                ForEach(blocks.indices, id: \.self) { row(blockView(blocks[$0])) }
+            case .missing(let name):
+                MissingResourceRow(name: name)
             }
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-/// 仓库里的 Markdown 法律文本（链接例外、名称与品牌）：块结构由 MarkdownCore 切分，行内的加粗、代码用系统解析
-struct LegalMarkdownView: View {
-    let title: String
-    let missing: String
-    private let blocks: [LegalMarkdown.Block]?
-
-    init(title: String, markdown: String?, missing: String) {
-        self.title = title
-        self.missing = missing
-        self.blocks = markdown.map(LegalMarkdown.blocks)
     }
 
-    var body: some View {
-        Group {
-            if let blocks {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(blocks.indices, id: \.self) { i in
-                            blockView(blocks[i])
-                        }
-                    }
-                    .padding()
-                }
-            } else {
-                MissingResourceView(name: missing)
-            }
-        }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+    private func row(_ content: some View) -> some View {
+        content
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .listRowSeparator(.hidden)
+            .listRowInsets(.vertical, 6)
     }
 
     @ViewBuilder
@@ -298,18 +269,13 @@ struct LegalMarkdownView: View {
             Text(inline(block.text))
                 .font(level <= 1 ? Font.title3.weight(.semibold) : Font.headline)
                 .padding(.top, 8)
-                .frame(maxWidth: .infinity, alignment: .leading)
         case .paragraph:
             Text(inline(block.text))
                 .font(.subheadline)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
         case .bullet:
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text("•")
                 Text(inline(block.text))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.subheadline)
         }
@@ -322,57 +288,56 @@ struct LegalMarkdownView: View {
     }
 }
 
-/// 第三方组件清单
-struct ThirdPartyNoticesView: View {
-    let notices: ThirdPartyNotices?
-    @State private var query = ""
-
-    private var filtered: [ThirdPartyNotices.Component] {
-        guard let notices else { return [] }
-        let q = query.trimmingCharacters(in: .whitespaces)
-        guard !q.isEmpty else { return notices.components }
-        return notices.components.filter {
-            $0.name.localizedCaseInsensitiveContains(q) || $0.license.localizedCaseInsensitiveContains(q)
-        }
-    }
+private struct MissingResourceRow: View {
+    let name: String
 
     var body: some View {
-        Group {
-            if notices != nil {
-                List {
-                    Section {
-                        ForEach(filtered) { component in
-                            NavigationLink {
-                                ThirdPartyComponentView(component: component)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(component.name)
-                                    Text("\(component.version) · \(component.license)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
+        Label("App包里缺少\(name)", systemImage: "doc.questionmark").foregroundStyle(.secondary)
+    }
+}
+
+/// 第三方组件清单
+struct ThirdPartySections: View {
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        @Bindable var screen = model.screen
+        if let notices = LegalResources.thirdPartyNotices {
+            let needle = screen.componentQuery.trimmingCharacters(in: .whitespaces), map = model.settingsMap
+            Section {
+                TextField("组件名或许可证", text: $screen.componentQuery)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+            }
+            Section {
+                ForEach(notices.components.filter {
+                    needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) || $0.license.localizedCaseInsensitiveContains(needle)
+                }) { component in
+                    SettingsLink(place: .component(component.id)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(map.title(of: .component(component.id)))
+                            Text("\(component.version) · \(component.license)")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
                         }
-                    } footer: {
-                        Text("这些组件随预览页一起分发，各按自己的许可证提供。点开可以看许可证全文。")
                     }
                 }
-                .searchable(text: $query, prompt: "组件名或许可证")
-            } else {
-                MissingResourceView(name: "第三方声明（dist/third-party-notices.json）")
+            } footer: {
+                Text("这些组件随预览页一起分发，各按自己的许可证提供。点开可以看许可证全文。")
             }
+        } else {
+            Section { MissingResourceRow(name: "第三方声明（dist/third-party-notices.json）") }
         }
-        .navigationTitle("第三方组件")
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 /// 一个第三方组件：版本、许可证、来源，和包里自带的许可证全文
-struct ThirdPartyComponentView: View {
-    let component: ThirdPartyNotices.Component
+struct ComponentSections: View {
+    let id: String
 
     var body: some View {
-        List {
+        if let component = LegalResources.thirdPartyNotices?.components.first(where: { $0.id == id }) {
             Section {
                 LabeledContent("版本", value: component.version)
                 LabeledContent("许可证", value: component.licenseDescription)
@@ -382,14 +347,14 @@ struct ThirdPartyComponentView: View {
                 }
             }
             ForEach(component.texts, id: \.file) { license in
-                Section(license.file) {
+                Section {
                     Text(HardWrapText.unwrap(license.text))
                         .font(.footnote)
                         .textSelection(.enabled)
+                } header: {
+                    SettingsHeading(license.file)
                 }
             }
         }
-        .navigationTitle(component.name)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

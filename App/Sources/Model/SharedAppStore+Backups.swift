@@ -135,9 +135,9 @@ extension WindowModel {
         for index in tabs.indices {
             let tab = tabs[index]
             guard originalTabs.contains(tab.id), !isSettlingTabs([tab.id]),
-                  tab.documentPath == path || tab.documentPath == nil,
+                  tab.documentPath == path || tab.currentPage == .startPage,
                   sessionIDByTab[tab.id].flatMap({ sessions.session(id: $0) }) == nil else { continue }
-            if tab.documentPath == nil { tabs[index].navigate(to: .document(path), display: .edit) }
+            if tab.currentPage == .startPage { tabs[index].navigate(to: .document(path), display: .edit) }
             sessionIDByTab[tab.id] = session.id
             found = true
         }

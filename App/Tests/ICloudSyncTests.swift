@@ -145,10 +145,10 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(iCloudProject.displayName, "项目")
         XCTAssertEqual(store.rootLooseFiles(in: .iCloud), ["iCloud:草稿.md"])
         XCTAssertTrue(store.isRootLooseFile("iCloud:草稿.md"))
-        XCTAssertEqual(store.displayPath(of: "iCloud:草稿.md"), "iCloud/草稿.md")
-        XCTAssertEqual(store.displayParent(of: "iCloud:草稿.md"), "iCloud")
+        XCTAssertEqual(store.displayPath(of: "iCloud:草稿.md"), "iCloud://草稿.md")
+        XCTAssertEqual(store.displayParent(of: "iCloud:草稿.md"), "iCloud://")
 
-        // 挂载一个工作区外的本机 Git 文件夹：独立归属「我的iPhone」（内部作用域 Device:，显示前缀 iPhone/）
+        // 挂载一个工作区外的本机 Git 文件夹：独立归属「我的iPhone」（内部作用域 Device:，写成 External://）
         let externalRepo = env.root.appending(path: "ExternalRepo", directoryHint: .isDirectory)
         try fm.createDirectory(at: externalRepo.appending(path: ".git", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("# External\n".utf8).write(to: externalRepo.appending(path: "GUIDE.md"))
@@ -160,41 +160,55 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(store.isFile("iCloud:日记/今天.md"))
         XCTAssertTrue(store.isFile("iCloud:草稿.md"))
 
-        // 统一展示路径：本地工作区为 Workspace/，iCloud工作区为 iCloud/，外部文件夹为 iPhone/（iPad 上为 iPad/）
-        XCTAssertEqual(store.displayPath(of: "日记"), "Workspace/日记")
-        XCTAssertEqual(store.displayPath(of: "代码/README.md"), "Workspace/代码/README.md")
-        XCTAssertEqual(store.displayPath(of: "iCloud:日记/今天.md"), "iCloud/日记/今天.md")
-        XCTAssertEqual(store.displayParent(of: "iCloud:日记/今天.md"), "iCloud/日记")
-        XCTAssertEqual(store.displayParent(of: "iCloud:日记"), "iCloud")
-        XCTAssertEqual(store.displayPath(of: "\(mountedExternal.name)/GUIDE.md"), "iPhone/ExternalRepo/GUIDE.md")
-        XCTAssertEqual(store.displayParent(of: mountedExternal.name), "iPhone")
+        // 写全的路径：本地工作区为 Local://，iCloud工作区为 iCloud://，外部文件夹为 External://
+        XCTAssertEqual(store.displayPath(of: "日记"), "Local://日记")
+        XCTAssertEqual(store.displayPath(of: "代码/README.md"), "Local://代码/README.md")
+        XCTAssertEqual(store.displayPath(of: "iCloud:日记/今天.md"), "iCloud://日记/今天.md")
+        XCTAssertEqual(store.displayParent(of: "iCloud:日记/今天.md"), "iCloud://日记")
+        XCTAssertEqual(store.displayParent(of: "iCloud:日记"), "iCloud://")
+        XCTAssertEqual(store.displayPath(of: "\(mountedExternal.name)/GUIDE.md"), "External://ExternalRepo/GUIDE.md")
+        XCTAssertEqual(store.displayParent(of: mountedExternal.name), "External://")
 
         // 拷贝路径设置：相对路径 vs 绝对路径；地址栏胶囊显示相对路径，点进去编辑显示绝对路径
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let win = WindowModel(shared: shared)
         win.openFile("iCloud:日记/今天.md")
         XCTAssertEqual(win.currentAddressDisplayText, "今天.md")
-        XCTAssertEqual(win.currentEditableAddress, "iCloud/日记/今天.md")
+        XCTAssertEqual(win.currentEditableAddress, "iCloud://日记/今天.md")
         XCTAssertEqual(win.currentDocument, "iCloud:日记/今天.md")
         win.openFile("iCloud:草稿.md")
         XCTAssertEqual(win.currentAddressDisplayText, "草稿.md")
-        XCTAssertEqual(win.currentEditableAddress, "iCloud/草稿.md")
+        XCTAssertEqual(win.currentEditableAddress, "iCloud://草稿.md")
         XCTAssertEqual(win.currentDocument, "iCloud:草稿.md")
         win.openFile("代码/README.md")
         XCTAssertEqual(win.currentAddressDisplayText, "README.md")
-        XCTAssertEqual(win.currentEditableAddress, "Workspace/代码/README.md")
+        XCTAssertEqual(win.currentEditableAddress, "Local://代码/README.md")
         win.openFile("\(mountedExternal.name)/GUIDE.md")
         XCTAssertEqual(win.currentAddressDisplayText, "GUIDE.md")
-        XCTAssertEqual(win.currentEditableAddress, "iPhone/ExternalRepo/GUIDE.md")
+        XCTAssertEqual(win.currentEditableAddress, "External://ExternalRepo/GUIDE.md")
+
+        // 界面上写的原样输入就是那一篇；写了开头的只搜那一处，不写的都搜；旧写法不认
+        for path in ["iCloud:日记/今天.md", "iCloud:草稿.md", "代码/README.md", "\(mountedExternal.name)/GUIDE.md"] {
+            XCTAssertEqual(win.resolvePath(win.displayPath(of: path)), .document(path))
+            XCTAssertEqual(win.resolvePath(WorkspacePath.stripScopePrefix(path)), .document(path))
+        }
+        XCTAssertEqual(Set(win.searchFiles("iCloud://")), store.files.filter { store.displayScope(for: $0) == .iCloud })
+        XCTAssertEqual(win.searchFiles("External://guide"), ["\(mountedExternal.name)/GUIDE.md"])
+        XCTAssertEqual(win.searchFiles("Local://guide"), [])
+        XCTAssertEqual(win.searchFiles("日记/今天"), ["iCloud:日记/今天.md"])
+        for old in ["iCloud/日记/今天.md", "iPhone/ExternalRepo/GUIDE.md", "Workspace/代码/README.md"] {
+            XCTAssertEqual(win.resolvePath(old), .notFound, old)
+            XCTAssertEqual(win.searchFiles(old), [], old)
+        }
 
         win.copyPathStyle = .relative
         XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "今天.md")
         XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "README.md")
         XCTAssertEqual(win.copyablePath(of: "\(mountedExternal.name)/GUIDE.md"), "GUIDE.md")
         win.copyPathStyle = .absolute
-        XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "iCloud/日记/今天.md")
-        XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "Workspace/代码/README.md")
-        XCTAssertEqual(win.copyablePath(of: "\(mountedExternal.name)/GUIDE.md"), "iPhone/ExternalRepo/GUIDE.md")
+        XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "iCloud://日记/今天.md")
+        XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "Local://代码/README.md")
+        XCTAssertEqual(win.copyablePath(of: "\(mountedExternal.name)/GUIDE.md"), "External://ExternalRepo/GUIDE.md")
 
         // 本机「日记」与 iCloud「iCloud:日记」的附件设置相互独立，且改名跟随
         store.setAssetFolderSetting(AssetFolderSetting(placement: .topmost, folderName: "local-assets"), for: localDiary)
@@ -1520,7 +1534,7 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertEqual(relaunched.shared.editorPreferences.theme, .dark)
         }
 
-        // 以本机为准：13 项设置全写，本机的默认值盖得掉云端的改动；云端收藏换成本机的；本机不动
+        // 以本机为准：设置每一项都写，本机的默认值盖得掉云端的改动；云端收藏换成本机的；本机不动
         do {
             let ctx = try makeDivergedContext()
             ctx.shared.resolvePreferencesSync(.useLocal)

@@ -276,9 +276,9 @@ extension WorkspaceStore {
     }
 
     /// 供界面展示的路径位置作用域：
-    /// - App 内部本机工作区（含其中的本地 Git）归属 `Workspace/`；
-    /// - 专属 iCloud 工作区归属 `iCloud/`；
-    /// - 工作区外的本机文件夹（含外部 Git）归属 `iPhone/`（iPad 上为 `iPad/`）。
+    /// - App 内部本机工作区（含其中的本地 Git）归属 `Local://`；
+    /// - 专属 iCloud 工作区归属 `iCloud://`；
+    /// - 工作区外的本机文件夹（含外部 Git）归属 `External://`。
     func displayScope(for logicalPath: String) -> WorkspaceDisplayScope {
         if WorkspacePath.isICloudContainerPath(logicalPath) { return .iCloud }
         if WorkspacePath.isDeviceScopePath(logicalPath) { return .device }
@@ -287,18 +287,14 @@ extension WorkspaceStore {
         return .workspace
     }
 
-    func displayScopePrefix(for logicalPath: String) -> String {
-        displayScope(for: logicalPath).prefix(localDeviceName: localDevicePrefix)
-    }
-
-    /// 供副标题、搜索结果、文稿统计与地址栏编辑态使用的统一展示路径（如 `Workspace/斟酌笔记/a.md`、`Workspace/草稿.md`、`iCloud/草稿.md`、`iPhone/外部文件夹/a.md`）。
+    /// 写全的路径：搜索结果、地址栏点开时写它（如 `Local://斟酌笔记/a.md`、`iCloud://草稿.md`、`External://外部文件夹/a.md`）。
     func displayPath(of logicalPath: String) -> String {
-        WorkspacePath.displayPath(of: logicalPath, scopePrefix: displayScopePrefix(for: logicalPath))
+        WorkspacePath.displayPath(of: logicalPath, in: displayScope(for: logicalPath))
     }
 
-    /// 供副标题与文稿统计「位置」使用的父路径（根文件夹与根目录散文件本身返回 `Workspace` / `iCloud` / `iPhone` / `iPad`）。
+    /// 所在的文件夹，副标题与文稿统计「位置」写它。根文件夹、根目录散文件只有开头（`Local://`）。
     func displayParent(of logicalPath: String) -> String {
-        WorkspacePath.displayParent(of: logicalPath, scopePrefix: displayScopePrefix(for: logicalPath))
+        WorkspacePath.displayParent(of: logicalPath, in: displayScope(for: logicalPath))
     }
 
     func workspaceDisplayScopes() -> [String: WorkspaceDisplayScope] {

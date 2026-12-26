@@ -29,6 +29,7 @@
         "PagePictureTests",
         "PageSwipeTests",
         "PreviewTabTests",
+        "SettingsPageTests",
         "TabOverviewTests",
         "WindowDialogPresentationTests",
         "WindowModelTests/testCopyRecordsClipboardAndPasteKeepsBoth()"

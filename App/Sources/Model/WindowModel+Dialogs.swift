@@ -217,7 +217,7 @@ extension WindowModel {
         }
     }
 
-    /// 被打开着的文稿挡下了：直接打开那一篇。提示框可能弹在设置、大纲这些表单上，先收起表单。
+    /// 被打开着的文稿挡下了：直接打开那一篇。提示框可能弹在大纲这些表单上，先收起表单。
     func openBlockingDocument(of alert: PendingErrorAlert) {
         guard finishDialog(alert.id), let id = alert.blockingSessionID else { return }
         activeSheet = nil

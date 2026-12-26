@@ -357,6 +357,14 @@ private struct AddressCapsule: View {
         model.currentAddressDisplayText.isEmpty ? "搜索或输入路径" : model.currentAddressDisplayText
     }
 
+    /// 前面的路径和最后的名字。设置照它的各级写。
+    private func addressParts(of page: TabPage) -> (folder: String, name: String) {
+        if let place = page.settingsPlace { return (place.parent.map(model.settingsAddress) ?? "", model.title(of: place)) }
+        guard let path = page.documentPath else { return ("", "") }
+        let relative = WorkspacePath.relative(path)
+        return (relative.isEmpty ? "" : WorkspacePath.parent(of: relative), WorkspacePath.name(of: path))
+    }
+
     /// `collapse`：0 = 展开，1 = 收起。收起时路径先淡出、再收窄，文件名一直在。
     @ViewBuilder
     private func idleAddressLabel(collapse: CGFloat) -> some View {
@@ -372,10 +380,8 @@ private struct AddressCapsule: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-        case .document(let path), .preview(let path), .splitPreview(let path):
-            let rel = WorkspacePath.relative(path)
-            let folder = rel.isEmpty ? "" : WorkspacePath.parent(of: rel)
-            let fileName = WorkspacePath.name(of: path)
+        case .settings, .document, .preview, .splitPreview:
+            let (folder, fileName) = addressParts(of: tab.currentPage)
             HStack(spacing: 6) {
                 Image(systemName: model.kind(of: tab).symbol)
                     .font(.system(size: 13, weight: .medium))
@@ -422,6 +428,13 @@ private struct AddressCapsule: View {
                     systemImage: model.isFavorite(doc) ? "star.slash" : "star"
                 ) {
                     model.toggleFavorite(doc)
+                }
+            }
+        } else if let place = model.currentPage.settingsPlace {
+            Section {
+                // 总是写全的：设置的路径不写开头打不开
+                Button("拷贝路径", systemImage: "link") {
+                    UIPasteboard.general.string = model.settingsMap.path(to: place)
                 }
             }
         }
@@ -679,63 +692,20 @@ struct QuickOpenOverlay: View {
 
             switch resolution {
             case .document(let path):
-                Section {
-                    Button {
-                        model.endAddressEditing()
-                        model.openFile(path)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "arrow.right.doc.on.clipboard")
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("打开文稿：\(WorkspacePath.name(of: path))")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(model.displayPath(of: path))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
-                            }
-                            Spacer()
-                            Text("回车")
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .buttonStyle(.plain)
+                PathHitRow(title: "打开文稿：\(WorkspacePath.name(of: path))", path: model.displayPath(of: path), symbol: "arrow.right.doc.on.clipboard") {
+                    model.endAddressEditing()
+                    model.openFile(path)
                 }
 
             case .folder(let folder):
-                Section {
-                    Button {
-                        model.endAddressEditing()
-                        model.revealInFileTree(folder, usesSidebar: usesSidebar)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "folder.fill").foregroundStyle(.tint)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("在文件树中定位：\(WorkspacePath.name(of: folder))")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(.primary)
-                                Text(model.displayPath(of: folder))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Text("回车")
-                                .font(.caption2.weight(.medium))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                .foregroundStyle(.tint)
-                        }
-                    }
-                    .buttonStyle(.plain)
+                PathHitRow(title: "在文件树中定位：\(WorkspacePath.name(of: folder))", path: model.displayPath(of: folder), symbol: "folder.fill") {
+                    model.endAddressEditing()
+                    model.revealInFileTree(folder, usesSidebar: usesSidebar)
+                }
+
+            case .settings(let place):
+                PathHitRow(title: place == .main ? "打开设置" : "打开设置：\(model.title(of: place))", path: model.settingsMap.path(to: place), symbol: "gearshape.fill") {
+                    model.presentSettings(at: place)
                 }
 
             case .notFound:
@@ -776,6 +746,24 @@ struct QuickOpenOverlay: View {
                             .foregroundStyle(Color.primary)
                             .listRowInsets(.leading, StartPageView.headingIndent)
                     }
+                }
+            } else if activeMode == .files, let places = model.searchSettings(searchNeedle) {
+                let map = model.settingsMap
+                Section {
+                    if places.isEmpty {
+                        Text("没有匹配的设置")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(places, id: \.self) { place in
+                            Button { model.presentSettings(at: place) } label: {
+                                PageListLabel(title: map.title(of: place), folder: place.parent.map(map.path), symbol: "gearshape")
+                            }
+                            .documentRowInsets()
+                        }
+                    }
+                } header: {
+                    ResultsHeader(count: "已找到\(places.count)项")
                 }
             } else if activeMode == .files {
                 let matches = model.searchFiles(searchNeedle)
@@ -829,6 +817,44 @@ struct QuickOpenOverlay: View {
             if activeMode == .text {
                 model.updateTextSearchQuery(searchNeedle)
             }
+        }
+    }
+}
+
+/// 输入的正好是一条路径：列表最上面的一行，回车就到。
+private struct PathHitRow: View {
+    let title: String
+    let path: String
+    let symbol: String
+    let action: () -> Void
+
+    var body: some View {
+        Section {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    Image(systemName: symbol)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(path)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
+                    }
+                    Spacer()
+                    Text("回车")
+                        .font(.caption2.weight(.medium))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.tint)
+                }
+            }
+            .buttonStyle(.plain)
         }
     }
 }

@@ -25,7 +25,8 @@ extension WindowModel {
             workspaceNames: store.workspaces.map(\.name),
             documents: store.files,
             folders: store.folders,
-            workspaceScopes: store.workspaceDisplayScopes()
+            workspaceScopes: store.workspaceDisplayScopes(),
+            settings: settingsMap
         )
     }
 
@@ -41,19 +42,24 @@ extension WindowModel {
         )
     }
 
+    /// 文件名、路径对得上的文稿。开头写了哪一处的只找那一处，只写了开头的列出那一处的全部。
     func searchFiles(_ query: String) -> [String] {
-        let needle = query.lowercased().filter { !$0.isWhitespace }
-        guard !needle.isEmpty else { return [] }
-        let scored: [(String, Int)] = store.allFilesSorted.compactMap { path in
-            if let s = PathResolver.fuzzyScore(query: needle, candidate: WorkspacePath.name(of: path)) {
-                return (path, s)
-            }
-            if let s = PathResolver.fuzzyScore(query: needle, candidate: displayPath(of: path)) {
-                return (path, s + 1000)
-            }
-            return nil
+        let input = AddressInput(query)
+        let files: [String]
+        switch input.place {
+        case .files(let scope)?: files = store.allFilesSorted.filter { store.displayScope(for: $0) == scope }
+        case .settings?: return []
+        case nil:
+            guard !input.path.isEmpty else { return [] }
+            files = store.allFilesSorted
         }
-        return scored.sorted { $0.1 < $1.1 }.map(\.0)
+        return PathResolver.ranked(files, matching: input.path, name: WorkspacePath.name(of:), path: WorkspacePath.stripScopePrefix)
+    }
+
+    /// 写了`Settings://`才找设置（作者定），没写的为 nil。
+    func searchSettings(_ query: String) -> [SettingsPlace]? {
+        let input = AddressInput(query)
+        return input.place == .settings ? settingsMap.search(input.path) : nil
     }
 
     /// 又输入了字就取消上一次。新结果出来以前，列表里还是上一个词的，不闪一下空白。
@@ -132,6 +138,9 @@ extension WindowModel {
                 endAddressEditing()
                 revealInFileTree(folder, usesSidebar: usesSidebar)
                 return true
+            case .settings(let place):
+                presentSettings(at: place)
+                return true
             case .notFound:
                 break
             }
@@ -144,6 +153,9 @@ extension WindowModel {
                 openFile(hit.path, atOneBasedLine: hit.first.number)
                 return true
             }
+        } else if let place = searchSettings(trimmed)?.first {
+            presentSettings(at: place)
+            return true
         } else if let first = searchFiles(trimmed).first {
             endAddressEditing()
             openFile(first)

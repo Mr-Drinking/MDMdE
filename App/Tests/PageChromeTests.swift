@@ -158,7 +158,7 @@ final class PageChromeTests: SwipeTestCase {
     }
 
     /// 横屏时滚动条照「文件」：右边是刘海、灵动岛就停在它左侧，不钻到后面；没有遮挡就贴着边。正文两边都避开安全区。
-    /// 编辑区、预览、起始页一样。量的是滚动条实际画在哪儿：是系统替它让的，看设置的值看不出来。
+    /// 编辑区、预览、起始页、设置一样。量的是滚动条实际画在哪儿：是系统替它让的，看设置的值看不出来。
     func testScrollIndicatorsStayClearOfTheNotch() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         try XCTSkipIf(scene.traitCollection.userInterfaceIdiom == .pad, "iPad 没有刘海")
@@ -196,6 +196,11 @@ final class PageChromeTests: SwipeTestCase {
             try await waitUntil("起始页") { win.screen.startPageView?()?.window != nil }
             gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.startPageView?()))))
             XCTAssertTrue(expected ~= gap, "起始页，安全区\(safeArea)，滚动条离边\(gap)")
+
+            win.presentSettings()
+            try await waitUntil("设置") { win.screen.settingsPageViews[.main]?()?.window != nil }
+            gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.settingsPageViews[.main]?()))))
+            XCTAssertTrue(expected ~= gap, "设置，安全区\(safeArea)，滚动条离边\(gap)")
             app.close()
         }
     }

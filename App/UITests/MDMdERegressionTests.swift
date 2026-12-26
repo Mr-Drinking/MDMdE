@@ -86,6 +86,63 @@ enum MDMdEUITestSupport {
         return nil
     }
 
+    /// 从「更多」打开设置，返回那一页的列表。它是一页，不是表单：边栏、文件面板的列表也在界面树里，要按标识找。
+    @MainActor
+    @discardableResult
+    static func openSettings(_ app: XCUIApplication) -> XCUIElement {
+        let page = app.collectionViews["settingsPage"].firstMatch
+        // 上次停在设置上的，重开还在
+        if page.exists { return page }
+        let more = app.buttons["更多"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 3))
+        more.tap()
+        guard let settings = hittableButton("设置", in: app) else {
+            XCTFail("「更多」里应有「设置」")
+            return page
+        }
+        settings.tap()
+        XCTAssertTrue(page.waitForExistence(timeout: 4), "应打开设置页")
+        return page
+    }
+
+    /// 在设置里点开头写着 `row` 的一行进下一级，等它出来。`title`：那一级的大标题，和行上写的一样就不用给。
+    @MainActor
+    static func enterSettings(_ row: String, titled title: String? = nil, in app: XCUIApplication) {
+        let page = app.collectionViews["settingsPage"].firstMatch, bar = app.otherElements["sheetControlBar"].firstMatch
+        let button = page.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", row)).firstMatch
+        // 列表铺到底栏后面，刚露头的那一行还压在底栏下面
+        let bottom = bar.exists ? bar.frame.minY : app.frame.maxY
+        for _ in 0..<12 where !(button.exists && button.isHittable && button.frame.maxY < bottom) {
+            // 慢慢拖，不带惯性：小屏幕上一甩就滑过头，那一行又从上面出去了
+            page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+                .press(forDuration: 0.05, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        button.tap()
+        XCTAssertTrue(page.staticTexts[title ?? row].firstMatch.waitForExistence(timeout: 4), "应进到「\(title ?? row)」")
+    }
+
+    /// 在写着 `title` 的那一级，从大标题下面的空白处慢慢右滑到头。列表铺到 iPad 的边栏底下，按它的宽度算，起手点会落在边栏上。
+    @MainActor
+    static func swipeBackInSettings(from title: String, in app: XCUIApplication) {
+        let heading = app.collectionViews["settingsPage"].firstMatch.staticTexts[title].firstMatch
+        let start = heading.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 420))
+        let distance = app.frame.maxX - heading.frame.minX - 40
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0)
+        Thread.sleep(forTimeInterval: 1)
+    }
+
+    /// 用「<」离开设置：一级一级退出来，最后回到打开它的那一页，设置跟着关掉。
+    @MainActor
+    static func closeSettings(_ app: XCUIApplication) {
+        let page = app.collectionViews["settingsPage"].firstMatch
+        for _ in 0..<6 where page.exists {
+            guard let back = hittableButton("返回", in: app) else { return XCTFail("设置页上「返回」应该点得到") }
+            back.tap()
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertTrue(page.waitForNonExistence(timeout: 4), "设置应关掉")
+    }
+
     /// 总览的「新建标签页」「完成」里在屏幕上的那一个。竖屏手机把横屏用的顶栏停在屏幕上沿外面（`TabOverviewView`），
     /// 旁白读不到它，这里按名字找却会先找到它。
     @MainActor
@@ -1241,66 +1298,96 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(tabs.waitForExistence(timeout: 3) && tabs.isHittable)
     }
 
-    /// 手机在设置里转屏（竖屏 ↔ 横屏）时，设置页不消失重现，且导航栈里已进入的子页（如「法律信息」）保持不变。
+    /// 设置一级一级进去，转屏（竖屏 ↔ 横屏）还停在那一级；地址栏写着路径，「<」一级一级退出来，最后回到打开它的那一页。
     @MainActor
     func testSettingsPreservesNavigationAcrossRotation() throws {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
-        let bar = app.otherElements["sheetControlBar"].firstMatch
-        guard bar.waitForExistence(timeout: 3) else {
+        guard app.otherElements["sheetControlBar"].firstMatch.waitForExistence(timeout: 3) else {
             throw XCTSkip("这条用例需要手机的竖屏常驻底栏")
         }
         defer { XCUIDevice.shared.orientation = .portrait }
-
-        let more = app.buttons["更多"].firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 3))
-        more.tap()
-        let settingsButton = app.buttons["设置"].firstMatch
-        XCTAssertTrue(settingsButton.waitForExistence(timeout: 3))
-        settingsButton.tap()
-
-        let settingsNav = app.navigationBars["设置"]
-        XCTAssertTrue(settingsNav.waitForExistence(timeout: 4), "从底栏打开设置后应显示设置表单")
-
-        // 滚过「文件」分区确认无 iCloud 时「默认新建位置」禁用，并滚到底部进入「法律信息」子页：若转屏触发设置表单重建，导航栈会被重置回根页
-        let form = app.collectionViews.firstMatch
-        var checkedDefaultCreateDisabled = false
-        for _ in 0..<6 {
-            if !checkedDefaultCreateDisabled {
-                let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "默认新建位置")).firstMatch
-                if picker.exists {
-                    XCTAssertFalse(picker.isEnabled, "没有 iCloud 时「默认新建位置」应处于禁用状态")
-                    snap("settings-file-section-disabled-icloud")
-                    checkedDefaultCreateDisabled = true
-                }
-            }
-            let legal = app.buttons["法律信息"].firstMatch
-            if legal.exists && legal.isHittable && checkedDefaultCreateDisabled { break }
-            form.swipeUp()
+        let page = MDMdEUITestSupport.openSettings(app)
+        func back(to title: String) {
+            MDMdEUITestSupport.hittableButton("返回", in: app)?.tap()
+            XCTAssertTrue(page.staticTexts[title].firstMatch.waitForExistence(timeout: 4), "应退回「\(title)」")
         }
-        XCTAssertTrue(checkedDefaultCreateDisabled, "应在设置 › 文件分区找到「默认新建位置」控件并确认其已禁用")
-        let legalButton = app.buttons["法律信息"].firstMatch
-        XCTAssertTrue(legalButton.waitForExistence(timeout: 3))
-        legalButton.tap()
-        let legalNav = app.navigationBars["法律信息"]
-        XCTAssertTrue(legalNav.waitForExistence(timeout: 4))
 
-        XCUIDevice.shared.orientation = .landscapeLeft
-        sleep(1)
-        snap("settings-landscape")
-        XCTAssertTrue(legalNav.exists, "竖屏转横屏时设置页不应消失重现，应停留在法律信息子页")
+        MDMdEUITestSupport.enterSettings("文件", in: app)
+        let location = page.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "默认新建位置")).firstMatch
+        XCTAssertTrue(location.waitForExistence(timeout: 3))
+        XCTAssertFalse(location.isEnabled, "没有 iCloud 时「默认新建位置」应处于禁用状态")
+        snap("settings-files")
+        back(to: "设置")
 
+        MDMdEUITestSupport.enterSettings("关于斟酌", in: app)
+        MDMdEUITestSupport.enterSettings("法律信息", in: app)
+        MDMdEUITestSupport.enterSettings("GNU通用公共许可证第3版", titled: "GPL-3.0", in: app)
+        let address = app.buttons["设置/关于斟酌/法律信息/GPL-3.0"].firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 3), "地址栏写着路径")
+        for (orientation, name) in [(UIDeviceOrientation.landscapeLeft, "settings-landscape"), (.portrait, "settings-portrait-back")] {
+            XCUIDevice.shared.orientation = orientation
+            sleep(1)
+            snap(name)
+            XCTAssertTrue(page.staticTexts["GPL-3.0"].exists && address.exists, "转屏后应停在许可证全文")
+        }
+        for title in ["法律信息", "关于斟酌", "设置"] { back(to: title) }
+        MDMdEUITestSupport.closeSettings(app)
+    }
+
+    /// 设置里手指落在开关上往右拨，拨的是开关，页面不跟着走；别处右滑照样退回上一级。
+    @MainActor
+    func testSwitchesInSettingsCanBeDragged() {
         XCUIDevice.shared.orientation = .portrait
-        sleep(1)
-        snap("settings-portrait-back")
-        XCTAssertTrue(legalNav.exists, "横屏转回竖屏时设置页不应消失重现，应仍停留在法律信息子页")
+        let app = launchApp()
+        let page = MDMdEUITestSupport.openSettings(app)
+        MDMdEUITestSupport.enterSettings("标签页", in: app)
+        // 一行里套着两层，里面那个才是开关本身
+        let knob = page.switches["总是显示标签栏"].firstMatch.switches.firstMatch
+        let address = app.buttons["设置/标签页"].firstMatch
+        if knob.value as? String == "1" { knob.tap() }
+        knob.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: knob.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)), withVelocity: 200, thenHoldForDuration: 0.15)
+        Thread.sleep(forTimeInterval: 0.8)
+        XCTAssertEqual(knob.value as? String, "1", "往右拨应打开")
+        XCTAssertTrue(address.exists, "页面不该跟着走")
+        knob.tap()
 
-        // 退回设置并关闭，常驻底栏应恢复
-        let back = legalNav.buttons.firstMatch
-        if back.exists { back.tap() }
-        XCTAssertTrue(settingsNav.waitForExistence(timeout: 3))
-        settingsNav.buttons.firstMatch.tap()
-        XCTAssertTrue(bar.waitForExistence(timeout: 4), "关闭设置后窄屏底栏应恢复显示")
+        MDMdEUITestSupport.swipeBackInSettings(from: "标签页", in: app)
+        XCTAssertTrue(address.waitForNonExistence(timeout: 4), "空白处右滑应退回上一级")
+        XCTAssertTrue(app.buttons["设置"].firstMatch.exists)
+        MDMdEUITestSupport.closeSettings(app)
+    }
+
+    /// 地址栏里写全的路径直接打开那一级设置、那一篇文稿，点开又是写全的。设置里「<」回上一级，右滑回到来时的那一页。
+    @MainActor
+    func testAddressBarOpensFullPaths() {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        let page = app.collectionViews["settingsPage"].firstMatch, field = app.textFields.firstMatch
+        func open(_ path: String, from address: String) {
+            app.buttons[address].firstMatch.tap()
+            XCTAssertTrue(field.waitForExistence(timeout: 4))
+            app.typeText(path)
+            snap("address-\(path.prefix { $0 != ":" })")
+            app.typeText("\n")
+        }
+        open("settings://关于斟酌/法律信息", from: "搜索或输入路径")
+        XCTAssertTrue(page.staticTexts["法律信息"].firstMatch.waitForExistence(timeout: 4))
+        MDMdEUITestSupport.hittableButton("返回", in: app)?.tap()
+        XCTAssertTrue(app.buttons["设置/关于斟酌"].firstMatch.waitForExistence(timeout: 4), "没从上一级进来，也回上一级")
+        MDMdEUITestSupport.hittableButton("前进", in: app)?.tap()
+        XCTAssertTrue(app.buttons["设置/关于斟酌/法律信息"].firstMatch.waitForExistence(timeout: 4))
+        for title in ["法律信息", "关于斟酌"] where page.staticTexts[title].firstMatch.exists { MDMdEUITestSupport.swipeBackInSettings(from: title, in: app) }
+        XCTAssertTrue(app.collectionViews["startPage"].firstMatch.waitForExistence(timeout: 4), "右滑回到来时的起始页")
+
+        open("local://斟酌笔记/全特性样例", from: "搜索或输入路径")
+        let address = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "全特性样例.md")).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 4))
+        address.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 4))
+        XCTAssertEqual(field.value as? String, "Local://斟酌笔记/全特性样例.md")
     }
 
     /// 大纲打开时标着正看着的那一节，而且只标这一行；长文里那一行也已经滚到看得见的地方。

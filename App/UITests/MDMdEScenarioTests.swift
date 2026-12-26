@@ -40,7 +40,7 @@
 //   hidekb                            收起键盘
 //   swipeup / swipedown               整页滑动
 //   tapeditor                         点编辑器正文
-//   dismiss                           点设置右上角的「完成」
+//   dismiss                           点表单右上角的「完成」
 //   navback                           点导航栏返回
 //   fieldclear                        清空第一个输入框
 //   fielderase:次数                   点第一个输入框，按若干次退格（默认 30 次）

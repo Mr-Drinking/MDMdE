@@ -438,8 +438,9 @@ public final class PreferencesSyncEngine {
             return
         }
 
-        // 设置：全部 13 项；云端没有的键按基线（没变）算
-        let preferencesBaseline = baseline?.preferences
+        // 设置：每一项都比；云端没有的键按基线（没变）算。基线里没有的一项是升级以后才有的，按默认值算：
+        // 不算的话，本机没动过的默认值会当成刚改的，盖掉别的设备设好的值
+        let preferencesBaseline = baseline.map { SyncedPreferencesPayload().fullMap.merging($0.preferences) { $1 } }
         let remotePreferences = SyncedPreferencesPayload.fullMap(
             fromRemote: readRemotePreferenceFields(), baseline: preferencesBaseline
         )
@@ -738,7 +739,7 @@ public final class PreferencesSyncEngine {
 
     /// 以本机为准：先算键数，先删掉本机没有的，再写本机有的；读回以后只把读得回的记进基线（决定第六节第 6、14、15 条）。
     /// 收藏超过上限时只写最新的那些，其余只留本机。
-    /// - Parameter writesDefaults: 用户明确选了以本机为准时为真，13 项全写（本机的默认值也要盖得掉云端的改动）；
+    /// - Parameter writesDefaults: 用户明确选了以本机为准时为真，每一项都写（本机的默认值也要盖得掉云端的改动）；
     ///   云端是空的、直接以本机开始时只写和默认值不一样的键（缓存可能没到齐，不拿默认值盖别的设备的值）。
     private func adoptLocalState(_ local: LocalSnapshot, writesDefaults: Bool) {
         let cloudMarker = readMarker()
@@ -986,7 +987,7 @@ public final class PreferencesSyncEngine {
 
     private func readFieldValue(_ field: SyncedPreferenceField, forKey key: String) -> SyncedPreferenceValue? {
         switch field {
-        case .showsLineNumbers, .usesOLEDBlack, .opensFileLinksInNewTab, .alwaysShowTabStripOnWide:
+        case .showsLineNumbers, .usesOLEDBlack, .opensFileLinksInNewTab, .alwaysShowTabStripOnWide, .opensInPreview:
             return cloudStore.bool(forKey: key).map(SyncedPreferenceValue.bool)
         case .fontSizeOffset, .maxLineWidth:
             return cloudStore.double(forKey: key).map(SyncedPreferenceValue.double)

@@ -314,12 +314,12 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         expandPill.tap()
         sleep(1)
 
-        // 10. 检查文件和标签页设置
-        openSettings(app)
-        app.collectionViews.firstMatch.swipeUp()
+        // 10. 检查标签页设置
+        MDMdEUITestSupport.openSettings(app)
+        MDMdEUITestSupport.enterSettings("标签页", in: app)
         sleep(1)
         snap("v_13_settings_filetree_open_mode")
-        closeSettings(app)
+        MDMdEUITestSupport.closeSettings(app)
 
         // 11. 切到预览截图
         capturePreview(app, name: "v_14_preview")
@@ -355,16 +355,14 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         XCTAssertTrue(app.textViews.firstMatch.waitForExistence(timeout: 3), "应已进入编辑器")
 
         func selectTheme(_ theme: String, snapshot: String? = nil) {
-            openSettings(app)
-            let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '外观'")).firstMatch
-            scrollUntilVisible(picker, in: app)
-            picker.tap()
-            let option = app.buttons[theme].firstMatch
+            let page = MDMdEUITestSupport.openSettings(app)
+            MDMdEUITestSupport.enterSettings("外观", in: app)
+            let option = page.buttons[theme].firstMatch
             XCTAssertTrue(option.waitForExistence(timeout: 3), "外观里应有「\(theme)」")
             option.tap()
             sleep(1)
             if let snapshot { snap(snapshot) }
-            closeSettings(app)
+            MDMdEUITestSupport.closeSettings(app)
         }
         // 半路失败也要把外观改回去，不然后面的用例都是深色
         addTeardownBlock { @MainActor in
@@ -396,7 +394,7 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         selectTheme("跟随系统")
     }
 
-    /// 设置 → 关于 → 法律信息：GPL 声明、许可证全文、第三方组件的许可证都能打开（GPLv3 第 5(d) 条，ADR-009）
+    /// 设置 › 关于斟酌 › 法律信息：GPL 声明、许可证全文、第三方组件的许可证都能打开（GPLv3 第 5(d) 条，ADR-009）
     @MainActor
     func testLegalInformationPage() throws {
         let app = XCUIApplication()
@@ -405,34 +403,27 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         sleep(2)
         openSampleDocumentIfNeeded(app)
 
-        openSettings(app)
-
-        // 「关于」在设置页最下面
-        let legal = app.buttons["法律信息"]
-        scrollUntilVisible(legal, in: app)
-        XCTAssertTrue(legal.exists, "设置页里应有「法律信息」")
-        legal.tap()
+        MDMdEUITestSupport.openSettings(app)
+        MDMdEUITestSupport.enterSettings("关于斟酌", in: app)
+        MDMdEUITestSupport.enterSettings("法律信息", in: app)
         XCTAssertTrue(app.staticTexts["© 2026 Mr. Drinking"].waitForExistence(timeout: 3), "应显示版权声明")
         snap("legal_01_info")
 
-        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'GNU通用公共许可证第3版'")).firstMatch.tap()
+        MDMdEUITestSupport.enterSettings("GNU通用公共许可证第3版", titled: "GPL-3.0", in: app)
         let gplTitle = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'GNU GENERAL PUBLIC LICENSE'")).firstMatch
         XCTAssertTrue(gplTitle.waitForExistence(timeout: 3), "应显示 GPL 全文")
         snap("legal_02_gpl")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        MDMdEUITestSupport.hittableButton("返回", in: app)?.tap()
         sleep(1)
 
-        let thirdParty = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '第三方组件'")).firstMatch
-        scrollUntilVisible(thirdParty, in: app)
-        thirdParty.tap()
-        // 清单按名称排序，第一个是 @braintree/sanitize-url（MIT）
-        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '@braintree/sanitize-url'")).firstMatch
-        XCTAssertTrue(first.waitForExistence(timeout: 3), "第三方清单应能打开")
+        MDMdEUITestSupport.enterSettings("第三方组件", in: app)
         snap("legal_03_third_party_list")
-        first.tap()
+        // 清单按名称排序，第一个是 @braintree/sanitize-url（MIT）
+        MDMdEUITestSupport.enterSettings("@braintree/sanitize-url", in: app)
         let mit = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Permission is hereby granted'")).firstMatch
         XCTAssertTrue(mit.waitForExistence(timeout: 3), "应显示组件自带的许可证全文")
         snap("legal_04_third_party_license")
+        MDMdEUITestSupport.closeSettings(app)
     }
 
     /// 回到文首，点「全特性样例.md」开头的普通正文，唤出键盘。文稿记得上次翻到哪里，直接点的话光标可能落进代码块，
@@ -567,22 +558,6 @@ final class MDMdESimulatorAuditTests: XCTestCase {
         let more = app.buttons["更多"].firstMatch
         XCTAssertTrue(more.waitForExistence(timeout: 3))
         more.tap()
-    }
-
-    @MainActor
-    private func openSettings(_ app: XCUIApplication) {
-        openMoreMenu(app)
-        let settings = app.buttons["设置"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 2))
-        settings.tap()
-        XCTAssertTrue(app.navigationBars["设置"].waitForExistence(timeout: 3))
-    }
-
-    @MainActor
-    private func closeSettings(_ app: XCUIApplication) {
-        let bar = app.navigationBars["设置"]
-        bar.buttons.firstMatch.tap()
-        XCTAssertTrue(bar.waitForNonExistence(timeout: 4), "设置应收起")
     }
 
     /// 从起始页进入「全特性样例.md」。

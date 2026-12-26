@@ -261,68 +261,6 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertTrue(WorkspacePath.isICloudContainerPath(root))
         XCTAssertEqual(WorkspacePath.name(of: root), "斟酌笔记")
         XCTAssertEqual(WorkspacePath.name(of: "\(root)/今天.md"), "今天.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "iCloud:斟酌（根目录）/草稿.md", scopePrefix: "iCloud"), "iCloud/斟酌（根目录）/草稿.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "斟酌笔记/本地.md", scopePrefix: "Workspace"), "Workspace/斟酌笔记/本地.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "MDMdE/README.md", scopePrefix: "iPhone"), "iPhone/MDMdE/README.md")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "MDMdE/README.md", scopePrefix: "iPad"), "iPad/MDMdE/README.md")
-        XCTAssertEqual(WorkspacePath.displayParent(of: "iCloud:斟酌笔记", scopePrefix: "iCloud"), "iCloud")
-        XCTAssertEqual(WorkspacePath.displayParent(of: "斟酌笔记", scopePrefix: "Workspace"), "Workspace")
-        XCTAssertEqual(WorkspacePath.displayParent(of: "斟酌笔记/写作/大纲.md", scopePrefix: "Workspace"), "Workspace/斟酌笔记/写作")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "斟酌笔记/写作/大纲.md", scopePrefix: "Workspace", style: .relative), "写作/大纲.md")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "斟酌笔记/写作/大纲.md", scopePrefix: "Workspace", style: .absolute), "Workspace/斟酌笔记/写作/大纲.md")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "MDMdE/README.md", scopePrefix: "iPhone", style: .absolute), "iPhone/MDMdE/README.md")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记/草稿.md", scopePrefix: "iCloud", style: .relative), "草稿.md")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记/草稿.md", scopePrefix: "iCloud", style: .absolute), "iCloud/斟酌笔记/草稿.md")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记", scopePrefix: "iCloud", style: .relative), "斟酌笔记")
-        XCTAssertEqual(WorkspacePath.copyablePath(of: "iCloud:斟酌笔记", scopePrefix: "iCloud", style: .absolute), "iCloud/斟酌笔记")
-
-        // 地址栏支持用 Workspace/（本地工作区）、iCloud/（iCloud工作区）、iPhone/（iPad/，外部项目）前缀或省略前缀命中作用域路径
-        let docs: Set<String> = ["斟酌笔记/同名.md", "iCloud:斟酌笔记/同名.md", "iCloud:日记/今天.md", "MDMdE/README.md"]
-        let folders: Set<String> = ["斟酌笔记", "iCloud:斟酌笔记", "iCloud:日记", "MDMdE"]
-        let wsNames = ["斟酌笔记", "iCloud:斟酌笔记", "iCloud:日记", "MDMdE"]
-        let scopes: [String: WorkspaceDisplayScope] = [
-            "斟酌笔记": .workspace,
-            "iCloud:斟酌笔记": .iCloud,
-            "iCloud:日记": .iCloud,
-            "MDMdE": .device,
-        ]
-        XCTAssertEqual(
-            PathResolver.resolve("Workspace/斟酌笔记/同名", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            .document("斟酌笔记/同名.md")
-        )
-        XCTAssertEqual(
-            PathResolver.resolve("本地工作区/斟酌笔记/同名.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            .document("斟酌笔记/同名.md")
-        )
-        XCTAssertEqual(
-            PathResolver.resolve("iCloud/斟酌笔记/同名", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            .document("iCloud:斟酌笔记/同名.md")
-        )
-        XCTAssertEqual(
-            PathResolver.resolve("iPhone/MDMdE/README", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            .document("MDMdE/README.md")
-        )
-        XCTAssertEqual(
-            PathResolver.resolve("iPad/MDMdE/README.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            .document("MDMdE/README.md")
-        )
-        XCTAssertEqual(
-            PathResolver.resolve("日记/今天.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            .document("iCloud:日记/今天.md")
-        )
-        XCTAssertEqual(
-            PathResolver.suggestedNewDocumentPath(from: "Workspace/斟酌笔记/新建草稿", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            "斟酌笔记/新建草稿.md"
-        )
-        XCTAssertEqual(
-            PathResolver.suggestedNewDocumentPath(from: "iCloud/斟酌笔记/新建草稿", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            "iCloud:斟酌笔记/新建草稿.md"
-        )
-        XCTAssertEqual(
-            PathResolver.suggestedNewDocumentPath(from: "iPhone/MDMdE/docs/guide", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: wsNames, documents: docs, folders: folders, workspaceScopes: scopes),
-            "MDMdE/docs/guide.md"
-        )
-
         // 工具栏「＋」遵循默认新建位置（本地 / iCloud）设置，且 iCloud 不可用时自动回落本地
         XCTAssertEqual(
             FileTreeCreateRules.toolbarDestination(
@@ -477,39 +415,12 @@ final class ICloudRulesTests: XCTestCase {
 
         // 4. Device 作用域前缀与旧虚拟根路径迁移
         XCTAssertEqual(WorkspacePath.deviceLogicalRoot(forFolderName: "Notes"), "Device:Notes")
-        XCTAssertEqual(WorkspacePath.displayPath(of: "Device:Notes/a.md", scopePrefix: "iPhone"), "iPhone/Notes/a.md")
         XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("斟酌（根目录）/草稿.md"), "草稿.md")
         XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("iCloud:斟酌（根目录）/草稿.md"), "iCloud:草稿.md")
         XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("斟酌（根目录）"), "")
 
-        // 5. 地址栏上下文路径优先于分区前缀（不被同名 `iCloud` 子文件夹劫持）
-        let docs: Set<String> = ["斟酌笔记/iCloud/x.md", "iCloud:工作/x.md", "草稿.md", "iCloud:云草稿.md"]
-        let folders: Set<String> = ["斟酌笔记", "斟酌笔记/iCloud", "iCloud:工作"]
-        let res = PathResolver.resolve(
-            "iCloud/x.md",
-            currentDocument: "斟酌笔记/首页.md",
-            lastOpenedFolder: nil,
-            workspaceNames: ["斟酌笔记", "iCloud:工作"],
-            documents: docs,
-            folders: folders,
-            workspaceScopes: ["斟酌笔记": .workspace, "iCloud:工作": .iCloud]
-        )
-        XCTAssertEqual(res, .document("斟酌笔记/iCloud/x.md"))
-
-        // 根目录散文件地址栏解析与链接解析
+        // 5. 根目录散文件里的链接
         XCTAssertEqual(WorkspacePath.resolveLink("other.md", from: "iCloud:云草稿.md"), "iCloud:other.md")
-        XCTAssertEqual(
-            PathResolver.suggestedNewDocumentPath(
-                from: "iCloud/新草稿.md",
-                currentDocument: nil,
-                defaultWorkspace: "斟酌笔记",
-                workspaceNames: ["斟酌笔记", "iCloud:工作"],
-                documents: docs,
-                folders: folders,
-                workspaceScopes: ["斟酌笔记": .workspace, "iCloud:工作": .iCloud]
-            ),
-            "iCloud:新草稿.md"
-        )
         // 同名的普通本地文件夹和外部挂载目录都允许新建
         XCTAssertEqual(
             LocalLinkMatch.resolve("new.md", from: "外部文稿/a.md", files: [], folders: ["外部文稿"]),

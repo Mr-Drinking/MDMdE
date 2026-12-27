@@ -8,7 +8,7 @@
 import hljs from 'highlight.js/lib/common';
 import DOMPurify from 'dompurify';
 import { parse as parseYaml } from 'yaml';
-import { createMarkdown, escapeHtml, HEADING_ID_PREFIX, headingAnchors } from './markdown.mjs';
+import { APP_ADDRESS, createMarkdown, escapeHtml, HEADING_ID_PREFIX, headingAnchors } from './markdown.mjs';
 import { loadMathJax } from './mathjax.mjs';
 
 // ---------- 渲染管线 ----------
@@ -120,7 +120,7 @@ md.renderer.rules.front_matter = (tokens, idx) => {
   }
 };
 
-// 过滤规则：在 GitHub 的白名单之外，额外放行本地音视频；禁用 style/autoplay 与伪装表单控件。
+// 过滤规则：在 GitHub 的白名单之外，额外放行本地音视频和斟酌自己的地址；禁用 style/autoplay 与伪装表单控件。
 const PURIFY = {
   ADD_TAGS: ['video', 'audio', 'source', 'track'],
   ADD_ATTR: ['controls', 'loop', 'muted', 'poster', 'preload', 'playsinline', 'target', 'data-line'],
@@ -145,6 +145,13 @@ function ensurePurifyHooks() {
         node.setAttribute('disabled', '');
       }
     }
+  });
+  // 斟酌自己的地址只在链接里放行，图片、音视频的照样去掉。不用 ALLOWED_URI_REGEXP：它连 src 一起管
+  DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
+    if (data.attrName !== 'href' || !/^(?:a|area)$/i.test(node.tagName) || !APP_ADDRESS.test(data.attrValue)) return;
+    // 留下的是原来的值，前后的空白要自己去掉
+    node.setAttribute('href', data.attrValue);
+    data.forceKeepAttr = true;
   });
 }
 

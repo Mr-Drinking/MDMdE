@@ -15,7 +15,7 @@ public enum DiskPresence: Equatable, Sendable {
 
 /// 断链检查：一篇文稿里，哪些链接指向的文件、标题确实没有。
 ///
-/// 只报确实没有的。索引没齐、出了根文件夹、目标没下载或者读不出的，都是不知道，另外数出来，不当成断链。
+/// 只报确实没有的。索引没齐、目标够不着、没下载或者读不出的，都是不知道，另外数出来，不当成断链。
 @available(macOS 14, iOS 17, *)
 public enum LinkCheck {
     public struct BrokenLink: Equatable, Sendable {
@@ -26,12 +26,16 @@ public enum LinkCheck {
             case wrongCase(actual: String)
             /// 文件在，里面没有这个标题。
             case noAnchor(String)
+            /// 设置里没有这一级。
+            case noSetting
+            /// 斟酌自己的地址写得不对，后面是该怎么写（照抄就是一个好链接）：开头写错了，设置各级的名字只差大小写。
+            case misspelled(correct: String)
         }
 
         public let link: LinkAnalysis.Link
         /// 正文里原样的写法（`LinkAnalysis.Link.source(in:)`）。
         public let source: String
-        /// 链接写的那个路径（逻辑路径）；指向本篇标题的是本篇。
+        /// 链接写的那个路径（逻辑路径）；指向本篇标题的是本篇，指向设置的是 `Settings://` 后面写的。
         public let target: String
         public let reason: Reason
 
@@ -55,10 +59,11 @@ public enum LinkCheck {
     ///   - documentPath: 这篇文稿的逻辑路径。
     ///   - files: 索引里的全部文件。
     ///   - folders: 索引里的全部文件夹。
+    ///   - settings: 设置现在有哪些级。
     ///   - presence: 索引里没有的这些路径，磁盘上有没有。没交回的当作不知道。
     ///   - analyses: 这些文稿里有哪些锚点。没下载、读不出的不交回。
     public static func report(
-        on analysis: LinkAnalysis, of text: String, at documentPath: String, files: Set<String>, folders: Set<String>,
+        on analysis: LinkAnalysis, of text: String, at documentPath: String, files: Set<String>, folders: Set<String>, settings: SettingsMap,
         presence: @Sendable (Set<String>) async -> [String: DiskPresence],
         analyses: @Sendable (Set<String>) async -> [String: LinkAnalysis]
     ) async -> Report {
@@ -67,6 +72,7 @@ public enum LinkCheck {
         func add(_ link: LinkAnalysis.Link, _ target: String, _ reason: BrokenLink.Reason) {
             report.broken.append(.init(link: link, source: link.source(in: content), target: target, reason: reason))
         }
+        var misspelled: [(link: LinkAnalysis.Link, corrected: String)] = []
         var unlisted: [(link: LinkAnalysis.Link, names: [String], fragment: String?)] = []
         var anchored: [(link: LinkAnalysis.Link, file: String, fragment: String)] = []
         /// 文件在。还要看它的正文才知道跳不跳得到时，交回 `#` 后面那一段。
@@ -75,9 +81,17 @@ public enum LinkCheck {
         }
 
         for link in analysis.links {
-            switch LinkDestination(href: link.href, in: documentPath) {
-            case .external: break
+            switch LinkDestination(href: link.href, in: documentPath, isMedia: link.kind == .media) {
+            case .external, .section: break
             case .unreachable: report.unchecked += 1
+            case .misspelled(let corrected): misspelled.append((link, corrected))
+            case .settings(let path):
+                switch settings.match(path) {
+                case .exact: break
+                case .caseMismatch(let place): add(link, path, .misspelled(correct: LinkAddress.encoded(settings.path(to: place))))
+                case .missing: add(link, path, .noSetting)
+                case .unknown: report.unchecked += 1
+                }
             case .here(let fragment): anchored.append((link, documentPath, fragment))
             case .path(let path, let fragment):
                 let names = LocalLinkMatch.names(writtenAs: path, in: link.href, isMedia: link.kind == .media)
@@ -87,6 +101,11 @@ public enum LinkCheck {
                 case nil: unlisted.append((link, names, fragment))
                 }
             }
+        }
+
+        if !misspelled.isEmpty {
+            let corrections = LinkDestination.corrections(of: Set(misspelled.map(\.corrected)), files: files, folders: folders, settings: settings)
+            for (link, corrected) in misspelled { add(link, documentPath, .misspelled(correct: corrections[corrected] ?? corrected)) }
         }
 
         if !unlisted.isEmpty {

@@ -149,7 +149,7 @@ final class LinkAnalyzerTests: XCTestCase {
         let text = "<p><a href=\"#\u{FE0F}-设置\">设置</a><a href=\"乙.md#\u{FE0F}-设置\">乙</a></p>\n\n## \u{2699}\u{FE0F} 设置\n"
         let result = await analyzer.analysis(of: text)
         let analysis = try XCTUnwrap(result), files: Set<String> = ["库/甲.md", "库/乙.md"]
-        let report = await LinkCheck.report(on: analysis, of: text, at: "库/甲.md", files: files, folders: ["库"], presence: { _ in [:] }, analyses: { _ in ["库/乙.md": analysis] })
+        let report = await LinkCheck.report(on: analysis, of: text, at: "库/甲.md", files: files, folders: ["库"], settings: SettingsMap(), presence: { _ in [:] }, analyses: { _ in ["库/乙.md": analysis] })
         XCTAssertEqual(report, .init())
         XCTAssertEqual(Backlinks.links(to: "库/乙.md", in: analysis, at: "库/甲.md", text: text, files: files, folders: ["库"]).count, 1)
     }
@@ -204,7 +204,7 @@ final class LinkAnalyzerTests: XCTestCase {
         XCTAssertEqual(found, ["1 link b.md [a](b.md)"])
     }
 
-    /// 粗筛不能漏：随机的文件名、随机的写法，解析认得是指向它的，粗筛都得放过去。
+    /// 粗筛不能漏：随机的文件名、随机的写法，从同一个文件夹、别的根文件夹、别处指过来，解析认得是指向它的，粗筛都得放过去。
     func testRoughFilterNeverHidesALink() async throws {
         let seed = ProcessInfo.processInfo.environment["MDMDE_LINKS_SEED"].flatMap(UInt64.init) ?? .random(in: 0..<1_000_000)
         var random = SeededGenerator(seed: seed)
@@ -217,7 +217,12 @@ final class LinkAnalyzerTests: XCTestCase {
             let name = (0..<Int.random(in: 1...6, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined()
             let stem = name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
             guard !stem.isEmpty else { continue }
-            let target = "库/\(stem).md"
+            let (source, folder, heads) = [
+                ("库/稿.md", "库", [""]), ("日记/稿.md", "库", ["../库/", "Local://库/"]), ("日记/稿.md", "iCloud:库", ["iCloud://库/"]),
+                ("iCloud:日记/稿.md", "库", ["Local://库/"]), ("External:别的/稿.md", "External:库", ["External://库/"]),
+            ].randomElement(using: &random)!
+            let target = "\(folder)/\(stem).md", plainHead = heads.randomElement(using: &random)!
+            let head = Bool.random(using: &random) ? plainHead : plainHead.unicodeScalars.map { "&#\($0.value);" }.joined()
             var written = Bool.random(using: &random) ? stem + ".md" : stem
             // 照原样写，全拆开，全拼上，或者一个字一个写法
             switch Int.random(in: 0..<4, using: &random) {
@@ -229,13 +234,13 @@ final class LinkAnalyzerTests: XCTestCase {
             let encoded = written.addingPercentEncoding(withAllowedCharacters: .alphanumerics.intersection(.init(charactersIn: "\0"..."\u{7F}")))!
             let escaped = written.unicodeScalars.map { $0.isASCII && $0.properties.generalCategory != .control && !$0.properties.isAlphabetic && $0.properties.numericType == nil && $0 != " " ? "\\\($0)" : "\($0)" }.joined()
             let entities = written.unicodeScalars.map { "&#\($0.value);" }.joined()
-            let destination = [encoded, "<\(escaped)>".replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "\\#", with: "%23"), entities.replacingOccurrences(of: "&#37;", with: "%25").replacingOccurrences(of: "&#35;", with: "%23").replacingOccurrences(of: "&#32;", with: "%20")].randomElement(using: &random)!
+            let destination = [head + encoded, "<\(head)" + "\(escaped)>".replacingOccurrences(of: "%", with: "%25").replacingOccurrences(of: "\\#", with: "%23"), head + entities.replacingOccurrences(of: "&#37;", with: "%25").replacingOccurrences(of: "&#35;", with: "%23").replacingOccurrences(of: "&#32;", with: "%20")].randomElement(using: &random)!
             let text = "正文[链接](\(destination))。"
             let result = await analyzer.analysis(of: text)
-            let links = Backlinks.links(to: target, in: try XCTUnwrap(result), at: "库/稿.md", text: text, files: [target, "库/稿.md"], folders: ["库"])
+            let links = Backlinks.links(to: target, in: try XCTUnwrap(result), at: source, text: text, files: [target, source], folders: [folder])
             guard !links.isEmpty else { continue }
             found += 1
-            XCTAssertTrue(Backlinks.mightLink(text, to: target), "种子\(seed)，第\(round)轮：\(text) → \(target)")
+            XCTAssertTrue(Backlinks.mightLink(text, to: target, from: source), "种子\(seed)，第\(round)轮：\(source)里的\(text) → \(target)")
         }
         XCTAssertGreaterThan(found, 200, "种子\(seed)：多数写法应当认得出来，不然这条等于没测")
     }

@@ -50,6 +50,43 @@ final class DocumentSweepTests: XCTestCase {
         stuck.signal()
     }
 
+    /// 一处（这里是一个外部文件夹）整个不回应，里面有几百篇：等够时限就都当作读不出，不一批一批等下去；别处的照常读到。
+    /// 同一处里只有几篇没有回应的，别的照样读到。
+    func testPlaceThatDoesNotAnswerIsGivenUpAsAWhole() async {
+        let dead = (0..<400).map { "External:停住的/\($0).md" }, stuck = (0..<DocumentSweep.concurrentReads + 2).map { "库/a\($0).md" }
+        let fine = (0..<60).map { "库/b\($0).md" } + ["iCloud:云.md", "External:好的/甲.md"], started = Mutex(0), start = ContinuousClock.now
+        var last: [String] = []
+        let results = DocumentSweep.results(
+            in: (dead + stuck + fine).map { .init(path: $0, text: nil) }, patience: .seconds(2),
+            reading: { path in
+                if fine.contains(path) { return "有" }
+                if path.hasPrefix("External:停住的") { started.withLock { $0 += 1 } }
+                // 取消也停不下来的
+                await withCheckedContinuation { done in Thread.detachNewThread { Thread.sleep(forTimeInterval: 8); done.resume() } }
+                return "太晚了"
+            },
+            looking: { path, text in [path + (text ?? "没看成")] }
+        )
+        for await found in results { last = found }
+        XCTAssertEqual(Set(last), Set(fine.map { $0 + "有" } + (dead + stuck).map { $0 + "没看成" }))
+        XCTAssertLessThan(start.duration(to: .now), .seconds(7))
+        XCTAssertLessThan(started.withLock { $0 }, 100, "不回应了还接着往那一处塞")
+    }
+
+    /// 读到了、看得慢的（一长串文稿排着队解析）不算没有回应。
+    func testSlowLookingIsNotASilentPlace() async {
+        var last: [String] = []
+        let results = DocumentSweep.results(
+            in: ["甲.md", "乙.md"].map { .init(path: $0, text: nil) }, patience: .milliseconds(200), reading: { _ in "有" },
+            looking: { path, text in
+                try? await Task.sleep(for: .milliseconds(700))
+                return [path + (text ?? "没看成")]
+            }
+        )
+        for await found in results { last = found }
+        XCTAssertEqual(Set(last), ["甲.md有", "乙.md有"])
+    }
+
     /// 读不出的也问一声，好让人知道有几篇没看成。
     func testUnreadableDocumentsAreReported() async {
         var last: [String] = []

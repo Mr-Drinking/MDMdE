@@ -37,8 +37,8 @@ final class LinkCompletionTests: XCTestCase {
         let (stream, continuation) = AsyncStream<[LinkCompletion.Item]>.makeStream()
         editor.linkCompletionItems = { place in
             switch place.request {
-            case .folder(let written):
-                let folder = LinkCompletion.folder(writtenAs: written, in: "库/稿.md")
+            case .folder:
+                let folder = LinkCompletion.folder(at: place, in: "库/稿.md")
                 guard let children = folder == "库" ? Self.children : folder == "库/docs" ? ["库/docs/guide.md"] : nil else { return .ready([]) }
                 return .ready(LinkCompletion.items(for: children, folders: ["库/docs"], at: place, in: "库/稿.md"))
             case .headings, .allHeadings: return .arriving(stream)
@@ -528,12 +528,17 @@ final class LinkCompletionTests: XCTestCase {
         let session = try await loadedSession("斟酌笔记/稿.md", in: app.window), other = try await loadedSession("斟酌笔记/第2章.md", in: app.window)
         // 和文件列表一样的先后
         let own = app.shared.store.children(of: "斟酌笔记").map { ($0 as NSString).lastPathComponent }
-        let inFolder = try await listed("./", in: session, app.shared)
+        let withParent = try await listed("./", in: session, app.shared), inFolder = Array(withParent.dropFirst())
+        XCTAssertEqual(withParent.first, "..（本地工作区） ../", "旁边还有一个根文件夹")
         XCTAssertEqual(inFolder.map { String($0.split(separator: " ").dropLast().joined(separator: " ")) }, own)
         XCTAssertEqual(Set(inFolder), ["空 空/", "图 片 图%20片/", "稿.md 稿.md", "第2章.md 第2章.md", "第10章.md 第10章.md", "b.txt b.txt"])
         let inPictures = try await listed("图%20片/", in: session, app.shared), outside = try await listed("../", in: session, app.shared)
         XCTAssertEqual(inPictures, "..（斟酌笔记） ./|封面.png 封面.png".components(separatedBy: "|"))
-        XCTAssertEqual(outside, [])
+        XCTAssertEqual(Set(outside), ["斟酌笔记 斟酌笔记/", "别的 别的/", "散.md 散.md"], "放着根文件夹的那一层")
+        // 写全的，从哪一篇里都一样
+        let local = try await listed("Local://", in: session, app.shared), inOther = try await listed("Local://别的/", in: session, app.shared)
+        XCTAssertEqual(local, outside)
+        XCTAssertEqual(inOther, ["..（本地工作区） Local://", "外.md 外.md"])
         // 没存盘的标题也在；没打开的读盘
         appendTextWithoutKeyboard("\n## 新写的\n", to: other, in: app.window)
         appendTextWithoutKeyboard("\n## 本篇新写的\n", to: session, in: app.window)
@@ -547,17 +552,36 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(Array(everywhere.prefix(2)), ["稿 #稿", "本篇新写的 #本篇新写的"], "本篇的在前")
         XCTAssertEqual(Set(everywhere.dropFirst(2)), [
             "二（第2章.md） 第2章.md#二", "节 一（第2章.md） 第2章.md#节-一", "新写的（第2章.md） 第2章.md#新写的", "十（第10章.md） 第10章.md#十",
-        ])
+        ], "别的根文件夹里的不列")
         // 散文件：同一层是各个根文件夹和散文件
         let loose = try await loadedSession("散.md", in: app.window)
         let atRoot = try await listed("./", in: loose, app.shared), below = try await listed("别的/", in: loose, app.shared), missing = try await listed("没有/", in: loose, app.shared)
         XCTAssertEqual(Set(atRoot), ["斟酌笔记 斟酌笔记/", "别的 别的/", "散.md 散.md"])
-        XCTAssertEqual(below, ["..（） ./", "外.md 外.md"])
+        XCTAssertEqual(below, ["..（本地工作区） ./", "外.md 外.md"])
         XCTAssertEqual(missing, [])
         // 不是 Markdown 的不列
         let plain = try await loadedSession("斟酌笔记/b.txt", in: app.window)
         let inPlain = try await listed("./", in: plain, app.shared)
         XCTAssertEqual(inPlain, [])
+    }
+
+    /// 写全的路径从本机的文稿里列得出 iCloud 和外部文件夹里的，连标题一起。
+    func testListsOtherPlaces() async throws {
+        let env = try makeFolderEnvironment()
+        try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "# 稿\n"])
+        try makeFolder(env, "Cloud/日记", ["甲 1.md": "# 甲\n"])
+        let folder = try makeFolder(env, "外面/资料", ["手册.md": "# 手册\n"])
+        let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory))
+        try await pick(folder, in: app.window)
+        let session = try await loadedSession("斟酌笔记/稿.md", in: app.window)
+        for (written, expected) in [
+            ("iCloud://", ["日记 日记/"]), ("iCloud://日记/", ["甲 1.md 甲%201.md"]), ("iCloud://日记/甲%201.md#", ["甲 甲"]),
+            ("External://", ["资料 资料/"]), ("External://资料/", ["手册.md 手册.md"]), ("Local://", ["斟酌笔记 斟酌笔记/"]),
+            ("iCloud://没有/", []), ("./", ["稿.md 稿.md"]),
+        ] {
+            let items = try await listed(written, in: session, app.shared)
+            XCTAssertEqual(items, expected, written)
+        }
     }
 
     /// 只在云端的列得出文件名，不为了它的标题去下载。

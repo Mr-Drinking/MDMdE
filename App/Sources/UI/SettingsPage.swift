@@ -501,7 +501,7 @@ private struct AttachmentSettings: View {
 
     var body: some View {
         @Bindable var model = model
-        let sections = WorkspaceSection.allCases.filter { !model.settingsFolders(in: $0).isEmpty }
+        let sections = WorkspaceSection.allCases.filter { !model.store.settingsFolders(in: $0).isEmpty }
 
         Section {
             Picker("图片格式", selection: $model.imagePasteFormat) {
@@ -519,7 +519,7 @@ private struct AttachmentSettings: View {
         // 存放在哪里，照文件面板分节（作者定）
         ForEach(sections) { section in
             Section {
-                ForEach(model.settingsFolders(in: section), id: \.target) { AssetFolderRow(folder: $0) }
+                ForEach(model.store.settingsFolders(in: section), id: \.target) { AssetFolderRow(folder: $0) }
             } header: {
                 SettingsHeading(section.sectionTitle(localDeviceName: model.store.localDeviceName))
             } footer: {

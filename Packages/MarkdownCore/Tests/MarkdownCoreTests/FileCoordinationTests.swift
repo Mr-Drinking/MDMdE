@@ -243,6 +243,32 @@ final class FileCoordinationTests: XCTestCase {
         XCTAssertEqual(presenter.moves, ["乙.md"])
     }
 
+    /// 一处的盘停住，成批读它的有一百篇，都停在读到一半：占满的只是它自己的队列，保存、别处的读照常。
+    func testStuckReadsHoldOnlyTheirOwnLane() async throws {
+        let folder = try makeFolder(["停住的.md": "甲", "别的.md": "乙"]), file = folder.appending(path: "停住的.md"), other = folder.appending(path: "别的.md")
+        let release = DispatchSemaphore(value: 0), held = Counter()
+        let stuck = (0..<100).map { _ in
+            Task {
+                try await FileCoordination.coordinate([.reading(file)], lane: "External:停住的") { _ in
+                    held.add()
+                    _ = release.wait(timeout: .now() + 15)
+                }
+            }
+        }
+        for _ in 0..<300 where held.value < 8 { try await Task.sleep(for: .milliseconds(10)) }
+        for (access, lane) in [(.writing(other), nil), (.reading(other), "iCloud://"), (.reading(other), "External:好的")] as [(FileCoordination.Access, String?)] {
+            let task = Task { (try? await FileCoordination.coordinate([access], lane: lane) { _ in true }) ?? false }
+            let isDone = await task.value(atMost: .seconds(3))
+            XCTAssertEqual(isDone, true, lane ?? "保存、新建")
+        }
+        XCTAssertEqual(held.value, 8, "停住的那一处，占着的线程有限")
+        for task in stuck { task.cancel() }
+        for _ in stuck { release.signal() }
+        for task in stuck { _ = await task.result }
+        XCTAssertEqual(held.value, 8, "排着队的取消了就不再去读")
+    }
+
+
     /// 同时等着的比协作线程多好几倍，别的后台任务照常执行。同步写法会把线程占满，这里就等到超时。
     func testManyStuckWaitsLeaveTheCooperativePoolFree() async throws {
         let folder = try makeFolder(["甲.md": "字"])

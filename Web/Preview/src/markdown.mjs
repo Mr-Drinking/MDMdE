@@ -257,6 +257,21 @@ function mathPlugin(md) {
   };
 }
 
+// ---------- 斟酌自己的地址 ----------
+
+// 写全的路径和设置（iCloud://笔记/甲.md、Settings://附件），只在斟酌里点得开。大小写写错、少了斜杠的也算：点了由 App 说出正确的写法。
+export const APP_ADDRESS = /^(?:local|icloud|external|settings):/i;
+
+// 开头后面是文件夹名，不是网址的主机名。markdown-it 照网址拆开再拼，会丢掉名字开头的 @ 和整个括着的方括号，指到别的文件夹去：
+// 这几种不拆，只做百分号编码
+function appAddresses(md) {
+  const { mdurl } = md.utils.lib;
+  const { normalizeLink, normalizeLinkText } = md;
+  md.normalizeLink = (url) => (APP_ADDRESS.test(url) ? mdurl.encode(url) : normalizeLink.call(md, url));
+  md.normalizeLinkText = (url) => (APP_ADDRESS.test(url)
+    ? mdurl.decode(url, `${mdurl.decode.defaultChars}%`) : normalizeLinkText.call(md, url));
+}
+
 // ---------- 解析器 ----------
 
 export function createMarkdown(options) {
@@ -267,7 +282,8 @@ export function createMarkdown(options) {
     .use(taskLists, { enabled: false, label: false })
     .use(frontMatterPlugin)
     .use(pick(alertsPlugin))
-    .use(mathPlugin);
+    .use(mathPlugin)
+    .use(appAddresses);
 }
 
 // 标题锚点，规则同 GitHub（github-slugger）：转小写；只留字母、组合附加符号、十进制数字、连接标点（如 _）、

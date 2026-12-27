@@ -5,6 +5,8 @@
 // 异步的文件协调。iCloud 或第三方文件提供器回应得慢时，同步的 `NSFileCoordinator.coordinate(…)` 会一直占着
 // 调用它的线程；协作线程池只有几条线程，占满以后整个 App 的后台任务都停下。这里：
 //   · 等待访问的时候不占任何线程，拿到访问以后在专用队列上执行；
+//   · 成批在后台读的（全局搜索、反向链接）每一处另有一条队列：盘停住时，读到一半的取消不了、一直占着线程，
+//     占满的只是那一处自己的队列，不耽误保存、新建和别处；
 //   · 还没开始执行就能取消，马上返回；已经开始的执行完，照实返回结果；
 //   · 不管系统怎么回调，操作最多执行一次，调用方只收到一次结果。
 // 只有同步写法的系统调用（`setUbiquitous`、`trashItem`、扫目录）用 `offPool` 挪到另一条专用队列上，
@@ -74,16 +76,18 @@ public enum FileCoordination {
     /// 等到访问以后执行 `operation`，返回它的结果。协调失败抛出系统的错误，这时 `operation` 没有执行。
     /// `presenter` 是发起这次读写的呈现者，系统不再反过来通知它。
     /// `cancellable` 为假时，外层任务取消了也照样等到做完：会话的读写、改名的收尾要这样，半途停下会留下错误的状态。
+    /// `lane` 是成批读的在哪一处（`WorkspacePath.location(of:)`），排进那一处自己的队列。
     /// `operation` 里不要再发起别的协调，会互相等待。
     public static func coordinate<Value: Sendable>(
         _ accesses: [Access],
         presenter: (any NSFilePresenter)? = nil,
         cancellable: Bool = true,
+        lane: String? = nil,
         isolation: isolated (any Actor)? = #isolation,
         _ operation: @escaping @Sendable (Grant) throws -> Value
     ) async throws -> Value {
         try await coordinate(
-            accesses, with: NSFileCoordinator(filePresenter: presenter), cancellable: cancellable, operation
+            accesses, with: NSFileCoordinator(filePresenter: presenter), cancellable: cancellable, lane: lane, operation
         )
     }
 
@@ -92,17 +96,18 @@ public enum FileCoordination {
         _ accesses: [Access],
         with coordinator: NSFileCoordinator,
         cancellable: Bool = true,
+        lane: String? = nil,
         isolation: isolated (any Actor)? = #isolation,
         _ operation: @escaping @Sendable (Grant) throws -> Value
     ) async throws -> Value {
         let owner = cancellable && accesses.contains(where: \.isWriting) ? FileOperation.current : nil
-        let request = Request<Value>(coordinator: coordinator, owner: owner)
+        let request = Request<Value>(coordinator: coordinator, owner: owner), queue = lane.map(laneQueue) ?? accessQueue
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard request.begin(continuation) else { return }
                 let job = Job(operation)
                 // 登记也不在调用方的线程上做：调用方常常是主线程
-                accessQueue.addOperation { request.start(accesses, job) }
+                queue.addOperation { request.start(accesses, job, on: queue) }
             }
         } onCancel: {
             if cancellable { request.cancel() }
@@ -148,9 +153,21 @@ public enum FileCoordination {
         }
     }
 
-    fileprivate static let accessQueue = queue("mdmde.file-coordination")
+    private static let accessQueue = queue("mdmde.file-coordination")
     /// 和上面分开：这里的调用可能一直不回，不能占住已经拿到访问的操作。
     private static let blockingQueue = queue("mdmde.file-blocking")
+    /// 成批读的，每一处一条，用到才建。
+    private static let laneQueues = Mutex<[String: OperationQueue]>([:])
+
+    private static func laneQueue(_ lane: String) -> OperationQueue {
+        laneQueues.withLock { queues in
+            if let queue = queues[lane] { return queue }
+            let queue = queue("mdmde.file-reading")
+            queue.maxConcurrentOperationCount = 8
+            queues[lane] = queue
+            return queue
+        }
+    }
 
     private static func queue(_ name: String) -> OperationQueue {
         let queue = OperationQueue()
@@ -207,11 +224,11 @@ private final class Request<Value: Sendable>: @unchecked Sendable {
     }
 
     func start(
-        _ accesses: [FileCoordination.Access], _ job: Job<@Sendable (FileCoordination.Grant) throws -> Value>
+        _ accesses: [FileCoordination.Access], _ job: Job<@Sendable (FileCoordination.Grant) throws -> Value>, on queue: OperationQueue
     ) {
         guard state.withLock({ $0.phase == .waiting }) else { return }
         let intents = accesses.map(\.intent)
-        coordinator.coordinate(with: intents, queue: FileCoordination.accessQueue) { [self] error in
+        coordinator.coordinate(with: intents, queue: queue) { [self] error in
             // 已经取消，或者系统又叫了一次：什么都不做
             guard claim() else { return }
             if let error { return finish(.failure(error)) }

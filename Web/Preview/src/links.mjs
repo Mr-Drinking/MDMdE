@@ -31,6 +31,7 @@ function rememberSource(ruleName, tokenType) {
   }, { alt: rule.alt });
 }
 rememberSource('link', 'link_open');
+rememberSource('autolink', 'link_open'); // <iCloud://笔记/甲.md> 指着斟酌里的
 rememberSource('image', 'image');
 rememberSource('html_inline', 'html_inline');
 rememberSource('footnote_inline', 'footnote_ref');
@@ -104,7 +105,7 @@ const HTML_CLOSE = /[\s/]*>/y;
 const decodeEntities = (value) => (value.includes('&') ? md.utils.unescapeAll(value.replace(/\\/g, '\\\\')) : value);
 
 // 返回 { links, anchors, headings }。行号从 0 数；start、length 按 UTF-16 数，和 NSString 一致。正文的换行必须已经是 LF。
-//   links：href 是预览里 <a href>、<img src> 的那个值；kind 是 link（点得开的）或 media（图片、音视频）。自动识别的网址不列，它们总是外部的
+//   links：href 是预览里 <a href>、<img src> 的那个值；kind 是 link（点得开的）或 media（图片、音视频）。没有尖括号、自动识别的网址不列，它们总是外部的
 //   anchors：id 是链接里 # 后面写的（标题的不带 user-content- 前缀）；kind 是 heading（标题），或者 id、name（HTML 里写的）。
 //            脚注的 fn1、fnref1 不列：那是预览自己起的名字，GitHub 上叫别的
 //   headings：预览里显示出来的每个标题在哪一行，没有字的也算；isNested 是套在列表、引用、脚注里面

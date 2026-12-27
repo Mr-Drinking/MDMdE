@@ -4,7 +4,7 @@
 
 import Foundation
 
-/// 地址栏里写的一串字：开头是哪一处，后面是那里面的路径。只认`Local://`、`iCloud://`、`External://`、`Settings://`（作者定）。
+/// 地址栏、链接里写的一串字：开头是哪一处，后面是那里面的路径。只认`Local://`、`iCloud://`、`External://`、`Settings://`（作者定）。
 public struct AddressInput: Equatable, Sendable {
     public enum Place: Equatable, Sendable {
         case files(WorkspaceDisplayScope)
@@ -15,11 +15,12 @@ public struct AddressInput: Equatable, Sendable {
     public let place: Place?
     public let path: String
 
+    private static let prefixes = [WorkspaceDisplayScope.workspace, .iCloud, .external].map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, Place.settings)]
+
+    /// 地址栏里写的。开头不分大小写；中文键盘打出来的冒号是全角的，也认。
     public init(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let places = [WorkspaceDisplayScope.workspace, .iCloud, .external].map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, .settings)]
-        for (prefix, place) in places {
-            // 中文键盘打出来的冒号是全角的，也认
+        for (prefix, place) in Self.prefixes {
             guard let head = text.range(of: prefix, options: [.anchored, .caseInsensitive, .widthInsensitive]) else { continue }
             self.place = place
             path = String(text[head.upperBound...]).trimmingCharacters(in: .whitespaces)
@@ -27,5 +28,30 @@ public struct AddressInput: Equatable, Sendable {
         }
         place = nil
         path = text
+    }
+
+    /// 文稿里的链接写的，没有写这几种开头的为 nil。链接本来就分大小写（作者定）：开头要一字不差，写错的见 `corrected(_:)`。
+    /// 路径只到 `#`、`?` 为止，百分号编码解开了。
+    public init?(link: String) {
+        let link = WorkspacePath.place(in: link)
+        guard let (prefix, place) = Self.prefixes.first(where: { link.hasPrefix($0.0) }) else { return nil }
+        self.place = place
+        let written = String(link.dropFirst(prefix.count))
+        path = written.removingPercentEncoding ?? written
+    }
+
+    /// 链接的开头写得差一点的：大小写不对，冒号、斜杠是全角的，少了斜杠。返回把开头改对的链接（`icloud://笔记` → `iCloud://笔记`），后面照原样；
+    /// 写对了的、不是这几种开头的为 nil。
+    ///
+    /// 不认出来的话，`iCloud：//笔记/甲.md` 会当成一个叫「iCloud：」的文件夹，还建议去新建；`iCloud:/笔记/甲.md` 会说成不支持 `iCloud:` 开头的。
+    static func corrected(_ link: String) -> String? {
+        guard AddressInput(link: link) == nil else { return nil }
+        let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        for (prefix, _) in prefixes {
+            // 预览交来的已经是百分号编码。少斜杠的只认半角的冒号，那样本来就不是路径；全角的可以是文件夹的名字
+            let slash = "(?:/|／|%2F|%EF%BC%8F)", head = "^\(prefix.prefix { $0 != ":" })(?:(?::|：|%3A|%EF%BC%9A)\(slash){2}|:\(slash)?)"
+            if let head = link.range(of: head, options: [.regularExpression, .caseInsensitive]) { return prefix + link[head.upperBound...] }
+        }
+        return nil
     }
 }

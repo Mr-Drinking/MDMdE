@@ -687,7 +687,16 @@ final class WindowModel {
         if store.isFolder(path) { next.insert(path) }
         if next != expanded { expanded = next }
         revealTarget = path
+        showFileTree(usesSidebar: usesSidebar)
+    }
 
+    /// 展开这一节。
+    func revealSection(_ section: WorkspaceSection) {
+        setLocationSectionExpanded(section, true)
+        showFileTree(usesSidebar: usesSidebarLayout)
+    }
+
+    private func showFileTree(usesSidebar: Bool) {
         if usesSidebar {
             revealSidebarRequestID += 1
         } else {

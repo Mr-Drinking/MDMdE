@@ -780,6 +780,51 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(textReads, 0, "改名、换会话都还没到渲染，不取正文")
     }
 
+    /// 预览交给 App 的是文稿里原样写的链接。长按、导航拿到的已经解析过：多出来的 `../` 没有了，`iCloud://` 变成小写，要换得回来。
+    /// 斟酌自己的几种开头都点得动，大小写写错的也点得动（由 App 说明）；写在图片里的去掉。
+    func testPreviewHandsOverLinksAsWritten() async throws {
+        let page = PreviewPage()
+        let prefixes = [WorkspaceDisplayScope.workspace, .iCloud, .external].map(\.prefix) + [SettingsMap.prefix]
+        let links = prefixes.map { $0 + "笔 记/甲（一）.md#节" } + ["icloud://笔记/甲.md", "../日记/甲.md", "日记/甲.md", "/日记/", "https://Example.com/A", "a%23b.md"]
+        page.text = links.map { "[链接](<\($0)>)" }.joined(separator: "\n\n") + "\n\n[节](#节)\n\n![图](iCloud://笔记/图.png)\n\n<svg width='40' height='20'><a href='../图里/乙.md'><text y='20'>乙</text></a></svg>\n"
+        let window = try host(PreviewHost(page: page))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "链接"), coordinator = try XCTUnwrap(web.navigationDelegate as? GFMPreviewWebView.Coordinator)
+        func run(_ script: String, _ arguments: [String: Any] = [:]) async throws -> Any? {
+            try await web.callAsyncJavaScript("const links = [...document.links];" + script, arguments: arguments, in: nil, contentWorld: .page)
+        }
+        func plain(_ link: String?) -> String? { link.map { $0.removingPercentEncoding ?? $0 } }
+
+        let resolved = try await run("return links.map((a) => a.href)") as? [String]
+        XCTAssertEqual(resolved?.count, links.count + 1)
+        for (index, link) in links.enumerated() {
+            for press in ["touchstart", "pointerdown"] {
+                _ = try await run("document.body.dispatchEvent(new Event(press, { bubbles: true })); links[index].firstChild.parentElement.dispatchEvent(new Event(press, { bubbles: true }));", ["press": press, "index": index])
+                let written = await coordinator.link(at: try XCTUnwrap(URL(string: try XCTUnwrap(resolved?[index]))))
+                XCTAssertEqual(plain(written), plain(link), press)
+            }
+            _ = try await run("links[index].click()", ["index": index])
+        }
+        try await waitUntil { page.openedLinks.count == links.count }
+        XCTAssertEqual(page.openedLinks.map(plain), links.map(plain))
+        // 没按过、问不出是哪一个的，照头一个写着的；网页上没有的，从解析过的换回来
+        _ = try await run("document.body.dispatchEvent(new Event('touchstart', { bubbles: true }))")
+        let first = await coordinator.link(at: try XCTUnwrap(URL(string: "mdmde-asset://ws/%E6%97%A5%E8%AE%B0/%E7%94%B2.md")))
+        XCTAssertEqual(plain(first), "../日记/甲.md")
+        let missing = await coordinator.link(at: try XCTUnwrap(URL(string: "mdmde-asset://ws/b.md")))
+        XCTAssertEqual(missing, "/b.md")
+        let anchor = await coordinator.link(at: try XCTUnwrap(URL(string: try XCTUnwrap(resolved?.last))))
+        XCTAssertEqual(plain(anchor), "#节")
+        XCTAssertNil(coordinator.menu(for: anchor))
+        XCTAssertNotNil(coordinator.menu(for: "iCloud://笔记/甲.md"))
+        // 公式、图表里的是 SVG 的，不在 document.links 里
+        let inside = try await run("return new URL(document.querySelector('#content svg a').getAttribute('href'), document.baseURI).href") as? String
+        let written = await coordinator.link(at: try XCTUnwrap(URL(string: try XCTUnwrap(inside))))
+        XCTAssertEqual(plain(written), "../图里/乙.md")
+        let image = try await run("return document.querySelector('#content img').hasAttribute('src')") as? Bool
+        XCTAssertEqual(image, false)
+    }
+
     /// 长文开着预览，顶栏胶囊每缩一帧就换一次顶部留白：只换留白不碰正文，改了字、要重画时才取，只取一次。
     func testPreviewReadsTheTextOnlyWhenItHasToRender() async throws {
         let page = PreviewPage()
@@ -1485,6 +1530,8 @@ private final class PreviewPage {
     @ObservationIgnored var crashReports: [Bool] = []
     /// 横幅上的「重新载入」
     @ObservationIgnored var reload: (() -> Void)?
+    /// 点了哪些链接
+    @ObservationIgnored var openedLinks: [String] = []
 
     func readText() -> String {
         textReads += 1
@@ -1529,7 +1576,7 @@ private struct PreviewHost: View {
             scrollIndicatorBottomInset: 0,
             usesOLEDBlack: false,
             theme: .system,
-            onOpenLink: { _, _ in },
+            onOpenLink: { link, _ in page.openedLinks.append(link) },
             onScrollToLine: nil
         )
         preview.onRendered = { document, _ in page.isDrawn = document == ObjectIdentifier(page) }

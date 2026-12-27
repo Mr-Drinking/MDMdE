@@ -572,6 +572,37 @@ await page.evaluate(() => {
 });
 await page.waitForTimeout(100);
 assert.equal(page.url(), urlBeforeClick, '点击 <area> 或 SVG <a> 不得触发导航');
+
+// 斟酌自己的地址（写全的路径、设置）只在链接里放行，图片、音视频、SVG 的照样去掉。大小写写错、少了斜杠的留着，点了由 App 说明；别的协议去掉
+const addresses = [
+  ['[甲](iCloud://笔记/甲.md#节)', 'iCloud://笔记/甲.md#节'],
+  ['[甲](<Local://我的 笔记/a (1) #2?.md>)', 'Local://我的 笔记/a (1) #2?.md'],
+  ['<External://资料/手册.md>', 'External://资料/手册.md'],
+  ['[设置][标签]\n\n[标签]: Settings://附件/斟酌笔记（iCloud工作区）', 'Settings://附件/斟酌笔记（iCloud工作区）'],
+  ['[小写](icloud://笔记/甲.md)', 'icloud://笔记/甲.md'],
+  // 照网址拆主机名的话，开头的 @、整个括着的方括号会丢掉，指到别的文件夹去
+  ['[甲](iCloud://@收件箱/甲.md)', 'iCloud://@收件箱/甲.md'],
+  ['<Local://[归档]/甲.md>', 'Local://[归档]/甲.md'],
+  ['<a href=" Settings:// ">设置</a>', 'Settings://'],
+  ['<map name="m"><area href="Local://甲.md"></map>', 'Local://甲.md'],
+  ['![图](iCloud://笔记/图.png)', null],
+  ['<video src="Local://a.mp4" poster="Settings://x"></video>', null],
+  ['<svg><a xlink:href="Settings://附件"><text>x</text></a></svg>', null],
+  ['[别的 App](obsidian://open)', null],
+  ['[少了斜杠](iCloud:/笔记/甲.md)', 'iCloud:/笔记/甲.md'],
+  ['[内部的写法](iCloud:笔记/甲.md)', 'iCloud:笔记/甲.md'],
+  ['![图](iCloud:笔记/图.png)', null],
+  ['<a href="i Cloud://笔记/甲.md">有空格</a>', null],
+  ['[像的](iCloudx://笔记/甲.md)', null],
+  ['<a href="javascript:Settings://">混进来的</a>', null],
+];
+const keptAddresses = await page.evaluate((sources) => sources.map((source) => {
+  const box = document.createElement('template');
+  box.innerHTML = window.MDPreview.toHtml(source);
+  const el = box.content.querySelector('a, area, img, video');
+  return ['href', 'xlink:href', 'src', 'poster'].map((name) => el.getAttribute(name)).find((value) => value !== null) ?? null;
+}), addresses.map(([source]) => source));
+assert.deepEqual(keptAddresses.map((href) => href && decodeURIComponent(href)), addresses.map(([, href]) => href), '斟酌自己的地址只在链接里放行');
 phase = '常规';
 
 // ---- 4. 长文耗时 ----
@@ -971,7 +1002,9 @@ t = "<a href='no.md'>x</a>"; [x](no.md)
 
 [癸](n.md)
 `;
-const linkTexts = [['各种写法', linkCases], ['怪HTML', htmlCases], ...fs.readdirSync(samples).filter((name) => name.endsWith('.md')).sort()
+// 斟酌自己的地址，写在链接里的才点得动
+const addressCases = `[甲](iCloud://笔记/甲.md) <Local://散.md> [小写](settings://附件) ![图](iCloud://笔记/图.png) <a href='External://资料/'>乙</a>\n`;
+const linkTexts = [['各种写法', linkCases], ['怪HTML', htmlCases], ['斟酌的地址', addressCases], ...fs.readdirSync(samples).filter((name) => name.endsWith('.md')).sort()
   .map((name) => [name, fs.readFileSync(path.join(samples, name), 'utf8')])];
 report.linkAnalysis = {};
 for (const [name, text] of linkTexts) {
@@ -988,9 +1021,12 @@ for (const [name, text] of linkTexts) {
     return { links, headings: headings.map((el) => el.id), headingLines: headings.map((el) => Number(el.dataset.line)) };
   }, text);
   const analyzed = analyzeLinks(text);
-  const isLocal = (href) => !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href);
+  const isAddress = (href) => /^(local|icloud|external|settings):/i.test(href);
+  const isLocal = (href) => !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href) || isAddress(href);
   const local = (hrefs) => hrefs.filter(isLocal).sort();
-  assert.deepEqual(local(analyzed.links.map((link) => link.href)), local(rendered.links), `${name}：链接应和预览一致`);
+  // 图片里写斟酌的地址，预览去掉，断链检查当成够不着（`LinkDestination`）
+  const shown = analyzed.links.filter((link) => link.kind === 'link' || !isAddress(link.href));
+  assert.deepEqual(local(shown.map((link) => link.href)), local(rendered.links), `${name}：链接应和预览一致`);
   const headings = analyzed.anchors.filter((anchor) => anchor.kind === 'heading').map((anchor) => `user-content-${anchor.id}`);
   assert.deepEqual(headings, rendered.headings, `${name}：标题锚点应和预览一致`);
   assert.deepEqual(analyzed.headings.map((heading) => heading.line), rendered.headingLines, `${name}：标题在哪一行应和预览一致`);
@@ -998,6 +1034,7 @@ for (const [name, text] of linkTexts) {
   report.linkAnalysis[name] = { 链接: local(rendered.links).length, 标题: headings.length };
 }
 assert.equal(report.linkAnalysis.各种写法.链接, 31, '两边都少认了也要看得出来');
+assert.equal(report.linkAnalysis.斟酌的地址.链接, 4);
 assert.equal(report.linkAnalysis.怪HTML.链接, 25, '两边都少认了也要看得出来');
 assert.ok(report.linkAnalysis['long-100k.md'].标题 > 50);
 assert.ok(analyzeLinks('<div><noscript>没有收尾</div>\n\n[后面](a.md)\n').links.some((link) => link.href === 'a.md'), '没有收尾的<noscript>只藏到外层标签为止，后面的不能丢');

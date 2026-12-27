@@ -10,7 +10,9 @@ final class LinkCompletionSessionTests: XCTestCase {
     /// 假的编辑器，一个字一个字打。接法和 App 里的 `LinkCompletionModule` 一样。
     private struct Editor {
         static let document = "库/稿.md"
+        /// 空的是放着根文件夹的那一层
         static let folders: [String: [String]] = [
+            "": ["库", "散.md"],
             "库": ["库/docs", "库/空", "库/2026-11-03.md", "库/2026-12-25.md", "库/README.md", "库/release-notes.md", "库/读书笔记.md", "库/稿.md"],
             "库/docs": ["库/docs/old", "库/docs/guide.md", "库/docs/读者来信.md"], "库/docs/old": ["库/docs/old/guide.md"], "库/空": [],
         ]
@@ -76,7 +78,7 @@ final class LinkCompletionSessionTests: XCTestCase {
             switch place.request {
             case .folder(let written):
                 guard let children = LinkCompletion.folder(writtenAs: written, in: Self.document).flatMap({ Self.folders[$0] }) else { return [] }
-                return LinkCompletion.items(for: children, folders: Set(Self.folders.keys), at: place, in: Self.document)
+                return LinkCompletion.items(for: children, folders: Set(Self.folders.keys).subtracting([""]), at: place, in: Self.document)
             case .headings(let written):
                 return written.isEmpty ? LinkCompletion.items(for: Self.headings, in: Self.document, at: place, from: Self.document) : []
             case .allHeadings:
@@ -402,12 +404,13 @@ final class LinkCompletionSessionTests: XCTestCase {
         XCTAssertNil(editor.titles)
     }
 
-    /// 往上一级：点还没打完时列表留着不动，打了 `/` 换成上一级的。VS Code 拿点去筛，会收起再弹出来。出了根文件夹就没有了。
+    /// 往上一级：点还没打完时列表留着不动，打了 `/` 换成上一级的。VS Code 拿点去筛，会收起再弹出来。根文件夹上面是各个根文件夹和散文件，再往上没有了。
     func testParentFolder() {
         var editor = Editor("[甲](|)")
         XCTAssertEqual(editor.type(".."), all)
-        XCTAssertNil(editor.type("/"), "库是根文件夹，上面看不到")
-        XCTAssertEqual(editor.delete(), all, "删回来又有了")
+        XCTAssertEqual(editor.type("/"), ["库", "散.md"])
+        XCTAssertNil(editor.type("../"), "上面没有了")
+        XCTAssertEqual(editor.delete(), ["库", "散.md"], "删回来又有了")
         editor = Editor("[甲](|)")
         XCTAssertEqual(editor.type("docs/../"), all)
     }

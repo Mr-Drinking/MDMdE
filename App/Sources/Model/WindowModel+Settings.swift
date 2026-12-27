@@ -13,12 +13,17 @@ extension WindowModel {
     /// `place`：点了里面的一行、在地址栏里写明了哪一级。正看着设置的，总在这个标签页里走。
     /// 有弹窗没答、共享表单开着时不开，同 `presentSheet`；开着的表单收起来，它盖着页面。
     func presentSettings(at place: SettingsPlace? = nil) {
-        guard !pinsPersistentSheetVisibility else { return }
+        if !pinsPersistentSheetVisibility { openSettings(at: place) }
+    }
+
+    /// 不管有没有弹窗。文稿里的链接直接走这里，和打开文稿一样：在提示框里点「打开」时，那个框还没收完。
+    /// `inNewTab`：菜单里指定了的，不给就照选项。
+    func openSettings(at place: SettingsPlace?, inNewTab asksNewTab: Bool? = nil) {
         pendingQuickLookTask?.cancel()
         activeSheet = nil
         pendingActiveSheet = nil
         let page = TabPage.settings(place ?? .main), staysInside = place != nil && currentPage.isSettings
-        if opensInNewTab, !staysInside { return newTab(page: page, openerID: selectedID) }
+        if asksNewTab ?? opensInNewTab, !staysInside { return newTab(page: page, openerID: selectedID) }
         dismissKeyboard()
         leaveCurrentDocumentIfNeeded { tabIndex in
             self.turnPage(.forward) { self.tabs[tabIndex].navigate(to: page) }
@@ -76,28 +81,8 @@ extension WindowModel {
 
     // MARK: 名字和路径
 
-    /// 「附件」里这一节列着的根文件夹，分节和文件面板一样（作者定）。根目录下散着文稿的先列根目录。
-    func settingsFolders(in section: WorkspaceSection) -> [SettingsMap.Folder] {
-        func folder(_ target: AssetFolderTarget, _ name: String) -> SettingsMap.Folder {
-            SettingsMap.Folder(target: target, name: name, section: section.sectionTitle(localDeviceName: store.localDeviceName))
-        }
-        let root: AssetFolderTarget? = switch section {
-        case .workspace: .localRoot
-        case .iCloud: store.isICloudContainerAvailable ? .iCloudRoot : nil
-        case .external: nil
-        }
-        let folders = store.workspaces(in: section).map { folder(.folder($0.id), $0.displayName) }
-        guard let root, !store.rootLooseFiles(in: section).isEmpty else { return folders }
-        return [folder(root, "根目录")] + folders
-    }
-
     /// 设置现在有哪些级，用的时候现拼。
-    var settingsMap: SettingsMap {
-        SettingsMap(
-            folders: WorkspaceSection.allCases.flatMap(settingsFolders),
-            components: LegalResources.thirdPartyNotices?.components.map { ($0.id, $0.name) } ?? []
-        )
-    }
+    var settingsMap: SettingsMap { store.settingsMap }
 
     /// 页面上的大标题，标签条、菜单、路径里也是它。文件夹已经不在了为空。
     func title(of place: SettingsPlace) -> String { place.fixedTitle ?? settingsMap.title(of: place) }
@@ -108,5 +93,31 @@ extension WindowModel {
     /// 地址栏平时的写法：「附件/斟酌笔记」，第一级写「设置」。点开、拷贝的是写全的（`SettingsMap.path(to:)`）。
     func settingsAddress(of place: SettingsPlace) -> String {
         place == .main ? title(of: place) : place.trail.dropFirst().map { title(of: $0) }.joined(separator: "/")
+    }
+}
+
+extension WorkspaceStore {
+    /// 「附件」里这一节列着的根文件夹，分节和文件面板一样（作者定）。根目录下散着文稿的先列根目录。
+    func settingsFolders(in section: WorkspaceSection) -> [SettingsMap.Folder] {
+        func folder(_ target: AssetFolderTarget, _ name: String) -> SettingsMap.Folder {
+            SettingsMap.Folder(target: target, name: name, section: section.sectionTitle(localDeviceName: localDeviceName))
+        }
+        let root: AssetFolderTarget? = switch section {
+        case .workspace: .localRoot
+        case .iCloud: isICloudContainerAvailable ? .iCloudRoot : nil
+        case .external: nil
+        }
+        let folders = workspaces(in: section).map { folder(.folder($0.id), $0.displayName) }
+        guard let root, !rootLooseFiles(in: section).isEmpty else { return folders }
+        return [folder(root, "根目录")] + folders
+    }
+
+    var settingsMap: SettingsMap {
+        // 外部文件夹没扫到也列着，只有 iCloud 的要等。从没用过 iCloud 云盘的设备答 `unavailable`，不会再有
+        let cloud = stage(of: .iCloud)
+        return SettingsMap(
+            folders: WorkspaceSection.allCases.flatMap(settingsFolders), areFoldersListed: cloud.isConclusive || cloud == .unavailable && !isICloudFrozen,
+            components: LegalResources.thirdPartyNotices?.components.map { ($0.id, $0.name) } ?? []
+        )
     }
 }

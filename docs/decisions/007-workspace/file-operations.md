@@ -46,7 +46,7 @@
   - 保留大小写；写操作（新建、改名、导入、移动、粘贴、附件取名）按同目录不区分大小写判重（`MarkdownCore.FileNameCollisionRules`、`ExternalDocumentRules.uniqueName`），不在真机上造出只差大小写的同名项。协调建文件、目录时在锁里复查大小写冲突；批内替换也拦大小写撞名。
   - 只改大小写的重命名放行；外接盘或第三方提供器拒绝原地改名时经临时名两步改名，两步在同一次协调里连着做，中间不等、不会遇上冻结，失败改回原名。iCloud云盘上的表现**未验证**。
   - 扫描索引、会话池和已有目录按精确大小写保留，不统一转小写。判断两个URL是不是同一个文件或父子目录用`URLResourceKey.fileResourceIdentifierKey`。
-  - 读与引用严格对齐磁盘真实大小写：预览媒体（`WorkspaceAssetSchemeHandler`）和文稿内链接跳转（`MarkdownCore.LocalLinkMatch`）严格校验，免得在模拟器上掩盖真机和GitHub上会断的链接；链接只差大小写时弹窗提示真实文稿、可直接打开，不引导新建撞名文件。地址栏和搜索先精确、后不区分大小写兜底。
+  - 读与引用严格对齐磁盘真实大小写：预览媒体（`WorkspaceAssetSchemeHandler`）和文稿内链接跳转（`MarkdownCore.LocalLinkMatch`）严格校验，免得在模拟器上掩盖真机和GitHub上会断的链接；链接只差大小写时（写全的连开头一起看）弹窗说出正确的写法、可直接打开，不引导新建撞名文件。地址栏和搜索先精确、后不区分大小写兜底。
   - 断链检查也逐段核对真实大小写（`WorkspaceStore.presence(ofExactCasePath:under:)`，[ADR-004](../004-language-service.md)）。
   - 接libgit2时注意`core.ignorecase`：它建仓库时拿改了大小写的文件名试一次，iOS 27.3的模拟器里照这个办法试出来是区分的（没有跑libgit2本身），和真机一样；在Mac上建好拷进来的仓库里写着`true`。
 - **NFC与路径身份**：NFC与大小写判断集中在`MarkdownCore.PathIdentity`，口径不变（保留磁盘精确大小写，写盘判重和收藏同步按不区分大小写的NFC规范身份比较，仅大小写/NFC写法变化由`PathIdentity.isCaseOrNFCOnlyChange`识别）。判断不看卷区不区分大小写。新建和改名统一NFC规范化。

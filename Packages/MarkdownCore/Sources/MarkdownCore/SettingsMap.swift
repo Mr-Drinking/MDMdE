@@ -63,9 +63,13 @@ public struct SettingsMap: Sendable {
 
     private let folders: [(target: AssetFolderTarget, title: String)]
     private let components: [(id: String, title: String)]
+    private let areFoldersListed: Bool
 
-    /// `components`：第三方组件，标识是 `ThirdPartyNotices.Component.id`。同名不同版本的，名字写成标识（`d3-array@2.12.1`）。
-    public init(folders: [Folder] = [], components: [(id: String, name: String)] = []) {
+    /// - Parameters:
+    ///   - areFoldersListed: 根文件夹列齐了。iCloud 还没扫到时没有，「附件」里找不到的，不能说没有。
+    ///   - components: 第三方组件，标识是 `ThirdPartyNotices.Component.id`。同名不同版本的，名字写成标识（`d3-array@2.12.1`）。
+    public init(folders: [Folder] = [], areFoldersListed: Bool = true, components: [(id: String, name: String)] = []) {
+        self.areFoldersListed = areFoldersListed
         // 自己成一页、写进路径时前面没有小标题，光看名字就要分得开：根目录写上是哪一节的；文件夹和别的重名（本地、iCloud 常各有一个
         // 「斟酌笔记」），后面添上它在哪一节。路径不分大小写，这里也不分
         let names = folders.map { $0.target.isRoot ? $0.section + $0.name : $0.name }
@@ -108,19 +112,42 @@ public struct SettingsMap: Sendable {
         place.trail.dropFirst().map { title(of: $0) }.joined(separator: "/")
     }
 
-    /// `Settings://`后面写的是哪一级，没有这一级为 nil。和文稿路径一样不分大小写，前后多写的斜杠不算。
-    public func place(at path: String) -> SettingsPlace? {
-        let path = path.trimmingCharacters(in: CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines))
-        return path.isEmpty ? .main : find(path, under: .main)
+    /// `Settings://`后面写的是哪一级，没有这一级为 nil。和文稿路径一样，地址栏里不分大小写，前后多写的斜杠不算。
+    public func place(at path: String) -> SettingsPlace? { place(at: path, .caseInsensitive) }
+
+    /// 链接里写的是哪一级。
+    public enum Match: Equatable, Sendable {
+        case exact(SettingsPlace)
+        /// 只差大小写，真名是这一级。
+        case caseMismatch(SettingsPlace)
+        case missing
+        /// 根文件夹还没列齐，说不出有没有。
+        case unknown
     }
 
-    private func find(_ path: String, under place: SettingsPlace) -> SettingsPlace? {
+    /// 链接里写的分大小写，和指着文稿的一样（`LocalLinkMatch`）。
+    public func match(_ path: String) -> Match {
+        let path = path.trimmingCharacters(in: Self.padding)
+        if let place = place(at: path, []) { return .exact(place) }
+        if let place = place(at: path, .caseInsensitive) { return .caseMismatch(place) }
+        return areFoldersListed || !path.hasPrefix(title(of: .attachments) + "/") ? .missing : .unknown
+    }
+
+    /// 前后多写的，不算
+    private static let padding = CharacterSet(charactersIn: "/").union(.whitespacesAndNewlines)
+
+    private func place(at path: String, _ options: String.CompareOptions) -> SettingsPlace? {
+        let path = path.trimmingCharacters(in: Self.padding)
+        return path.isEmpty ? .main : find(path, under: .main, options)
+    }
+
+    private func find(_ path: String, under place: SettingsPlace, _ options: String.CompareOptions) -> SettingsPlace? {
         for child in children(of: place) {
             let title = title(of: child)
-            if path.compare(title, options: .caseInsensitive) == .orderedSame { return child }
+            if path.compare(title, options: options) == .orderedSame { return child }
             // 组件的名字里有斜杠（`@braintree/sanitize-url`），不能先按斜杠切开
-            if let head = path.range(of: title + "/", options: [.anchored, .caseInsensitive]),
-               let found = find(String(path[head.upperBound...]), under: child) { return found }
+            if let head = path.range(of: title + "/", options: options.union(.anchored)),
+               let found = find(String(path[head.upperBound...]), under: child, options) { return found }
         }
         return nil
     }

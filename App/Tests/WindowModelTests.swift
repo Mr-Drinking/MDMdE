@@ -803,12 +803,12 @@ final class WindowModelTests: XCTestCase {
         let outside = env.documents.deletingLastPathComponent().appending(path: "外面/资料", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         _ = try await store.mountExternalFolder(url: outside)
-        func names() -> [[String]] { WorkspaceSection.allCases.map { win.settingsFolders(in: $0).map(\.name) } }
+        func names() -> [[String]] { WorkspaceSection.allCases.map { win.store.settingsFolders(in: $0).map(\.name) } }
         XCTAssertEqual(names(), [[folder], [folder], ["资料"]])
 
         for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] { _ = try await store.createDocument(at: destination, named: "散稿") }
         XCTAssertEqual(names(), [["根目录", folder], ["根目录", folder], ["资料"]])
-        let listed = WorkspaceSection.allCases.flatMap(win.settingsFolders)
+        let listed = WorkspaceSection.allCases.flatMap(win.store.settingsFolders)
         XCTAssertEqual(
             listed.map(\.section), ["本地工作区", "本地工作区", "iCloud工作区", "iCloud工作区", "我的\(store.localDeviceName)"]
         )

@@ -53,6 +53,7 @@ extension WindowDialog {
         case .removeWorkspace(let request): return "从列表中移除“\(name(request.name))”？"
         case .externalURL: return "打开外部链接？"
         case .missingLink(let request):
+            if request.correction != nil { return "链接写法有误" }
             return request.caseMismatchPath != nil ? "链接大小写不一致" : WorkspacePath.isFolderLink(request.rawLink) ? "找不到文件夹" : "找不到文稿"
         case .error(let alert): return alert.title
         case .turnOffICloudDrive: return "关闭iCloud云盘？"
@@ -98,12 +99,18 @@ extension WindowDialog {
         case .removeWorkspace: return "只从斟酌的列表中移除，不会删除这个文件夹里的文件。"
         case .externalURL(let url, _): return url.absoluteString
         case .missingLink(let request):
+            if let correction = request.correction { return "链接“\(LinkAddress.readable(request.rawLink))”应为“\(LinkAddress.readable(correction))”。" }
             guard let existing = request.caseMismatchPath else {
-                return "链接“\(request.shownLink)”指向的\(WorkspacePath.isFolderLink(request.rawLink) ? "文件夹" : "文稿")不存在或已被移动。"
+                let kind = WorkspacePath.isFolderLink(request.rawLink) ? "文件夹" : "文稿"
+                // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`。写着本地、外部文件夹的，也许是在别的设备上写的
+                let reason = WorkspacePath.isICloudContainerPath(request.target) ? "可能尚未从iCloud同步，或已被删除"
+                    : AddressInput(link: request.rawLink) != nil ? "不在这台设备上，或已被移动" : "不存在或已被移动"
+                return "链接“\(request.shownLink)”指向的\(kind)\(reason)。"
             }
-            let relative = WorkspacePath.relative(existing)
-            let shown = relative.isEmpty ? WorkspacePath.name(of: existing) : relative
-            return "链接“\(request.shownLink)”的大小写与\(model.store.isFolder(existing) ? "文件夹" : "文稿")“\(shown)”不一致，在GitHub等区分大小写的环境中会失效。"
+            let kind = model.store.isFolder(existing) ? "文件夹" : "文稿", shown = WorkspacePath.correctedPart(of: request.target, as: existing)
+            // 写全的、出了根文件夹的，在 GitHub 上本来就打不开
+            let isPortable = AddressInput(link: request.rawLink) == nil && WorkspacePath.workspace(of: request.source) == WorkspacePath.workspace(of: existing)
+            return "链接“\(request.shownLink)”的大小写与\(kind)“\(shown)”不一致" + (isPortable ? "，在GitHub等区分大小写的环境中会失效。" : "。")
         case .error(let alert): return alert.message
         case .turnOffICloudDrive:
             return "关闭后，已下载到这台设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。"
@@ -164,6 +171,7 @@ extension WindowDialog {
         case .externalURL(let url, let id):
             return [cancel, DialogButton("打开") { model, _ in model.confirmOpenExternalURL(url, id: id) }]
         case .missingLink(let request):
+            if request.correction != nil { return [DialogButton("打开") { model, _ in model.confirmMissingLink(request) }, done] }
             if let existing = request.caseMismatchPath {
                 return [DialogButton("打开“\(WorkspacePath.name(of: existing))”") { model, _ in model.confirmMissingLink(request) }, done]
             }

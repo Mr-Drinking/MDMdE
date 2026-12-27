@@ -77,6 +77,20 @@ public enum WorkspacePath {
         return .workspace
     }
 
+    /// 在哪一处：本机、iCloud，或者哪一个外部文件夹。相对路径走不到别处；一处不回应，别处的照常。
+    public static func location(of path: String) -> String {
+        isExternalScopePath(path) ? workspace(of: path) : displayScope(of: path).prefix
+    }
+
+    /// 这一处里面的 `path` 的逻辑路径，`stripScopePrefix` 反过来。
+    static func logicalPath(_ path: String, in scope: WorkspaceDisplayScope) -> String {
+        switch scope {
+        case .workspace: path
+        case .iCloud: iCloudScopePrefix + path
+        case .external: externalScopePrefix + path
+        }
+    }
+
     public static func stripScopePrefix(_ segment: String) -> String {
         if segment.hasPrefix(iCloudScopePrefix) {
             return String(segment.dropFirst(iCloudScopePrefix.count))
@@ -151,7 +165,7 @@ public enum WorkspacePath {
     }
 
     /// 链接里写路径的那一截：`#`、`?` 前面的。
-    private static func place(in link: String) -> String {
+    static func place(in link: String) -> String {
         link.split(atFirst: "#").before.split(atFirst: "?").before.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -161,65 +175,59 @@ public enum WorkspacePath {
         return !place.isEmpty && ["", ".", ".."].contains(last)
     }
 
-    /// 把文稿内的相对链接解析为完整逻辑路径；锚点、外部协议或越出工作区边界时返回 nil。
-    public static func resolveLink(_ link: String, from documentPath: String) -> String? {
-        let trimmed = place(in: link)
-        guard !trimmed.isEmpty else { return nil }
-
-        // 拒绝带 scheme 的外部链接（如 https://、mailto:、tel:、sms:、javascript:）
-        if Self.hasExternalURIScheme(trimmed) {
-            return nil
+    /// 链接指着哪个逻辑路径：相对文稿所在的文件夹；`/` 开头的从文稿所在的根文件夹算起；写全的（`iCloud://笔记/甲.md`）从那一处算起，哪一篇里写都一样。
+    /// 锚点、网址、设置，和够不着的地方为 nil。
+    ///
+    /// `../` 走得出根文件夹：同一处的根文件夹和散文件在磁盘上本来就挨着，别的编辑器也这样认。外部文件夹各在各的地方，出不去。
+    /// - Parameter isMedia: 图片、音视频。只读得到自己根文件夹里的，也不能写全（ADR-003「对不可信文稿设防」）。
+    public static func resolveLink(_ link: String, from documentPath: String, isMedia: Bool = false) -> String? {
+        let written = place(in: link), scope: WorkspaceDisplayScope, path: String
+        var parts: [Substring] = []
+        /// 往上最多走到只剩几级
+        var top = 0
+        if let address = AddressInput(link: link) {
+            guard !isMedia, case .files(let place)? = address.place else { return nil }
+            (scope, path) = (place, address.path)
+        } else {
+            guard !hasExternalURIScheme(written) else { return nil }
+            path = written.removingPercentEncoding ?? written
+            scope = displayScope(of: documentPath)
+            parts = stripScopePrefix(parent(of: documentPath)).split(separator: "/")
+            if isMedia || scope == .external { top = min(1, parts.count) }
+            if path.hasPrefix("/") { parts = Array(parts.prefix(1)) }
         }
-
-        let decoded = trimmed.removingPercentEncoding ?? trimmed
-        guard !decoded.isEmpty else { return nil }
-        // 解码后再校验一次协议头与非法冒号，防止 `iCloud%3A...` / `External%3A...` 绕过跨作用域隔离
-        if Self.hasExternalURIScheme(decoded) {
-            return nil
-        }
-
-        let parentPath = parent(of: documentPath)
-        if parentPath.isEmpty {
-            // 根目录散文件（本地 `草稿.md` 或 iCloud `iCloud:草稿.md`）
-            let scopePrefix = isICloudContainerPath(documentPath) ? iCloudScopePrefix : ""
-            var parts: [String] = []
-            for component in decoded.split(separator: "/") {
-                switch component {
-                case ".":
-                    continue
-                case "..":
-                    guard !parts.isEmpty else { return nil }
-                    parts.removeLast()
-                default:
-                    let seg = String(component)
-                    guard !seg.contains(":") else { return nil }
-                    parts.append(seg)
-                }
-            }
-            guard !parts.isEmpty else { return nil }
-            let joined = parts.joined(separator: "/")
-            return scopePrefix.isEmpty ? joined : (scopePrefix + joined)
-        }
-
-        let parentParts = parentPath.split(separator: "/").map(String.init)
-        guard let workspace = parentParts.first else { return nil }
-
-        // 以 `/` 开头视为相对工作区根目录，否则相对当前文稿所在目录
-        var parts = decoded.hasPrefix("/") ? [workspace] : parentParts
-        for component in decoded.split(separator: "/") {
-            switch component {
-            case ".":
-                continue
-            case "..":
-                guard parts.count > 1 else { return nil }
+        for component in path.split(separator: "/") where component != "." {
+            if component == ".." {
+                guard parts.count > top else { return nil }
                 parts.removeLast()
-            default:
-                let seg = String(component)
-                guard !seg.contains(":") else { return nil }
-                parts.append(seg)
+            } else {
+                // 带冒号的不认：`iCloud%3A笔记/甲.md` 解开以后会变成内部的写法，不声不响跑到另一处去
+                guard !component.contains(":") else { return nil }
+                parts.append(component)
             }
         }
-        return parts.first == workspace ? parts.joined(separator: "/") : nil
+        return path.isEmpty || parts.isEmpty ? nil : logicalPath(parts.joined(separator: "/"), in: scope)
+    }
+
+    /// 链接里有哪一级的名字带冒号：文件在那里，也怎么写都指不到（`resolveLink`）。
+    public static func hasColonInName(_ link: String) -> Bool {
+        let place = place(in: link)
+        return (AddressInput(link: link)?.path ?? place.removingPercentEncoding ?? place).contains(":")
+    }
+
+    /// 链接正好指着放根文件夹的那一层时，是哪一处的：只写了开头（`iCloud://`），或者 `../` 走到了头。
+    static func section(of link: String, from documentPath: String) -> WorkspaceDisplayScope? {
+        let place = place(in: link)
+        // 随便加个名字去认，看它是不是散在那一层的
+        guard !place.isEmpty, let inside = resolveLink(place + "/a", from: documentPath), parent(of: inside).isEmpty else { return nil }
+        return displayScope(of: inside)
+    }
+
+    /// 只差大小写的，从写错的那一级起应该是什么：也许错的是上面的文件夹。两个都是逻辑路径。
+    public static func correctedPart(of written: String, as actual: String) -> String {
+        let written = written.split(separator: "/"), found = actual.split(separator: "/")
+        let start = zip(written, found).prefix { $0 == $1 }.count
+        return stripScopePrefix(found.dropFirst(min(start, found.count - 1)).joined(separator: "/"))
     }
 
     static func hasExternalURIScheme(_ text: String) -> Bool {
@@ -407,26 +415,9 @@ public enum LocalLinkMatch: Equatable, Sendable {
             return .caseMismatch(actualPath: hit)
         }
 
-        // 写成文件夹的不建议新建文稿；工作区根路径也不建议，新建必败
-        if WorkspacePath.isFolderLink(link) || !WorkspacePath.parent(of: sourcePath).isEmpty && !resolved.contains("/") {
-            return .missing(suggestedPath: nil)
-        }
-        // 只对首段剥离与源文稿一致的作用域前缀，其余段严禁包含 `:`
-        let rawSegments = resolved.split(separator: "/").map(String.init)
-        guard !rawSegments.isEmpty else {
-            return .missing(suggestedPath: nil)
-        }
-        let sourceIsICloud = WorkspacePath.isICloudContainerPath(sourcePath)
-        let sourceIsExternal = WorkspacePath.isExternalScopePath(sourcePath)
-        guard WorkspacePath.isICloudContainerPath(resolved) == sourceIsICloud,
-              WorkspacePath.isExternalScopePath(resolved) == sourceIsExternal
-        else {
-            return .missing(suggestedPath: nil)
-        }
-        let segments: [String] = rawSegments.enumerated().map { idx, seg in
-            idx == 0 ? WorkspacePath.stripScopePrefix(seg) : seg
-        }
-        guard segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
+        // 写成文件夹的不建议新建文稿
+        let segments = WorkspacePath.stripScopePrefix(resolved).split(separator: "/").map(String.init)
+        guard !WorkspacePath.isFolderLink(link), segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
             return .missing(suggestedPath: nil)
         }
         let rawSuggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
@@ -434,7 +425,9 @@ public enum LocalLinkMatch: Equatable, Sendable {
             return .missing(suggestedPath: nil)
         }
         let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
-        return .missing(suggestedPath: suggested)
+        // 没有这个根文件夹的，建不出来；外部文件夹外面没有地方放。规矩同地址栏（`PathResolver.suggestedNewDocumentPath`）
+        let isPlaceKnown = suggested.contains("/") ? folders.contains(WorkspacePath.workspace(of: suggested)) : !WorkspacePath.isExternalScopePath(suggested)
+        return .missing(suggestedPath: isPlaceKnown ? suggested : nil)
     }
 }
 
@@ -628,13 +621,8 @@ public enum PathResolver {
         let documents = documents.filter { WorkspacePath.displayScope(of: $0) == scope }
         let folders = folders.filter { WorkspacePath.displayScope(of: $0) == scope }
         let roots = workspaceNames.filter { WorkspacePath.displayScope(of: $0) == scope }
-        let full = switch scope {
-        case .workspace: path
-        case .iCloud: WorkspacePath.iCloudLogicalRoot(forFolderName: path)
-        case .external: WorkspacePath.externalLogicalRoot(forFolderName: path)
-        }
         return resolveCandidates(
-            [full] + roots.map { "\($0)/\(path)" },
+            [WorkspacePath.logicalPath(path, in: scope)] + roots.map { "\($0)/\(path)" },
             documents: documents,
             folders: folders,
             sortedDocs: documents.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
@@ -688,11 +676,7 @@ public enum PathResolver {
         if case .files(let scope)? = input.place {
             let suffix = WorkspacePath.relative(finalName)
             let roots = workspaceNames.filter { WorkspacePath.displayScope(of: $0) == scope }
-            let root = switch scope {
-            case .workspace: firstSeg
-            case .iCloud: WorkspacePath.iCloudLogicalRoot(forFolderName: firstSeg)
-            case .external: WorkspacePath.externalLogicalRoot(forFolderName: firstSeg)
-            }
+            let root = WorkspacePath.logicalPath(firstSeg, in: scope)
             if !suffix.isEmpty {
                 guard let known = FileNameCollisionRules.conflictingName(for: root, in: roots) else { return nil }
                 candidatePath = "\(known)/\(suffix)"

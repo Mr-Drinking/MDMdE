@@ -66,9 +66,7 @@ struct FileTreePanel: View {
                     let groupWorkspaces = model.store.displayedWorkspaces(in: section)
                     let looseFiles = model.store.displayedRootLooseFiles(in: section)
                     let isSectionEmpty = groupWorkspaces.isEmpty && looseFiles.isEmpty
-                    let showsEmptySection = section == .workspace
-                        || (section == .iCloud && (model.store.isICloudContainerAvailable || isFrozenICloudSection))
-                    if !isSectionEmpty || showsEmptySection {
+                    if isFrozenICloudSection || model.store.listsSection(section) {
                         Section(isExpanded: Binding(
                             get: { model.isLocationSectionExpanded(section) },
                             set: { model.setLocationSectionExpanded(section, $0) }

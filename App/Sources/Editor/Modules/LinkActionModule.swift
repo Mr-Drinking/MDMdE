@@ -5,7 +5,7 @@
 // 链接编辑菜单模块（ADR-008 / ADR-012）：
 // 编辑器内点按、长按链接只放光标和选文字，方便直接修改；
 // 当光标或选区落在链接上时，在 iOS 26+ editMenuForTextInRanges 菜单最前面加入「打开链接」与「拷贝链接」；
-// 指向别的文稿的链接另给一种打开方式：设置里默认在新标签页打开时给「在当前标签页中打开」，反之给「在新标签页中打开」。
+// 指向别的文稿、设置的链接另给一种打开方式：设置里默认在新标签页打开时给「在当前标签页中打开」，反之给「在新标签页中打开」。
 // 直接查询 DocumentStructureModule 的旁路段落结构，不向文本存储写入链接属性，也不重复扫正则。
 
 import MarkdownCore
@@ -41,7 +41,6 @@ final class LinkActionModule: EditorModule {
               !urlString.isEmpty
         else { return nil }
 
-        let lowered = urlString.lowercased()
         let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in
             UIPasteboard.general.string = urlString
         }
@@ -50,42 +49,41 @@ final class LinkActionModule: EditorModule {
             return UIMenu(options: .displayInline, children: [copyAction])
         }
 
-        let isWebURL = lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
-        let isMailto = lowered.hasPrefix("mailto:")
-        let isTel = lowered.hasPrefix("tel:")
-        let isSMS = lowered.hasPrefix("sms:")
-        let isExternalScheme = isWebURL || isMailto || isTel || isSMS
-        let subtitle: String?
+        var subtitle = urlString
         let symbol: String
-        if isWebURL {
-            subtitle = URL(string: urlString)?.host() ?? urlString
-            symbol = "safari"
-        } else if isMailto {
-            subtitle = urlString
-            symbol = "envelope"
-        } else if isTel {
-            subtitle = urlString
-            symbol = "phone"
-        } else if isSMS {
-            subtitle = urlString
-            symbol = "message"
-        } else {
-            subtitle = urlString
-            symbol = WorkspacePath.isFolderLink(urlString) ? "folder" : "doc.text"
+        switch LinkDestination(href: urlString, in: "") {
+        case .external:
+            let url = URL(string: urlString)
+            switch url?.scheme?.lowercased() {
+            case "http", "https":
+                subtitle = url?.host() ?? urlString
+                symbol = "safari"
+            case "mailto": symbol = "envelope"
+            case "tel": symbol = "phone"
+            case "sms": symbol = "message"
+            default: symbol = "arrow.up.forward.app"
+            }
+        case .settings: symbol = "gearshape"
+        case .here, .path, .section, .misspelled, .unreachable: symbol = WorkspacePath.isFolderLink(urlString) ? "folder" : "doc.text"
         }
 
         let openAction = UIAction(title: "打开链接", subtitle: subtitle, image: UIImage(systemName: symbol)) { [onOpenLink] _ in
             onOpenLink(urlString, nil)
         }
         var children: [UIMenuElement] = [openAction]
-        if !isExternalScheme, let alternate = Self.alternateTabAction(for: urlString, onOpenLink: onOpenLink) { children.append(alternate) }
+        if let alternate = Self.alternateTabAction(for: urlString, onOpenLink: onOpenLink) { children.append(alternate) }
         children.append(copyAction)
         return UIMenu(options: .displayInline, children: children)
     }
 
-    /// 指向别的文稿的链接的另一种打开方式（和设置里的默认相反）。预览的链接长按菜单也用它。指着文件夹的没有：它在文件列表里打开。
+    /// 指向别的文稿、设置的链接的另一种打开方式（和设置里的默认相反）。预览的链接长按菜单也用它。指着文件夹的没有：它在文件列表里打开。
     static func alternateTabAction(for link: String, onOpenLink: @escaping (String, Bool?) -> Void) -> UIAction? {
-        if WorkspacePath.isFolderLink(link) { return nil }
+        // 是哪一种只看写法，不用知道写在哪一篇里
+        switch LinkDestination(href: link, in: "") {
+        case .external, .here, .section, .misspelled: return nil
+        case .settings: break
+        case .path, .unreachable: if WorkspacePath.isFolderLink(link) { return nil }
+        }
         let defaultNewTab = SharedAppStore.storedOpenPlacement == .newTab
         let title = defaultNewTab ? "在当前标签页中打开" : "在新标签页中打开"
         let symbol = defaultNewTab ? "arrow.up.forward.square" : "plus.square.on.square"

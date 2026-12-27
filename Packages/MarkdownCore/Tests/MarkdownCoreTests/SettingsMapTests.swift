@@ -69,6 +69,24 @@ final class SettingsMapTests: XCTestCase {
         }
     }
 
+    /// 链接里分大小写：一字不差才算，只差大小写的找得到真名。
+    func testLinksMatchCase() {
+        for place in map.all {
+            let inner = String(map.path(to: place).dropFirst(SettingsMap.prefix.count))
+            for path in [inner, "/\(inner)/"] { XCTAssertEqual(map.match(path), .exact(place), path) }
+            for wrong in [inner.uppercased(), inner.lowercased()] where wrong != inner { XCTAssertEqual(map.match(wrong), .caseMismatch(place), wrong) }
+        }
+        // 只差大小写的两个文件夹，各是各的
+        let twins = SettingsMap(folders: [upper, lower].enumerated().map { .init(target: $1, name: ["Notes", "notes"][$0], section: "本地工作区") })
+        XCTAssertEqual(twins.match("附件/Notes（本地工作区）"), .exact(.assetFolder(upper)))
+        XCTAssertEqual(twins.match("附件/notes（本地工作区）"), .exact(.assetFolder(lower)))
+        XCTAssertEqual(map.match("附件/没有的"), .missing)
+        let partial = SettingsMap(areFoldersListed: false)
+        XCTAssertEqual(partial.match("附件/没有的"), .unknown)
+        XCTAssertEqual(partial.match("附件"), .exact(.attachments))
+        XCTAssertEqual(partial.match("没有的"), .missing)
+    }
+
     func testUnknownPaths() {
         for path in ["没有的", "附件/没有的", "附件/斟酌笔记", "附件附件", "外观/附件", "设置/附件"] { XCTAssertNil(map.place(at: path), path) }
         // 不写开头的不找设置（作者定）

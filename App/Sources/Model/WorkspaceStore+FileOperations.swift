@@ -163,6 +163,8 @@ extension WorkspaceStore {
 
         // 支持直接建在本地或 iCloud 根目录的单段平铺散文件（如 `草稿.md`、`iCloud:草稿.md`）
         if !fullPath.contains("/") {
+            // 外部文件夹外面没有地方放，去掉开头照着建会落到本地
+            guard !WorkspacePath.isExternalScopePath(fullPath) else { throw CocoaError(.fileNoSuchFile) }
             let rawFileName = WorkspacePath.stripScopePrefix(fullPath)
             let fileName = FileNameCollisionRules.normalizedNFC(rawFileName)
             guard FileTreeCreateRules.isValidAppRootFolderName(fileName, reservedNames: Self.reservedRootFolderNames) else {

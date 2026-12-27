@@ -109,6 +109,13 @@ extension WorkspaceStore {
         return stage == .incomplete && !isUnlisted(path, in: part) ? .complete : stage
     }
 
+    /// 根文件夹的名字只差大小写的，换成列表里的真名，别的照原样。看那一处齐不齐时用：写错了名字，不等于没有打开那个文件夹。
+    func withListedRoot(_ path: String) -> String {
+        let root = WorkspacePath.workspace(of: path)
+        guard workspace(named: root) == nil, let listed = workspaces.first(where: { PathIdentity.equals($0.name, root, caseSensitive: false) }) else { return path }
+        return listed.name + path.dropFirst(root.count)
+    }
+
     /// 查不到也可能还在：它那一份没齐。清理找不到的最近项目、标签页以前先问它，要整份齐了才清。
     func mayStillExist(_ path: String) -> Bool {
         listedPart(of: path).map { !stage(of: $0).isConclusive } ?? false
@@ -136,20 +143,27 @@ extension WorkspaceStore {
         }
         let places = conclusive(among: paths).filter { !WorkspacePath.ancestors(of: $0).contains(where: isCloudOnlyFile) }
             .compactMap { path in diskPlace(of: path).map { (path, $0.root, $0.parts) } }
-        let check = Task {
-            await FileCoordination.offPool {
-                places.reduce(into: [String: DiskPresence]()) { found, place in
-                    let (path, root, parts) = place
+        // 各个根目录各查各的：一篇文稿里的链接会指到几处，一处不回应，别处的照常答得出
+        let checks = Dictionary(grouping: places, by: \.1).map { root, places in
+            Task {
+                await FileCoordination.offPool {
                     let access = SecurityScopedFileAccess(root)
                     defer { withExtendedLifetime(access) {} }
-                    guard (try? root.checkResourceIsReachable()) == true else { return }
-                    found[path] = Self.presence(ofExactCasePath: parts, under: root, allowICloudPlaceholder: true)
+                    guard (try? root.checkResourceIsReachable()) == true else { return [String: DiskPresence]() }
+                    return places.reduce(into: [:]) { $0[$1.0] = Self.presence(ofExactCasePath: $1.2, under: root, allowICloudPlaceholder: true) }
                 }
             }
         }
-        let found = await check.value(atMost: limit) ?? [:]
+        let found = await withTaskGroup(of: [String: DiskPresence].self) { group in
+            for check in checks { group.addTask { await check.value(atMost: limit) ?? [:] } }
+            var found: [String: DiskPresence] = [:]
+            for await part in group { found.merge(part) { first, _ in first } }
+            return found
+        }
         let valid = conclusive(among: found.keys)
-        return found.filter { valid.contains($0.key) }
+        // 外部文件夹的名字只差大小写的：照写的那样没有，真名由索引说（`LocalLinkMatch.caseVariants`）
+        let misnamed = paths.filter { WorkspacePath.isExternalScopePath($0) && withListedRoot($0) != $0 && stage(ofPath: withListedRoot($0)) == .complete }
+        return found.filter { valid.contains($0.key) }.merging(misnamed.map { ($0, .absent) }) { first, _ in first }
     }
 
     /// 等这一份有结果，最多等 `limit`。到时限、任务取消了也返回，返回这时的阶段。换了账号、重新连接的不用另外分辨：看的总是现在这一份。
@@ -206,6 +220,12 @@ extension WorkspaceStore {
         childPaths[folder] ?? []
     }
 
+    /// 文件列表里现在有没有这一节：本机的总有；iCloud 的连上了、冻结着才有；外部的要打开着文件夹。
+    func listsSection(_ section: WorkspaceSection) -> Bool {
+        section == .workspace || section == .iCloud && (isICloudContainerAvailable || isICloudFrozen)
+            || !displayedWorkspaces(in: section).isEmpty || !displayedRootLooseFiles(in: section).isEmpty
+    }
+
     /// 供文件树展示用：iCloud 冻结时返回灰显快照，正常时返回实时索引（实时索引仍不含任何冻结项）。
     func displayedWorkspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {
         if section == .iCloud, isICloudFrozen {
@@ -251,11 +271,11 @@ extension WorkspaceStore {
 
     /// 等访问时不占线程，任务取消了马上返回。读不出时返回 nil。
     @concurrent
-    static func loadText(from url: URL) async throws(CancellationError) -> String? {
+    static func loadText(from url: URL, lane: String? = nil) async throws(CancellationError) -> String? {
         let access = SecurityScopedFileAccess(url)
         defer { withExtendedLifetime(access) {} }
         do {
-            let data = try await FileCoordination.coordinate([.reading(url)]) { try Data(contentsOf: $0.urls[0]) }
+            let data = try await FileCoordination.coordinate([.reading(url)], lane: lane) { try Data(contentsOf: $0.urls[0]) }
             return DecodedDocumentText(decoding: data).text
         } catch let error as CancellationError {
             throw error

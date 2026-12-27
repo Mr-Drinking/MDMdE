@@ -16,7 +16,7 @@ public enum LinkCompletion {
         case folder(String)
         /// `#` 前面写着的这一篇的标题，空的是本篇。
         case headings(String)
-        /// 写了 `##`：够得着的全部文稿的标题，本篇在前。
+        /// 写了 `##`：附近的全部文稿（`nearbyDocuments`）的标题，本篇在前。
         case allHeadings
     }
 
@@ -36,6 +36,8 @@ public enum LinkCompletion {
         public let replaceStart: Int
         /// 光标后面还有多长也是这个地址的。
         public let rest: Int
+        /// 图片、音视频的地址，只够得着自己根文件夹里的（`WorkspacePath.resolveLink`）。
+        let isMedia: Bool
         /// 光标后面到行末一共还有多长。
         let after: Int
         let syntax: Syntax
@@ -60,7 +62,12 @@ public enum LinkCompletion {
         let before = text.substring(with: NSRange(location: line.location, length: range.location - line.location)) + settled
         guard let address = Address(endingAt: before, allowsSpaces: allowsSpaces) else { return nil }
         let written = address.written
-        guard !written.isEmpty, !written.hasPrefix("//"), !WorkspacePath.hasExternalURIScheme(written) else { return nil }
+        guard !written.isEmpty else { return nil }
+        // 写全的路径（`iCloud://笔记/`）照样列，网址、别的 App、设置不列
+        switch LinkDestination(href: written, in: "") {
+        case .external, .settings, .misspelled: return nil
+        case .here, .path, .section, .unreachable: break
+        }
 
         let request: Request, typed: String
         if written.unicodeScalars.starts(with: "##".unicodeScalars) {
@@ -79,8 +86,8 @@ public enum LinkCompletion {
         return Place(
             start: start, caret: caret, request: request, typed: typed.removingPercentEncoding ?? typed,
             settled: settled, composing: String(unsettled.unicodeScalars.suffix(unfinished)),
-            replaceStart: request == .allHeadings ? start : caret - typed.utf16.count, rest: address.rest(in: after), after: after.utf16.count,
-            syntax: address.syntax
+            replaceStart: request == .allHeadings ? start : caret - typed.utf16.count, rest: address.rest(in: after), isMedia: address.isImage,
+            after: after.utf16.count, syntax: address.syntax
         )
     }
 
@@ -233,18 +240,26 @@ public enum LinkCompletion {
         let slug: String?
     }
 
-    /// `written`（`Request.folder` 的值）是哪个文件夹（逻辑路径）。文稿是根目录下的散文件时，那一层没有名字，本机的是空的，
-    /// iCloud 的是 `iCloud:`。出了根文件夹、写得不像路径的为空。
-    public static func folder(writtenAs written: String, in document: String) -> String? {
-        // 随便加个名字去认，再看它在哪个文件夹里
-        guard !written.contains("?"), let inside = WorkspacePath.resolveLink(written + "a", from: document) else { return nil }
-        let folder = WorkspacePath.parent(of: inside)
-        return folder.isEmpty && WorkspacePath.isICloudContainerPath(inside) ? WorkspacePath.iCloudScopePrefix : folder
+    /// 正在写的是哪个文件夹（逻辑路径）里的。放着根文件夹、散文件的那一层没有名字，本机的是空的，iCloud 的是 `iCloud:`，外部文件夹的是 `External:`。
+    /// 够不着的、写得不像路径的为空。
+    public static func folder(at place: Place, in document: String) -> String? {
+        guard case .folder(let written) = place.request else { return nil }
+        return folder(writtenAs: written, in: document, isMedia: place.isMedia)
     }
 
-    /// 一个文件夹（`folder(writtenAs:in:)` 认出来的）里的，照给的先后列。上面还够得着的，最前面是「..」。
+    static func folder(writtenAs written: String, in document: String, isMedia: Bool = false) -> String? {
+        // 随便加个名字去认，再看它在哪个文件夹里
+        guard !written.contains("?"), let inside = WorkspacePath.resolveLink(written + "a", from: document, isMedia: isMedia) else { return nil }
+        let folder = WorkspacePath.parent(of: inside)
+        return folder.isEmpty ? WorkspacePath.logicalPath("", in: WorkspacePath.displayScope(of: inside)) : folder
+    }
+
+    /// 一个文件夹（`folder(at:in:)` 认出来的）里的，照给的先后列。上面还够得着的，最前面是「..」。
     /// 名字里带冒号的不列：链接里怎么写都指不到（`WorkspacePath.resolveLink`）。`node_modules` 和里面的也不列，同 VS Code。
-    public static func items(for children: [String], folders: Set<String>, at place: Place, in document: String) -> [Item] {
+    /// - Parameters:
+    ///   - folders: 索引里的全部文件夹。
+    ///   - sectionTitle: 这一处在文件列表里叫什么（「本地工作区」），放着根文件夹的那一层自己没有名字。
+    public static func items(for children: [String], folders: Set<String>, sectionTitle: String = "", at place: Place, in document: String) -> [Item] {
         let listed = children.filter { !WorkspacePath.name(of: $0).contains(":") && !isDependency($0) }.map { path in
             let name = WorkspacePath.name(of: path), isFolder = folders.contains(path)
             return Item(
@@ -252,14 +267,25 @@ public enum LinkCompletion {
                 insertion: encoded(name, at: place) + (isFolder ? "/" : ""), slug: nil
             )
         }
-        guard case .folder(let written) = place.request, let parent = parentAddress(of: written, in: document) else { return listed }
-        return [Item(kind: .parent, title: "..", source: PathIdentity.nfc(parent.name), insertion: parent.address, slug: nil)] + listed
+        guard case .folder(let written) = place.request, let address = parentAddress(of: written),
+              let parent = folder(writtenAs: address, in: document, isMedia: place.isMedia),
+              let current = folder(at: place, in: document), isWorthListing(parent, from: current, in: document, folders: folders) else { return listed }
+        let name = WorkspacePath.name(of: parent)
+        return [Item(kind: .parent, title: "..", source: name.isEmpty ? sectionTitle : PathIdentity.nfc(name), insertion: address, slug: nil)] + listed
+    }
+
+    /// 从 `current` 回到上一级，有没有东西可选。根文件夹上面那一层只有这一个根文件夹时没有，除非文稿自己也在那一层。
+    private static func isWorthListing(_ parent: String, from current: String, in document: String, folders: Set<String>) -> Bool {
+        let scope = WorkspacePath.displayScope(of: parent)
+        guard parent == WorkspacePath.logicalPath("", in: scope) else { return true }
+        return WorkspacePath.parent(of: document).isEmpty && WorkspacePath.displayScope(of: document) == scope
+            || folders.contains { !$0.contains("/") && $0 != current && WorkspacePath.displayScope(of: $0) == scope }
     }
 
     private static func isDependency(_ path: String) -> Bool { path.split(separator: "/").contains("node_modules") }
 
-    /// 从 `written` 这个文件夹回上一级，地址写成什么，那一级叫什么。已经在最上面的为空。
-    private static func parentAddress(of written: String, in document: String) -> (address: String, name: String)? {
+    /// 从 `written` 这个文件夹回上一级，地址写成什么。`/` 上面不写。
+    private static func parentAddress(of written: String) -> String? {
         var parts = written.split(separator: "/", omittingEmptySubsequences: false).dropLast().map(String.init)
         // 写着名字的去掉名字，`./`、`../` 再往上写一层。全去掉了要留个 `./`，空的地址不列东西
         if let last = parts.last, !["", ".", ".."].contains(last) {
@@ -270,9 +296,7 @@ public enum LinkCompletion {
         } else {
             parts = parts.filter { $0 != "." } + [".."]
         }
-        let address = parts.joined(separator: "/") + "/"
-        guard let folder = folder(writtenAs: address, in: document) else { return nil }
-        return (address, folder.isEmpty || folder == WorkspacePath.iCloudScopePrefix ? "" : WorkspacePath.name(of: folder))
+        return parts.joined(separator: "/") + "/"
     }
 
     /// 一篇文稿里链接跳得到的一处。
@@ -296,9 +320,14 @@ public enum LinkCompletion {
         return headings + analysis.anchors.filter { $0.kind != .heading && isNew($0) }.map { Target(kind: .anchor, title: $0.id, id: $0.id) }
     }
 
-    /// `document` 够得着的别的 Markdown 文稿，写了 `##` 时都要看。
-    public static func reachableDocuments(from document: String, in files: Set<String>) -> [String] {
-        files.filter { $0 != document && WorkspacePath.isMarkdownFile($0) && !isDependency($0) && LinkAddress.relativePath(from: document, to: $0) != nil }
+    /// 写了 `##` 时要看的别的 Markdown 文稿：同一个根文件夹里的，散文件看那一处的全部。
+    /// 别的根文件夹里的也指得到，不列：一处有上万篇时，光标题就有几万个，读和筛都太慢。
+    public static func nearbyDocuments(of document: String, in files: Set<String>) -> [String] {
+        let root = WorkspacePath.parent(of: document).isEmpty ? "" : WorkspacePath.workspace(of: document) + "/"
+        return files.filter { path in
+            path != document && path.hasPrefix(root) && WorkspacePath.isMarkdownFile(path) && !isDependency(path)
+                && LinkAddress.relativePath(from: document, to: path) != nil
+        }
     }
 
     /// `path` 这一篇里的标题。写了 `##` 的，前面的路径要一起写上；写了 `某篇.md#` 的，路径已经有了。

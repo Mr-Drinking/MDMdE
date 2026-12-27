@@ -10,6 +10,7 @@ import Foundation
 import MarkdownCore
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension WindowModel {
     // MARK: 后退、前进与侧滑
@@ -403,46 +404,100 @@ extension WindowModel {
         }
     }
 
-    /// 打开文稿里的链接。指向别的文稿时按设置在新标签页或当前标签页打开；长按菜单里可以指定（inNewTab）。指着文件夹的，在文件列表里展开它。
+    /// 打开文稿里的链接，`rawLink` 是文稿里原样写的。指着哪儿都照 `LinkDestination` 认，和断链检查说的是同一回事。
+    /// 指向别的文稿、设置的，按设置在新标签页或当前标签页打开；菜单里可以指定（`inNewTab`）。
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
-        var trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
-        // `#` 后面也许紧跟着变体选择符（「⚙️ 设置」的锚点），两个凑成一个字符，按 Unicode 标量认
-        guard !trimmed.isEmpty, trimmed.unicodeScalars.first != "#" else { return }
-
-        // 预览页长按链接给出的是按 <base> 解析后的绝对地址（mdmde-asset://ws/…），换回相对工作区根目录的路径
-        let assetOrigin = WorkspaceAssetSchemeHandler.origin
-        if trimmed.lowercased().hasPrefix(assetOrigin) {
-            trimmed = "/" + trimmed.dropFirst(assetOrigin.count)
-            // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析成了 "/目录/#锚点" 或 "/#锚点"，不误当其他文稿
-            if let hashIdx = trimmed.unicodeScalars.firstIndex(of: "#"), trimmed.unicodeScalars[..<hashIdx].last == "/" { return }
-        } else if trimmed.lowercased().hasPrefix(PreviewSchemeHandler.origin) {
-            return
+        let link = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !link.isEmpty else { return }
+        func correct(to correction: String) {
+            ask(.missingLink(PendingMissingLink(rawLink: link, suggestedPath: nil, correction: correction, openInNewTab: inNewTab)))
         }
-
-        let lowered = trimmed.lowercased()
-        if (lowered.hasPrefix("http://") || lowered.hasPrefix("https://")
-            || lowered.hasPrefix("mailto:") || lowered.hasPrefix("tel:") || lowered.hasPrefix("sms:")),
-           let url = URL(string: trimmed)
-        {
-            ask(.externalURL(url))
-            return
-        }
-
-        var request: PendingMissingLink
-        switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
-        case .exact(let matched):
-            // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
-            openFile(matched, display: currentDisplay, inNewTab: inNewTab) { [weak self] tabID in
-                self?.followFragment(of: trimmed, inDocument: matched, tabID: tabID)
+        switch LinkDestination(href: link, in: sourcePath) {
+        case .here: break // 本篇里的只在预览里跳，网页自己滚
+        case .external: openExternalLink(link)
+        case .misspelled(let correction):
+            // 名字的大小写也不对的，一起说对，不让人改两次
+            correct(to: LinkDestination.corrections(of: [correction], files: store.files, folders: store.folders, settings: settingsMap)[correction] ?? correction)
+        case .settings(let path):
+            let map = settingsMap
+            switch map.match(path) {
+            case .exact(let place): openSettings(at: place, inNewTab: inNewTab)
+            case .caseMismatch(let place): correct(to: LinkAddress.encoded(map.path(to: place)))
+            case .missing:
+                // 「附件」里列着根文件夹，各台设备上不一样
+                let isFolder = path.split(separator: "/").first.map(String.init) == map.title(of: .attachments)
+                showError(
+                    title: "找不到设置",
+                    message: "链接“\(link.removingPercentEncoding ?? link)”指向的设置\(isFolder ? "不在这台设备上，或已改名" : "不存在或已改名")。"
+                )
+            case .unknown: showToast(store.stage(of: .iCloud) == .waiting ? "正在连接iCloud，请稍候…" : "iCloud不可用，无法打开链接")
             }
-            return
+        case .section(let scope): openSection(scope)
+        case .path(let path, _): openPathLink(link, to: path, from: sourcePath, inNewTab: inNewTab)
+        case .unreachable:
+            let shown = link.removingPercentEncoding ?? link
+            let reason = if WorkspacePath.hasColonInName(link) {
+                "里的名称带有冒号，无法打开"
+            } else if WorkspacePath.isExternalScopePath(sourcePath), shown.contains("..") {
+                "指向“\(WorkspacePath.name(of: WorkspacePath.workspace(of: sourcePath)))”文件夹外面，无法访问"
+            } else {
+                "指向的位置无法访问"
+            }
+            showError(title: "无法打开链接", message: "链接“\(shown)”\(reason)。")
+        }
+    }
+
+    /// 网页、邮件、电话、短信先问，再交给系统。别的 App 的不支持。
+    private func openExternalLink(_ link: String) {
+        // `//` 开头的是没写协议的网址
+        let address = link.hasPrefix("//") ? "https:" + link : link, scheme = String(address.prefix { $0 != ":" })
+        guard ["http", "https", "mailto", "tel", "sms"].contains(scheme.lowercased()) else {
+            return showError(title: "无法打开链接", message: "不支持以“\(scheme):”开头的链接。")
+        }
+        // 端口写成了字、主机名里有花括号
+        guard let url = URL(string: address) else { return showError(title: "无法打开链接", message: "链接“\(link)”无效。") }
+        ask(.externalURL(url))
+    }
+
+    /// 指着放根文件夹的那一层：在文件列表里展开那一节。列表里现在没有这一节的，说清楚怎么了。
+    private func openSection(_ scope: WorkspaceDisplayScope) {
+        guard let section = WorkspaceSection.allCases.first(where: { $0.displayScope == scope }) else { return }
+        if store.listsSection(section) { return revealSection(section) }
+        guard section == .iCloud else {
+            return showError(title: "找不到文件夹", message: "这台设备上没有打开外部文件夹。请先轻点“打开文件夹…”选择一个。")
+        }
+        switch store.stage(of: .iCloud) {
+        case .waiting: showToast("正在连接iCloud，请稍候…")
+        case .absent: showFileOperationError(title: "无法打开文件夹", ICloudDriveDisabledError.folder)
+        case .complete, .incomplete, .unavailable: showToast("iCloud不可用，无法打开链接")
+        }
+    }
+
+    /// 指着斟酌里的一个文件、文件夹，`path` 是它的逻辑路径。
+    private func openPathLink(_ link: String, to path: String, from sourcePath: String, inNewTab: Bool?) {
+        func open(_ path: String) {
+            // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
+            openFile(path, display: currentDisplay, inNewTab: inNewTab) { [weak self] tabID in
+                self?.followFragment(of: link, inDocument: path, tabID: tabID)
+            }
+        }
+        var request: PendingMissingLink
+        switch LocalLinkMatch.resolve(link, from: sourcePath, files: store.files, folders: store.folders) {
+        case .exact(let matched):
+            return open(matched)
         case .folder(let folder):
             // GitHub 上点开的是那个文件夹，这里在文件列表里展开它
             return revealInFileTree(folder, usesSidebar: usesSidebarLayout)
         case .caseMismatch(let actualPath):
-            request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: inNewTab)
+            request = PendingMissingLink(
+                rawLink: link, source: sourcePath, target: path, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: inNewTab
+            )
         case .missing(let suggested):
-            request = PendingMissingLink(rawLink: trimmed, suggestedPath: suggested, caseMismatchPath: nil, openInNewTab: inNewTab)
+            // 写着的那一处没齐、用不了、这台设备上没有，不能说文稿不存在，也不能建议在那里新建
+            if explainsUnlisted(path, isFolder: WorkspacePath.isFolderLink(link), open: open) { return }
+            // 图片、PDF 这些不是文字的不给新建：建出来的是一篇叫这个名字的文字
+            let type = UTType(filenameExtension: (path as NSString).pathExtension), isText = type.map { $0.isDynamic || $0.conforms(to: .text) } ?? true
+            request = PendingMissingLink(rawLink: link, source: sourcePath, target: path, suggestedPath: isText ? suggested : nil, openInNewTab: inNewTab)
         }
         // 询问里的按钮要在iCloud里新建或改开文稿：弹出时签发许可，换号以后按钮不改用新账号的位置。
         if request.targetsICloud {
@@ -454,6 +509,26 @@ extension WindowModel {
         }
         request.names = store.folderNames()
         ask(.missingLink(request))
+    }
+
+    /// 链接指着的在索引里查不到，又不能说没有：说清楚怎么了，返回 true。那一处齐着、确实没有的返回 false。
+    private func explainsUnlisted(_ path: String, isFolder: Bool, open: (String) -> Void) -> Bool {
+        // 外部文件夹的名字只差大小写的，看真的那一个
+        let path = store.withListedRoot(path)
+        let isInICloud = WorkspacePath.isICloudContainerPath(path), folder = WorkspacePath.name(of: WorkspacePath.workspace(of: path))
+        switch store.stage(ofPath: path) {
+        case .complete: return false
+        case .absent where isInICloud:
+            showFileOperationError(title: isFolder ? "无法打开文件夹" : "无法打开文稿", isFolder ? ICloudDriveDisabledError.folder : .file)
+        // 不先开一页等着：扫完也许没有这一篇，也许只差大小写，到那时再点说得清楚
+        case .waiting where !isInICloud, .absent where store.isMountingExternalFolder(named: folder):
+            showToast("正在读取“\(folder)”，请稍候…")
+        case .absent:
+            showError(title: "找不到文件夹", message: "这台设备上没有打开“\(folder)”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。")
+        // 和从别处打开一样：等重新授权的请用户重新选，其余说一声
+        case .waiting, .incomplete, .unavailable: open(path)
+        }
+        return true
     }
 
     /// 链接带着 `#标题` 时，等那一篇载入完再跳到那里。没有这个标题就说一声，停在上次看的地方。
@@ -475,6 +550,8 @@ extension WindowModel {
     /// 按钮保留弹出时的请求，换了账号也不改用新账号的位置。
     func confirmMissingLink(_ request: PendingMissingLink) {
         guard finishDialog(request.id) else { return }
+        // 写全的地址，从哪一篇里打开都一样
+        if let correction = request.correction { return openMarkdownLink(correction, fromDocument: "", inNewTab: request.openInNewTab) }
         if request.targetsICloud {
             guard let permit = request.cloudPermit, permit.isCurrent,
                   store.canUseICloudImportGeneration(permit.generation) else {

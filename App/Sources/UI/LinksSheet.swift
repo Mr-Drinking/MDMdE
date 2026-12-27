@@ -115,14 +115,10 @@ struct LinksSheet: View {
     /// 看得到那里有哪些文稿。看不到时没有找到，不能说没有。
     private var canSearch: Bool { stage == .complete || stage == .incomplete }
 
-    /// 哪些没查到，各一句。
+    /// 哪些没查到，各一句。写全的路径从哪一处都指得过来，别处看不到的也要说。
     private var notSearched: [String] {
-        let unlisted: String? = switch stage {
-        case .complete, .waiting: nil
-        case .incomplete: SearchGap.unlistedFolders
-        case .unavailable, .absent: "暂时无法访问这个位置，没有查找。"
-        }
-        return [SearchGap.unread(panel.references.unread), unlisted].compactMap(\.self)
+        let unlisted = canSearch || stage == .waiting ? SearchGap.unlisted(in: model.store) : ["暂时无法访问这个位置，没有查找。"]
+        return [SearchGap.unread(panel.references.unread)].compactMap(\.self) + unlisted
     }
 
     // MARK: - 各行
@@ -174,12 +170,9 @@ extension LinkCheck.BrokenLink {
         case .noFile:
             // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`
             return WorkspacePath.isICloudContainerPath(target) ? "找不到“\(name)”，可能尚未从iCloud同步" : "找不到“\(name)”"
-        case .wrongCase(let actual):
-            // 从写错的那一级起写全：也许错的是上面的文件夹
-            let written = target.split(separator: "/"), found = actual.split(separator: "/")
-            let start = zip(written, found).prefix { $0 == $1 }.count
-            let expected = found.dropFirst(min(start, found.count - 1)).joined(separator: "/")
-            return "大小写不一致，应为“\(WorkspacePath.stripScopePrefix(expected))”"
+        case .wrongCase(let actual): return "大小写不一致，应为“\(WorkspacePath.correctedPart(of: target, as: actual))”"
+        case .misspelled(let correct): return "链接写法有误，应为“\(LinkAddress.readable(correct))”"
+        case .noSetting: return "设置里没有“\(target)”"
         case .noAnchor(let id):
             return target == documentPath ? "此文件里没有标题“\(id)”" : "“\(name)”里没有标题“\(id)”"
         }

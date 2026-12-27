@@ -141,6 +141,21 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
     /// 仅 iCloud 工作区或命中 `.icloud` 占位符时才触发云端状态探测与按需下载，避免本地/外部盘媒体多余开销。
     var isICloudWorkspace = false
 
+    /// 网页解析过的地址换回链接：文稿里的按 `<base>` 解析过，从根文件夹算起（`/文/甲.md`）。问不出原样写的时才用，多写的 `../` 已经没有了。
+    static func link(fromResolved url: URL) -> String {
+        let address = url.absoluteString
+        switch url.scheme {
+        case scheme:
+            let link = "/" + address.dropFirst(origin.count)
+            // 页内的 `#节` 解析成了 `/目录/#节`
+            guard let hash = link.unicodeScalars.firstIndex(of: "#"), link.unicodeScalars[..<hash].last == "/" else { return link }
+            return String(link.unicodeScalars[hash...])
+        // 外壳自己的，哪儿也不去
+        case PreviewSchemeHandler.scheme, "about": return "#"
+        default: return address
+        }
+    }
+
     private var active: [ObjectIdentifier: PreviewCancelFlag] = [:]
     private let ioQueue = DispatchQueue(label: "mdmde.preview.asset.io", qos: .userInitiated, attributes: .concurrent)
 
@@ -956,12 +971,11 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
         });
       }, { passive: true });
 
+      // 文稿里原样写的地址，没有为 null。公式、图表里的链接是 SVG 的，地址可能写在 xlink:href 上
+      const writtenHref = (el) => el.getAttribute('href') ?? el.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ?? el.getAttribute('xlink:href');
       document.addEventListener('click', (event) => {
         const target = event.target && event.target.closest ? event.target.closest('a, area') : null;
-        if (!target) return;
-        const href = target.getAttribute('href')
-          || (target.getAttributeNS && target.getAttributeNS('http://www.w3.org/1999/xlink', 'href'))
-          || target.getAttribute('xlink:href');
+        const href = target && writtenHref(target);
         if (!href) return;
         event.preventDefault();
         // 页内锚点（标题、脚注）只拦默认行为：同一次点击冒泡到 document 时，页面世界的 preview.js 解析并滚动
@@ -969,6 +983,27 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
         if (href.startsWith('#')) return;
         post({ type: 'link', href });
       }, true);
+
+      // 长按菜单、导航交给 App 的是解析过的地址：多出来的 ../ 没有了，iCloud:// 这样的开头变成了小写。照它找回文稿里原样写的。
+      // 解析以后一样的有好几个时，取刚才按着的那一个
+      let pressed = null;
+      for (const type of ['touchstart', 'pointerdown']) {
+        window.addEventListener(type, (event) => {
+          pressed = event.target && event.target.closest ? event.target.closest('a, area') : null;
+        }, { passive: true, capture: true });
+      }
+      // 两边编码的字不一样多，解开了比
+      const decoded = (address) => address.replace(/(?:%[0-9a-f]{2})+/gi, (bytes) => { try { return decodeURIComponent(bytes); } catch (e) { return bytes; } });
+      // SVG 的链接不在 document.links 里，它的 href 也不是字符串：都自己照基址解析
+      const resolved = (href) => { try { return new URL(href, document.baseURI).href; } catch (e) { return null; } };
+      globalThis.linkAt = (address) => {
+        const wanted = decoded(address), links = Array.from(document.querySelectorAll('a, area')).filter((el) => writtenHref(el) !== null);
+        const found = (links.includes(pressed) ? [pressed, ...links] : links).find((el) => {
+          const href = resolved(writtenHref(el));
+          return href !== null && decoded(href) === wanted;
+        });
+        return found ? writtenHref(found) : null;
+      };
     })();
     """
 
@@ -1259,10 +1294,19 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                 return
             }
             decisionHandler(.cancel)
-            let href = url.absoluteString
-            if !href.isEmpty, href != "about:blank" {
-                parent.onOpenLink(href, nil)
-            }
+            openLink(at: url)
+        }
+
+        /// 文稿里原样写的链接，`url` 是网页解析过的。
+        func link(at url: URL) async -> String {
+            let written = try? await webView?.callAsyncJavaScript(
+                "return linkAt(address)", arguments: ["address": url.absoluteString], in: nil, contentWorld: .defaultClient
+            ) as? String
+            return written ?? WorkspaceAssetSchemeHandler.link(fromResolved: url)
+        }
+
+        private func openLink(at url: URL) {
+            Task { parent.onOpenLink(await link(at: url), nil) }
         }
 
         // MARK: WKUIDelegate（拦截 _blank 与长按链接预取）
@@ -1273,9 +1317,7 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
             for navigationAction: WKNavigationAction,
             windowFeatures: WKWindowFeatures
         ) -> WKWebView? {
-            if let href = navigationAction.request.url?.absoluteString, !href.isEmpty, href != "about:blank" {
-                parent.onOpenLink(href, nil)
-            }
+            if let url = navigationAction.request.url { openLink(at: url) }
             return nil
         }
 
@@ -1284,43 +1326,25 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
             contextMenuConfigurationForElement elementInfo: WKContextMenuElementInfo,
             completionHandler: @escaping @MainActor @Sendable (UIContextMenuConfiguration?) -> Void
         ) {
-            guard let linkURL = elementInfo.linkURL else {
-                completionHandler(nil)
-                return
-            }
-            let href = linkURL.absoluteString
-            // 页内 #锚点 被 WebKit 按 <base href="mdmde-asset://ws/目录/"> 解析后不弹出「打开文稿 / 拷贝内部地址」菜单
-            if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin),
-               let hashIdx = href.firstIndex(of: "#"),
-               href[..<hashIdx].hasSuffix("/")
-            {
-                completionHandler(nil)
-                return
-            }
-            let config = UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            guard let url = elementInfo.linkURL else { return completionHandler(nil) }
+            Task { completionHandler(menu(for: await link(at: url))) }
+        }
+
+        /// 长按链接的菜单，页内锚点没有。
+        func menu(for link: String) -> UIContextMenuConfiguration? {
+            let destination = LinkDestination(href: link, in: "")
+            if case .here = destination { return nil }
+            return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in
-                    self?.parent.onOpenLink(href, nil)
+                    self?.parent.onOpenLink(link, nil)
                 }
-                let copyText: String
-                if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin) {
-                    let stripped = String(href.dropFirst(WorkspaceAssetSchemeHandler.origin.count))
-                    copyText = stripped.removingPercentEncoding ?? stripped
-                } else {
-                    copyText = href
-                }
+                let copyText = destination == .external ? link : LinkAddress.readable(link)
                 let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = copyText
                 }
-                // 指向工作区里别的文稿的链接（经 <base> 解析成 mdmde-asset://）另给一种打开方式
-                var children: [UIMenuElement] = [openAction]
-                if href.lowercased().hasPrefix(WorkspaceAssetSchemeHandler.origin),
-                   let alternate = LinkActionModule.alternateTabAction(for: href, onOpenLink: { self?.parent.onOpenLink($0, $1) }) {
-                    children.append(alternate)
-                }
-                children.append(copyAction)
-                return UIMenu(children: children)
+                let alternate = LinkActionModule.alternateTabAction(for: link) { self?.parent.onOpenLink($0, $1) }
+                return UIMenu(children: [openAction, alternate, copyAction].compactMap(\.self))
             }
-            completionHandler(config)
         }
 
         // MARK: WKScriptMessageHandler（仅接收来自主框架预览外壳的消息）

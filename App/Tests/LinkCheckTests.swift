@@ -270,6 +270,68 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertEqual(image.links.map(\.path), ["斟酌笔记/夹/图.md"])
     }
 
+    /// 链接两头不在一处的：断链照目标那一处查，引用几处都找。别处没下载的数出来，用不了的不当成没有。
+    func testLinksBetweenPlaces() async throws {
+        let env = try makeFolderEnvironment()
+        try makeFolder(env, "Documents/斟酌笔记", [
+            "稿.md": "[云](iCloud://随笔/云.md#节)[外](External://资料/手册)[旁](../别处/甲.md)[坏](iCloud://随笔/没有.md)[差](iCloud://随笔/yun.MD)[没标题](iCloud://随笔/云.md#没有)"
+                + "[没挂](External://没挂的/a.md)[设置](Settings://附件/斟酌笔记)[没这一级](Settings://附件/没有的)[开头](icloud://随笔/云.md)\n",
+            "图.png": "",
+        ])
+        try makeFolder(env, "Documents/别处", ["甲.md": "[稿](../斟酌笔记/稿.md)\n![](../斟酌笔记/图.png)\n[图](../斟酌笔记/图.png)\n"])
+        let notes = try makeFolder(env, "Cloud/随笔", ["云.md": "# 云\n\n## 节\n\n[稿](Local://斟酌笔记/%E7%A8%BF.md)\n", "Yun.md": ""])
+        try Data().write(to: notes.appending(path: ICloudPlaceholder.placeholderName(forRealFileName: "没下.md")))
+        let folder = try makeFolder(env, "资料", ["手册.md": "[稿](Local://斟酌笔记/稿)[开头写错](local://斟酌笔记/稿.md)\n"])
+        let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory))
+        try await pick(folder, in: app.window)
+        let session = try await loadedSession("斟酌笔记/稿.md", in: app.window)
+        let report = try await report(for: session, in: app)
+        XCTAssertEqual(reasons(report), [
+            "iCloud://随笔/没有.md": .noFile, "iCloud://随笔/yun.MD": .wrongCase(actual: "iCloud:随笔/Yun.md"), "iCloud://随笔/云.md#没有": .noAnchor("没有"),
+            "Settings://附件/没有的": .noSetting, "icloud://随笔/云.md": .misspelled(correct: "iCloud://%E9%9A%8F%E7%AC%94/%E4%BA%91.md"),
+        ])
+        XCTAssertEqual(report.unchecked, 1, "这台设备上没有挂的文件夹，里面有什么不知道")
+
+        let found = await backlinks(to: "斟酌笔记/稿.md", in: app)
+        XCTAssertEqual(found.links.map(\.path).sorted(), ["External:资料/手册.md", "iCloud:随笔/云.md", "别处/甲.md"])
+        XCTAssertEqual(found.unread, 1)
+        let picture = await backlinks(to: "斟酌笔记/图.png", in: app)
+        XCTAssertEqual(picture.links.map(\.link.line), [2], "别的根文件夹里的图，预览里显示不出，点得开")
+        let cloud = await backlinks(to: "iCloud:随笔/云.md", in: app)
+        XCTAssertEqual(cloud.links.map(\.path), ["斟酌笔记/稿.md", "斟酌笔记/稿.md"])
+    }
+
+    /// 外部文件夹的名字写错了大小写，和点它时说的一样：说得出真名，没有的就说没有，不当成那个文件夹没有打开。
+    func testMisnamedExternalFolder() async throws {
+        let env = try makeFolderEnvironment()
+        try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[差](External://ziliao/手册.md)[没有](External://ziliao/没有.md)[没挂](External://没挂的/a.md)\n"])
+        let app = makeApp(env)
+        try await pick(try makeFolder(env, "Ziliao", ["手册.md": ""]), in: app.window)
+        let report = try await report(for: try await loadedSession("斟酌笔记/稿.md", in: app.window), in: app)
+        XCTAssertEqual(reasons(report), ["External://ziliao/手册.md": .wrongCase(actual: "External:Ziliao/手册.md"), "External://ziliao/没有.md": .noFile])
+        XCTAssertEqual(report.unchecked, 1)
+    }
+
+    /// 别处有一篇被别的程序占着、一直读不到：到时限算没看成，找得完，不让每个文件的面板都一直转圈。放开以后照常。
+    func testStuckDocumentElsewhereDoesNotHoldTheSearch() async throws {
+        let env = try makeFolderEnvironment()
+        try makeFolder(env, "Documents/斟酌笔记", ["甲.md": "", "乙.md": "[甲](甲.md)\n"])
+        let folder = try makeFolder(env, "资料", ["卡.md": "[甲](Local://斟酌笔记/甲.md)\n"])
+        let app = makeApp(env)
+        try await pick(folder, in: app.window)
+        app.shared.linkCheckLimit = .milliseconds(500)
+        let release = await occupy(folder.appending(path: "卡.md")), start = ContinuousClock.now
+        let stuck = await backlinks(to: "斟酌笔记/甲.md", in: app)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(5))
+        XCTAssertEqual(stuck.links.map(\.path), ["斟酌笔记/乙.md"])
+        XCTAssertEqual(stuck.unread, 1)
+        release.signal()
+        app.shared.linkCheckLimit = .seconds(10)
+        let free = await backlinks(to: "斟酌笔记/甲.md", in: app)
+        XCTAssertEqual(Set(free.links.map(\.path)), ["斟酌笔记/乙.md", "External:资料/卡.md"])
+        XCTAssertEqual(free.unread, 0)
+    }
+
     /// 找的途中前面的同名文件夹移除了：它的拿掉，顶上来的换成新名字。
     func testBacklinksFollowTheirFolder() async throws {
         let env = try makeFolderEnvironment()
@@ -458,6 +520,8 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertEqual(words("库/readme", .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
         XCTAssertEqual(words("库/Docs/a.md", .wrongCase(actual: "库/docs/a.md")), "大小写不一致，应为“docs/a.md”")
         XCTAssertEqual(words("iCloud:readme.md", .wrongCase(actual: "iCloud:README.md"), in: "iCloud:稿.md"), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words("库/稿.md", .misspelled(correct: "iCloud://%E7%AC%94%E8%AE%B0/甲.md")), "链接写法有误，应为“iCloud://笔记/甲.md”")
+        XCTAssertEqual(words("附件/没有的", .noSetting), "设置里没有“附件/没有的”")
         XCTAssertEqual(words("库/稿.md", .noAnchor("节")), "此文件里没有标题“节”")
         XCTAssertEqual(words("库/乙.md", .noAnchor("节")), "“乙.md”里没有标题“节”")
     }

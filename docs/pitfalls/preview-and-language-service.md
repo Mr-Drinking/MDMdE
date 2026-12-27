@@ -12,7 +12,9 @@
 - 一个汉字多宽不能拿 `1em`、`1ic` 当，它们都等于字号；系统字体的汉字 17px 时排出来是 16.85px。用画布的 `measureText` 量，和排出来的差不到 0.001px
   （`preview.js` 的 `measureHan`）。和编辑区有两处不同：标点在网页里正好占一格，行末的也是；21px 起网页里的汉字更宽，21px 是 20.76，编辑区 20.05（iOS 27.3 模拟器）。
 - DOMPurify 会删掉值里含 `-->` 的 HTML 属性：Mermaid 源码不能放进属性。
-- DOMPurify 也会删掉自定义协议的绝对地址（`<img src="mdpreview://…">` 等）：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
+- DOMPurify 也会删掉它不认识的协议，图片的`src`、链接的`href`都删：预览里的图片、音视频用相对路径，靠 `<base>` 解析。
+  要在链接上放行某一种，用`uponSanitizeAttribute`钩子只留`<a>`、`<area>`的`href`（`preview.js`）；`ALLOWED_URI_REGEXP`连`src`、`poster`一起管，不能用它。钩子留下的是原来的值，前后的空白要自己去掉。
+- markdown-it 把`协议://`后面当成主机名拆开再拼：开头的`@`、整个括着的方括号会丢掉，`iCloud://[归档]/甲.md`成了`iCloud://归档/甲.md`，指到另一个文件夹。斟酌自己的地址不拆，只做百分号编码（`markdown.mjs`的`appAddresses`）。
 - Mermaid 自带的 `mermaid.min.js` 打包了 Eclipse ELK（EPL），不要直接复制进 `dist/`。预览页从 ESM 入口自己打包并去掉 ELK
   （`Web/Preview/build.mjs` 的 `noElk`）；升级 Mermaid 后构建报这一步的错，是它注册排版器的写法变了。
 - MathJax 4 的字形和扩展按需加载：用 `tex2svgPromise`，同步的 `tex2svg` 遇到没加载的部分会抛出「重试」。新加 TeX 扩展要同时进
@@ -21,6 +23,8 @@
   还要查复制的文件里嵌了哪些别的 npm 包（找别人的版权注释，比如 mhchem 扩展里的 mhchemparser），再改 `EMBEDDED_IN`，不改就构建失败（ADR-009）。
 - 预览页设置 `<base>` 之后，`#锚点` 链接会解析到别处，要由脚本接管。解析和滚动只在 `preview.js`（`anchorTarget`、`scrollToAnchor`）做；
   App 里桥接脚本对 `#` 链接只拦默认行为，两边都滚会抢同一段平滑滚动。桥接脚本在 `.defaultClient` 世界，拿不到 `.page` 世界的 `window.MDPreview`。
+- 长按菜单给的`linkURL`、网页里的`a.href`都是解析过的：照`<base>`补全，多出来的`../`被吞掉，协议转成小写（`iCloud://`成了`icloud://`）；原生拿到的还比`a.href`多编几个字（`|`、`[`、落单的`%`）。
+  要文稿里原样写的，在网页里照地址找回那个`<a>`，读`getAttribute('href')`（桥接脚本的`linkAt`）。几个链接解析以后一样时取刚按着的那个；旁白打开菜单没有按，取头一个。
 - DOMPurify 默认删掉值和 `document`、`<form>` 的属性同名的 `id`、`name`（`links`、`images`、`name`、`title` 等，防 DOM Clobbering）。
   标题 id 因此加 `user-content-` 前缀（同 GitHub），也免得 `# content` 和外壳的 `<article id="content">` 撞名；链接里照常写不带前缀的 `#slug`。
 - `mermaid.initialize` 改的是全局配置，Mermaid 画图途中还会反复读它：`initialize` 要和 `render` 放在同一个串行任务里，

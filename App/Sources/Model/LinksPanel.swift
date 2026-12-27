@@ -100,15 +100,17 @@ final class LinksPanel {
         }
     }
 
-    /// 某个文件所在的那一份文件列表：换过几次，齐不齐。
+    /// 文件列表换过几次，齐不齐。链接两头可能不在一处：`stage` 是这个文件所在的那一份的，别处的只看变没变。
     private struct Listing: Equatable {
         let revision: Int
         let stage: DataStage
+        let unlisted: [IndexPart: DataStage]
         var isKnown: Bool { stage == .complete || stage == .incomplete }
 
         init(_ path: String, in store: WorkspaceStore) {
             revision = store.indexRevision
             stage = store.stage(of: store.indexPart(of: path))
+            unlisted = store.unlistedStages
         }
     }
 }

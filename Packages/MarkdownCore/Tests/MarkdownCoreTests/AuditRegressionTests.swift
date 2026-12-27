@@ -345,7 +345,7 @@ final class AuditRegressionTests: XCTestCase {
     }
 
     func testWorkspaceLinkRejectsPercentEncodedScopeEscapeAndColonSegments() {
-        // 本地根目录散文稿不得凭 %3A 跨作用域逃逸到 iCloud: / External:
+        // 去别处要写全（`iCloud://…`）；内部的写法 `iCloud:`、`External:` 不认，写成 %3A 的也不认
         XCTAssertNil(WorkspacePath.resolveLink("iCloud%3A日记/秘密.md", from: "草稿.md"))
         XCTAssertNil(WorkspacePath.resolveLink("External%3A外部/a.md", from: "草稿.md"))
         XCTAssertNil(WorkspacePath.resolveLink("iCloud%3Afoo.md", from: "斟酌笔记/a.md"))

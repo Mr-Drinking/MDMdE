@@ -54,6 +54,88 @@ final class LaunchStageTests: XCTestCase {
         try await waitUntil { app.window.documentSession(for: "External:网盘/盘.md")?.isLoaded == true }
     }
 
+    /// 本机的文稿里，链接指着还没扫到的外部文件夹：说正在读取，不说成没有，不给新建。扫到了再点，照常打开；没有的、只差大小写的那时说得清楚。
+    func testLinksWaitForTheirFolder() async throws {
+        let env = try makeEnvironment()
+        let drive = try makeFolder(env, "外面/网盘", ["盘.md": "# 盘\n", "图.png": ""])
+        try await firstRun(env) { window in try await self.pick(drive, in: window) }
+        let stuck = try await StuckFolder(drive), app = makeApp(env)
+        func follow(_ link: String) -> String? { tap(app.window) { $0.openMarkdownLink(link, fromDocument: "斟酌笔记/本机.md", inNewTab: true) } }
+        for link in ["External://网盘/子/", "External://网盘/图.png", "External://网盘/盘", "External://网盘/盘.md#没有", "External://网盘/盘.MD"] {
+            XCTAssertEqual(follow(link), "正在读取“网盘”，请稍候…", link)
+        }
+        XCTAssertNil(app.window.currentDocument)
+        XCTAssertTrue(app.window.dialogs.all.isEmpty)
+        stuck.release()
+        try await waitUntil { app.store.isFile("External:网盘/盘.md") }
+        XCTAssertNil(follow("External://网盘/盘.MD"))
+        XCTAssertEqual(app.window.pendingMissingLocalLink?.caseMismatchPath, "External:网盘/盘.md")
+        for dialog in app.window.dialogs.all { app.window.cancelDialog(dialog.id) }
+        XCTAssertNil(follow("External://网盘/盘.md#没有"))
+        XCTAssertEqual(app.window.currentDocument, "External:网盘/盘.md")
+        try await waitUntil("打开以后接着去找那个标题") { app.window.toastMessage == "“盘.md”里没有标题“没有”" }
+    }
+
+    /// 照提示去选了那个文件夹，头一次还没扫完就又点链接：说正在读取，不叫人再选一次。
+    func testLinksWaitForAFolderBeingOpened() async throws {
+        let env = try makeEnvironment(), drive = try makeFolder(env, "外面/网盘", ["盘.md": "# 盘\n"]), app = makeApp(env)
+        func follow(_ link: String) -> String? { tap(app.window) { $0.openMarkdownLink(link, fromDocument: "斟酌笔记/本机.md", inNewTab: true) } }
+        XCTAssertNil(follow("External://网盘/盘.md"))
+        XCTAssertEqual(app.window.pendingErrorAlert?.title, "找不到文件夹")
+        for dialog in app.window.dialogs.all { app.window.cancelDialog(dialog.id) }
+        let stuck = try await StuckFolder(drive)
+        app.window.mountFolder(url: drive, replacingWorkspaceID: nil)
+        try await waitUntil { app.store.isMountingExternalFolder(named: "网盘") }
+        XCTAssertEqual(follow("External://网盘/盘.md"), "正在读取“网盘”，请稍候…")
+        XCTAssertTrue(app.window.dialogs.all.isEmpty)
+        stuck.release()
+        try await waitUntil { app.store.isFile("External:网盘/盘.md") }
+        XCTAssertFalse(app.store.isMountingExternalFolder(named: "网盘"))
+        XCTAssertNil(follow("External://网盘/盘.md"))
+        XCTAssertEqual(app.window.currentDocument, "External:网盘/盘.md")
+    }
+
+    /// iCloud 第一次扫描还没回来，点指着里面的链接：有没有还不知道，不说没有，不给新建。扫到了照常。
+    func testLinksToICloudWaitForTheFirstScan() async throws {
+        let env = try makeEnvironment(cloud: ["云稿.md": "# 云\n"])
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
+        let stuck = try await StuckFolder(env.cloudDocuments), app = makeApp(env, cloud: CloudGate(env.container))
+        try await waitUntil { app.store.isICloudContainerAvailable }
+        func follow(_ link: String) -> String? { tap(app.window) { $0.openMarkdownLink(link, fromDocument: "斟酌笔记/本机.md", inNewTab: true) } }
+        for link in ["iCloud://云稿.md", "iCloud://没有.md", "iCloud://夹/"] { XCTAssertEqual(follow(link), "正在连接iCloud，请稍候…", link) }
+        XCTAssertTrue(app.window.dialogs.all.isEmpty)
+        XCTAssertNil(app.window.currentDocument)
+        stuck.release()
+        try await waitUntil { app.store.isFile("iCloud:云稿.md") && app.store.stage(of: .iCloud) == .complete }
+        XCTAssertNil(follow("iCloud://云稿.md"))
+        XCTAssertEqual(app.window.currentDocument, "iCloud:云稿.md")
+        XCTAssertNil(follow("iCloud://没有.md"))
+        XCTAssertEqual(app.window.pendingMissingLocalLink?.suggestedPath, "iCloud:没有.md")
+    }
+
+    /// 「链接与引用」面板开在本机的文稿上，链接和引用它的文稿都在还没扫到的外部文件夹里：扫到以后两节跟着变，不用重新打开。
+    func testLinksPanelFollowsOtherPlaces() async throws {
+        let env = try makeEnvironment(), path = "斟酌笔记/本机.md"
+        try Data("[坏](External://网盘/没有.md)\n".utf8).write(to: env.documents.appending(path: path))
+        let drive = try makeFolder(env, "外面/网盘", ["引.md": "[本机](Local://斟酌笔记/本机.md)\n"])
+        try await firstRun(env) { window in try await self.pick(drive, in: window) }
+        let stuck = try await StuckFolder(drive), app = makeApp(env), panel = LinksPanel()
+        app.window.openFile(path)
+        let tasks = [
+            Task { await panel.checkLinks(in: path, tab: app.window.selectedID, window: app.window) }, Task { await panel.findReferences(to: path, in: app.shared) },
+        ]
+        func counts() -> [Int]? { if case .done(let report) = panel.check { [report.broken.count, report.unchecked] } else { nil } }
+        try await waitUntil { counts() == [0, 1] && !panel.isSearching }
+        XCTAssertEqual(panel.references.links, [])
+        let reading = "有的文件夹正在读取，里面的文稿还没有查找。"
+        XCTAssertTrue(SearchGap.unlisted(in: app.store).contains(reading))
+        stuck.release()
+        try await waitUntil { counts() == [1, 0] && panel.references.links.map(\.path) == ["External:网盘/引.md"] }
+        XCTAssertFalse(SearchGap.unlisted(in: app.store).contains(reading))
+        for task in tasks { task.cancel() }
+        for task in tasks { await task.value }
+    }
+
     /// 重新打开 App，当前页所在的外部文件夹还没扫到就打开「链接与引用」面板：等着，扫到以后两节都有结果。
     func testLinksPanelWaitsForTheFolder() async throws {
         let env = try makeEnvironment()

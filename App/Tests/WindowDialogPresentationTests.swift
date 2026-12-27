@@ -265,6 +265,21 @@ final class WindowDialogPresentationTests: XCTestCase {
         return session
     }
 
+    /// 链接写错了，在提示框里点「打开」：那个框还没收完，照样打开对的那一级设置、那一篇文稿。
+    func testOpeningTheCorrectLinkFromItsDialog() async throws {
+        try await launch()
+        _ = try await openPlainDocument()
+        model.openPlacement = .replaceCurrent
+        for (link, page) in [("settings://附件", TabPage.settings(.attachments)), ("local://笔记/甲.md", .document("笔记/甲.md"))] {
+            model.openMarkdownLink(link, fromDocument: "笔记/甲.md")
+            try await expect("链接写法有误")
+            model.confirmMissingLink(try XCTUnwrap(model.pendingMissingLocalLink))
+            XCTAssertFalse(model.dialogs.isAtRest, "框已经收完了，这一条就没测到")
+            try await waitUntil(link) { self.model.currentPage == page }
+            try await expectNothing()
+        }
+    }
+
     /// 用户自己关掉快速查看、选择器（系统收起控制器）：当作看完了、取消了，不再弹出来，下一个接着出。
     func testClosingItYourselfIsTheAnswer() async throws {
         try await launch()

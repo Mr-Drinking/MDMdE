@@ -11,7 +11,18 @@ import SwiftUI
 /// 没查到的怎么说，全文搜索和「链接与引用」面板共用。
 enum SearchGap {
     static func unread(_ count: Int) -> String? { count > 0 ? "有\(count)篇尚未下载或无法读取，没有查找。" : nil }
-    static let unlistedFolders = "有的文件夹无法读取，里面的文稿没有查找。"
+
+    /// 看不到里面有哪些文稿的地方，各一句。
+    static func unlisted(in store: WorkspaceStore) -> [String] {
+        let stages = store.unlistedStages
+        // iCloud看冻没冻结：从没用过iCloud云盘的设备也答`unavailable`，不能每次搜索都提它
+        let isFolderUnreadable = stages.contains { $0.value == .incomplete || $0.value == .unavailable && $0.key != .iCloud }
+        return [
+            store.isICloudFrozen ? "iCloud不可用，里面的文稿没有查找。" : nil,
+            isFolderUnreadable ? "有的文件夹无法读取，里面的文稿没有查找。" : nil,
+            stages.values.contains(.waiting) ? "有的文件夹正在读取，里面的文稿还没有查找。" : nil,
+        ].compactMap(\.self)
+    }
 }
 
 extension WindowModel {
@@ -99,15 +110,7 @@ extension WindowModel {
     /// 全文搜索哪些没查到，各一句。还在查的、找够数就停了的，数不全，不说。
     var textSearchGaps: [String] {
         guard !isSearchingText, !didSearchStopEarly else { return [] }
-        let stages = store.unlistedStages
-        // iCloud看冻没冻结：从没用过iCloud云盘的设备也答`unavailable`，不能每次搜索都提它
-        let isFolderUnreadable = stages.contains { $0.value == .incomplete || $0.value == .unavailable && $0.key != .iCloud }
-        return [
-            SearchGap.unread(searchUnread),
-            store.isICloudFrozen ? "iCloud不可用，里面的文稿没有查找。" : nil,
-            isFolderUnreadable ? SearchGap.unlistedFolders : nil,
-            stages.values.contains(.waiting) ? "有的文件夹正在读取，里面的文稿还没有查找。" : nil,
-        ].compactMap(\.self)
+        return [SearchGap.unread(searchUnread)].compactMap(\.self) + SearchGap.unlisted(in: store)
     }
 
     private func clearTextSearch() {

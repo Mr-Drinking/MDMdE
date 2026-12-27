@@ -114,6 +114,10 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertTrue(relaunched.isFile("外部文稿/稿.md"))
         XCTAssertEqual(win.currentDocument, path)
         XCTAssertEqual(win.favorites, [path])
+        // 别的文稿里的链接指着它，点了也是请用户重新选，不说找不到
+        win.openMarkdownLink(WorkspacePath.displayPath(of: path), fromDocument: "外部文稿/稿.md")
+        XCTAssertNotNil(win.fileImporterRequest)
+        XCTAssertNil(win.pendingMissingLocalLink)
     }
 
     /// 本地的文件夹在外面删掉了，正好又挂着同名的外部文件夹：原来的标签页换成起始页，最近打开里去掉，都不指到外部那一份上。

@@ -201,9 +201,13 @@ struct CreateItemRequest: Identifiable, Equatable {
 struct PendingMissingLink: Identifiable, Equatable {
     let id = UUID()
     let rawLink: String
+    /// 写着它的文稿，和它指着的文件、文件夹。都是逻辑路径。
+    var source = "", target = ""
     let suggestedPath: String?
     /// 精确路径不存在，但工作区里有仅大小写不同的现有文稿或文件夹。
     var caseMismatchPath: String? = nil
+    /// 斟酌自己的地址写得不对，应该写成这个链接：开头写错了，设置各级的名字只差大小写。
+    var correction: String? = nil
     /// 链接自己说了怎么打开。没说的照设置
     var openInNewTab: Bool?
     var cloudPermit: ICloudImportPermit? = nil

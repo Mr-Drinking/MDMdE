@@ -563,7 +563,7 @@ final class WorkspaceStoreTests: XCTestCase {
         model.openFile(index)
         for usesSidebar in [false, true] {
             model.usesSidebarLayout = usesSidebar
-            for (link, folder) in [("深/", deep), ("../Docs/", docs), ("..", work), ("/", work), ("mdmde-asset://ws/Docs/%E6%B7%B1/", deep)] {
+            for (link, folder) in [("深/", deep), ("../Docs/", docs), ("..", work), ("/", work), ("/Docs/%E6%B7%B1/", deep)] {
                 let requests = model.revealSidebarRequestID
                 model.expanded = []
                 model.revealTarget = nil
@@ -672,17 +672,22 @@ final class WorkspaceStoreTests: XCTestCase {
         }
     }
 
-    func testPreviewAnchorLinkDoesNotTriggerMissingDocumentAlert() async throws {
+    /// 问不出文稿里原样写的时，从网页解析过的地址换回来。页内锚点哪儿也不去，不误报找不到文稿。
+    func testLinksFromResolvedAddresses() async throws {
+        for (address, link) in [
+            ("mdmde-asset://ws/Docs/%E6%B7%B1/a.md#x", "/Docs/%E6%B7%B1/a.md#x"), ("mdmde-asset://ws/Docs/", "/Docs/"), ("https://example.com/a.md#b", "https://example.com/a.md#b"),
+            ("mdmde-asset://ws/Sub/#section-1", "#section-1"), ("mdmde-asset://ws/#top", "#top"),
+            ("mdmde-preview://app/index.html#top", "#"), ("about:blank", "#"),
+        ] {
+            XCTAssertEqual(WorkspaceAssetSchemeHandler.link(fromResolved: try XCTUnwrap(URL(string: address))), link, address)
+        }
         let model = try makeWindow()
-        let store = model.store
-        let work = try await store.createFolder(at: .appDocumentsRoot, named: "docs")
-        let sub = try await store.createFolder(in: work, named: "Sub")
-        let doc = try await store.createDocument(in: sub, named: "Guide")
-
-        model.openMarkdownLink("mdmde-asset://ws/Sub/#section-1", fromDocument: doc)
-        XCTAssertNil(model.pendingMissingLocalLink, "预览页内 #锚点 被 WebKit 按 <base> 解析后不应误报找不到文稿")
-        model.openMarkdownLink("mdmde-asset://ws/#top", fromDocument: doc)
-        XCTAssertNil(model.pendingMissingLocalLink)
+        let doc = try await model.store.createDocument(in: try await model.store.createFolder(at: .appDocumentsRoot, named: "docs"), named: "Guide")
+        for link in ["#", "#section-1", "#\u{FE0F}-设置"] {
+            model.toastMessage = nil
+            model.openMarkdownLink(link, fromDocument: doc)
+            XCTAssertTrue(model.dialogs.all.isEmpty && model.toastMessage == nil, link)
+        }
     }
 
     func testReceiveIncomingUnindexedDotfileInsideDocumentsDoesNotMoveOriginal() async throws {

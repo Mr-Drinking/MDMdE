@@ -126,23 +126,63 @@ public enum LinkDestination: Equatable, Sendable {
     case here(fragment: String)
     /// 工作区里的一个路径（逻辑路径），也许还有 `#` 后面那一段。
     case path(String, fragment: String?)
-    /// 出了根文件夹，或者写得不像路径。App 看不到那里，说不出有没有。
+    /// 放着根文件夹的那一层：只写了 `iCloud://`，或者 `../` 正好走到那里。
+    case section(WorkspaceDisplayScope)
+    /// 设置里的一级，`Settings://` 后面写的（`SettingsMap.match(_:)`）。
+    case settings(String)
+    /// 斟酌自己的地址，开头写错了，改对开头是这个链接（`AddressInput.corrected`）。后面的名字对不对见 `corrections(of:)`。
+    case misspelled(String)
+    /// 够不着的地方，或者写得不像路径。App 看不到那里，说不出有没有。
     case unreachable
 
     /// 链接里 `#` 后面那一段，没写为空。
     public static func fragment(of href: String) -> String? { href.split(atFirst: "#").after }
 
-    /// 路径的认法和点链接时是同一个（`WorkspacePath.resolveLink`）。
-    public init(href: String, in documentPath: String) {
-        let (place, fragment) = href.split(atFirst: "#")
+    /// 点链接、断链检查、反向链接都照它认，路径见 `WorkspacePath.resolveLink`。
+    public init(href: String, in documentPath: String, isMedia: Bool = false) {
+        let (place, fragment) = href.split(atFirst: "#"), address = AddressInput(link: href)
         if place.isEmpty {
             self = .here(fragment: fragment ?? "")
-        } else if place.hasPrefix("//") || WorkspacePath.hasExternalURIScheme(place) {
+        } else if let address, address.place == .settings, !isMedia {
+            self = .settings(address.path)
+        } else if !isMedia, let corrected = AddressInput.corrected(href) {
+            self = .misspelled(corrected)
+        } else if address == nil, place.hasPrefix("//") || WorkspacePath.hasExternalURIScheme(place) {
             self = .external
-        } else if let path = WorkspacePath.resolveLink(place, from: documentPath) {
+        } else if let path = WorkspacePath.resolveLink(place, from: documentPath, isMedia: isMedia) {
             self = .path(path, fragment: fragment)
+        } else if !isMedia, let scope = WorkspacePath.section(of: place, from: documentPath) {
+            self = .section(scope)
         } else {
             self = .unreachable
         }
+    }
+
+    /// 开头改对了的链接（`misspelled`），后面的名字只差大小写的也一起改对，照着写就打得开。没有的、不只是大小写不对的不在里面。
+    /// 一次给一批，索引只过一遍。
+    public static func corrections(of links: Set<String>, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> [String: String] {
+        /// 换掉写错的路径，`#`、`?` 后面的留着
+        func rewrite(_ link: String, to address: String) -> String {
+            let rest = String(String.UnicodeScalarView(link.unicodeScalars.drop { $0 != "#" && $0 != "?" }))
+            return LinkAddress.encoded(address) + (WorkspacePath.isFolderLink(link) ? "/" : "") + rest
+        }
+        var found: [String: String] = [:], unlisted: [String: [String]] = [:]
+        for link in links {
+            switch LinkDestination(href: link, in: "") {
+            case .settings(let path):
+                if case .caseMismatch(let place) = settings.match(path) { found[link] = LinkAddress.encoded(settings.path(to: place)) }
+            case .path(let path, _):
+                let names = LocalLinkMatch.names(writtenAs: path, in: link)
+                if LocalLinkMatch.listed(names, writtenAs: link, files: files, folders: folders) == nil { unlisted[link] = names }
+            case .external, .here, .section, .misspelled, .unreachable: break
+            }
+        }
+        let actualFiles = LocalLinkMatch.caseVariants(of: Set(unlisted.values.joined()), in: files)
+        let actualFolders = LocalLinkMatch.caseVariants(of: Set(unlisted.values.map { $0[0] }), in: folders)
+        for (link, names) in unlisted {
+            guard let actual = LocalLinkMatch.caseVariant(of: names, writtenAs: link, files: actualFiles, folders: actualFolders) else { continue }
+            found[link] = rewrite(link, to: WorkspacePath.displayPath(of: actual))
+        }
+        return found
     }
 }

@@ -84,6 +84,8 @@ final class AddressPathTests: XCTestCase {
         ]
         for (input, expected) in found { XCTAssertEqual(resolve(input), expected, input) }
         XCTAssertEqual(resolve("同名", from: "iCloud:笔记/别的.md"), .document("iCloud:笔记/同名.md"), "先找正看着的这一篇旁边的")
+        XCTAssertEqual(resolve("../日记/今天", from: "iCloud:笔记/别的.md"), .document("iCloud:日记/今天.md"), "`..` 走得到哪儿，和文稿里的链接一样")
+        XCTAssertEqual(resolve("../项目/README", from: "External:资料/同名.md"), .notFound)
     }
 
     /// 旧写法（作者定，不认）当成普通的文件夹名：真有这么叫的文件夹才找得到。

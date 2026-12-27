@@ -335,6 +335,13 @@ final class WorkspaceStore {
         return workspace(named: WorkspacePath.workspace(of: path)).map { .external($0.id) } ?? .local
     }
 
+    /// 这个名字的外部文件夹刚挂上，头一次还没扫完，列表里还没有（`composeIndex`）：不能说没有打开。
+    func isMountingExternalFolder(named name: String) -> Bool {
+        externalMounts.rows.contains {
+            externalParts[$0.id] == nil && followedExternalNames[$0.id] == nil && PathIdentity.equals($0.displayName, name, caseSensitive: false)
+        }
+    }
+
     func indexPart(of destination: CreateItemDestination) -> IndexPart {
         switch destination {
         case .appDocumentsRoot, .builtIn: .local

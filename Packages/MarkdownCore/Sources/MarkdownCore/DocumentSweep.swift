@@ -28,33 +28,41 @@ public enum DocumentSweep {
 
     /// 按路径的先后，一次次交出目前找到的全部；都看完了，或者找够 `limit` 个就结束。不再要了（任务取消），在读的一起取消。
     /// - Parameters:
+    ///   - isFirst: 哪些先看，找到的也排在前面，它们之间照路径的先后。前面的都开始读了，才轮到剩下的。
     ///   - size: 一个算 `limit` 里的几个。算 0 个的有多少交多少。
     ///   - time: 最多看这么久，到时限就交出已经找到的、马上结束，不等在读、在看的那几篇。不给就等到都看完。
+    ///   - patience: 一篇最多等这么久，还没读到的当作读不出。一处（`WorkspacePath.location(of:)`）这么久一篇都没读到，
+    ///     那里剩下的也当作读不出，不再去读。不给就一直等。
     ///   - read: 读一篇的正文，读不出为空，取消了要马上返回。
     ///   - look: 从一篇的正文里找要的东西。读不出的，正文是空的。
     public static func results<Item: Sendable>(
-        in sources: [Source], limit: Int = .max, counting size: @escaping @Sendable (Item) -> Int = { _ in 1 }, within time: Duration? = nil,
+        in sources: [Source], startingWith isFirst: @escaping @Sendable (_ path: String) -> Bool = { _ in false },
+        limit: Int = .max, counting size: @escaping @Sendable (Item) -> Int = { _ in 1 }, within time: Duration? = nil, patience: Duration? = nil,
         reading read: @escaping @Sendable (String) async -> String?,
         looking look: @escaping @Sendable (_ path: String, _ text: String?) async -> [Item]
     ) -> AsyncStream<[Item]> {
         AsyncStream { continuation in
-            let task = Task { await run(sources, limit, size, time, read, look, continuation) }
+            let task = Task { await run(sources, isFirst, limit, size, time, patience, read, look, continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
     private enum Event<Item: Sendable> {
         case tick
-        case looked(Int, [Item])
+        /// 有回应了，读不出也算。往下是看，看得慢不算读得慢
+        case answered(Int)
+        case looked(Int, [Item], isGivenUp: Bool)
     }
 
     private static func run<Item: Sendable>(
-        _ sources: [Source], _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?,
+        _ sources: [Source], _ isFirst: @Sendable (String) -> Bool, _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?, _ patience: Duration?,
         _ read: @escaping @Sendable (String) async -> String?,
         _ look: @escaping @Sendable (String, String?) async -> [Item], _ results: AsyncStream<[Item]>.Continuation
     ) async {
         let start = ContinuousClock.now
-        let ordered = sources.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        let ordered = sources.map { (source: $0, isFirst: isFirst($0.path)) }.sorted {
+            $0.isFirst == $1.isFirst ? $0.source.path.localizedStandardCompare($1.source.path) == .orderedAscending : $0.isFirst
+        }.map(\.source)
         let (events, feed) = AsyncStream<Event<Item>>.makeStream()
         await withTaskGroup(of: Void.self) { group in
             group.addTask {
@@ -69,17 +77,48 @@ public enum DocumentSweep {
             var total = 0
             // 第一次交出的可能是空的：上一次的结果到此为止
             var hasNews = true
+            /// 还没有回应的；等不及、当作读不出的
+            var unanswered: Set<Int> = [], givenUp: Set<Int> = []
+            /// 每一处最近一次有回应是什么时候；`patience` 这么久都没有回应的几处
+            var lastAnswers: [String: ContinuousClock.Instant] = [:], silent: Set<String> = []
+            func giveUp(on index: Int) {
+                let path = ordered[index].path
+                unanswered.remove(index)
+                givenUp.insert(index)
+                group.addTask { feed.yield(.looked(index, await look(path, nil), isGivenUp: true)) }
+            }
+            func giveUpOnSlowReads() {
+                guard let patience else { return }
+                let now = ContinuousClock.now
+                for index in unanswered {
+                    guard let start = reading[index], start.duration(to: now) >= patience else { continue }
+                    let place = WorkspacePath.location(of: ordered[index].path)
+                    if (lastAnswers[place] ?? start).duration(to: now) >= patience { silent.insert(place) }
+                    giveUp(on: index)
+                }
+            }
             func readMore() {
                 let now = ContinuousClock.now
                 var busy = reading.values.count { $0.duration(to: now) < slowRead }
                 while next < ordered.count, busy < concurrentReads, total < limit, !Task.isCancelled {
                     let index = next, source = ordered[index]
                     next += 1
+                    if source.text == nil, !silent.isEmpty, silent.contains(WorkspacePath.location(of: source.path)) {
+                        // 没有真的去读，不占位置
+                        reading[index] = now - slowRead
+                        giveUp(on: index)
+                        continue
+                    }
                     reading[index] = now
                     busy += 1
+                    if source.text == nil { unanswered.insert(index) }
                     group.addTask {
-                        let text = if let text = source.text { text } else { await read(source.path) }
-                        feed.yield(.looked(index, await look(source.path, text)))
+                        var text = source.text
+                        if text == nil {
+                            text = await read(source.path)
+                            feed.yield(.answered(index))
+                        }
+                        feed.yield(.looked(index, await look(source.path, text), isGivenUp: false))
                     }
                 }
             }
@@ -98,8 +137,15 @@ public enum DocumentSweep {
             if !reading.isEmpty {
                 for await event in events {
                     switch event {
-                    case .tick: publishNews()
-                    case .looked(let index, let items):
+                    case .tick:
+                        giveUpOnSlowReads()
+                        publishNews()
+                    case .answered(let index):
+                        unanswered.remove(index)
+                        lastAnswers[WorkspacePath.location(of: ordered[index].path)] = .now
+                    // 等不及以后才读到的，不算了
+                    case .looked(let index, _, isGivenUp: false) where givenUp.contains(index): break
+                    case .looked(let index, let items, _):
                         reading[index] = nil
                         if !items.isEmpty {
                             found[index] = items

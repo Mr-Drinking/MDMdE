@@ -30,6 +30,8 @@
   让网页自己 `requestAnimationFrame` 两次再报（`GFMPreviewWebView.Coordinator.reachScreen`）。
 - `withAnimation` 按 `.logicallyComplete` 收尾时，弹簧还剩一点尾巴（宽屏上约 1pt）。这时关掉动画把值设回原位，尾巴照样接着放，
   页面先偏一点再归位。要在修饰符里当场截住（`PageSwipe.swift` 的 `PageShift.isStill`）。
+  起动速度大的弹簧，`.logicallyComplete` 来的时候还差将近一个百分点，宽屏上有 10pt，截住会看见跳一下，要等 `.removed`（`PagePush.depart`）。
+- `Transaction()` 只设 `disablesAnimations` 挡不住外面套着的 `withAnimation`，要写 `Transaction(animation: nil)`（iOS 27.3 模拟器，`PagePush.still`）。
 - SwiftUI 的 `reorderContainer(for: Item.self)` 按元素类型认条目：`.reorderable()` 所在的 `ForEach` 要直接遍历 `[Item]`。
 - 网格里不要用 `.reorderable()`（iOS 27.3 模拟器，自定义 `Layout`、`LazyVGrid` 都这样，横屏三列最明显；一行排开的标签条没有这个问题）：
   - 它按卡片画面上此刻的位置认手指底下是谁。让位的卡片从手指底下滑过去，又算碰到一次，空位就停在旁边不动了。

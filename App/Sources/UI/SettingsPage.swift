@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 设置：一个标签页，一个窗口只开一个（docs/safari-tabs.md「核心模型」）。照系统的「设置」分级：第一级每类一行，点了进下一级，
+// 设置：和文稿一样是标签页里的一页，能同时开几个（docs/safari-tabs.md「核心模型」）。照系统的「设置」分级：第一级每类一行，点了进下一级，
 // 每一级和起始页一样是铺成一整页的分组列表（ListPage.swift）。法律信息那几级在 LegalInfoView.swift。
 // 只留用户能理解的选项，说明写效果不写实现（审计第五节）。
 // 不套导航栈：它自己的右滑返回会和整页右滑返回抢，停在哪一级也进不了地址栏。
@@ -14,21 +14,24 @@ import UIKit
 // MARK: - 装进标签页
 
 struct SettingsPageHost: UIViewControllerRepresentable {
-    let place: SettingsPlace
+    let id: SettingsPageID
     let insets: ListPageInsets
+    var onScroll: ((ScrollChromeSample) -> Void)?
     @Environment(WindowModel.self) private var model
 
-    private var page: SettingsPage { SettingsPage(place: place, insets: insets) }
+    private var page: SettingsPage { SettingsPage(id: id, insets: insets) }
 
     func makeUIViewController(context: Context) -> ListPageController {
-        let controller = ListPageController(page, in: model, avoidsKeyboard: place.hasTextField), place = place
-        controller.position = model.screen.settingsPositions[place]
-        controller.onLeave = { [weak model] in model?.keepSettingsPosition($0, at: place) }
-        model.screen.settingsPageViews[place] = { [weak controller] in controller?.view }
+        let controller = ListPageController(page, in: model, avoidsKeyboard: id.place.hasTextField), id = id
+        controller.position = model.screen.settingsPositions[id]
+        controller.onLeave = { [weak model] in model?.keepSettingsPosition($0, at: id) }
+        controller.onScroll = onScroll
+        model.screen.settingsPages[id] = { [weak controller] in controller }
         return controller
     }
 
     func updateUIViewController(_ controller: ListPageController, context: Context) {
+        controller.onScroll = onScroll
         controller.display(page, in: model)
     }
 }
@@ -46,12 +49,12 @@ private extension SettingsPlace {
 // MARK: - 一级一页
 
 struct SettingsPage: View {
-    let place: SettingsPlace
+    let id: SettingsPageID
     let insets: ListPageInsets
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        let title = model.title(of: place)
+        let place = id.place, title = model.title(of: place)
         Form {
             ICloudRecoverySection()
 
@@ -80,7 +83,7 @@ struct SettingsPage: View {
             case .about: AboutSettings()
             case .legal: LegalInfoSections()
             case .legalText(let text): LegalTextSection(text: text)
-            case .thirdParty: ThirdPartySections()
+            case .thirdParty: ThirdPartySections(tab: id.tab)
             case .component(let id): ComponentSections(id: id)
             }
         }
@@ -88,7 +91,7 @@ struct SettingsPage: View {
         .listPage(insets, avoidsKeyboard: place.hasTextField)
         // 根文件夹移除了，它这一级也就没有了
         .onChange(of: title.isEmpty, initial: true) { _, isGone in
-            if isGone { model.leaveSettings(place) }
+            if isGone { model.dropSettings(place) }
         }
     }
 }
@@ -115,7 +118,13 @@ struct SettingsLink<Label: View>: View {
         Button { model.presentSettings(at: place) } label: {
             HStack(spacing: 8) {
                 // 颜色都写明：按钮里的 .primary、.secondary 跟着强调色走。图标要别的颜色的，在标签里自己写
-                LabeledContent { Text(value).foregroundStyle(Color.secondary) } label: { label.foregroundStyle(Color.primary) }
+                Group {
+                    if value.isEmpty { label } else { LabeledContent { Text(value).foregroundStyle(Color.secondary) } label: { label } }
+                }
+                .foregroundStyle(Color.primary)
+                .multilineTextAlignment(.leading)
+                // 撑满：名字折了行的只占字那么宽，箭头会跟着缩进来
+                .frame(maxWidth: .infinity, alignment: .leading)
                 Image(systemName: "chevron.forward")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color(.tertiaryLabel))
@@ -368,12 +377,17 @@ private struct TabSettings: View {
         @Bindable var model = model
 
         Section {
-            Picker("从文件列表打开文稿时", selection: $model.fileTreeOpenBehavior) {
-                ForEach(FileTreeOpenBehavior.allCases) { behavior in
-                    Text(behavior.displayTitle).tag(behavior)
+            Picker("打开文稿和设置时", selection: $model.openPlacement) {
+                ForEach(OpenPlacement.allCases) { placement in
+                    Text(placement.displayTitle).tag(placement)
                 }
             }
-            Toggle("在新标签页中打开文稿链接", isOn: $model.opensFileLinksInNewTab)
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: {
+            SettingsHeading("打开文稿和设置时")
+        } footer: {
+            Text("从文件列表、起始页、搜索结果和链接打开文稿时都适用。替换当前标签页时，向右滑动可以返回上一页。")
         }
         Section {
             Toggle("总是显示标签栏", isOn: $model.alwaysShowTabStripOnWide)

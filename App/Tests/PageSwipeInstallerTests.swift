@@ -46,7 +46,6 @@ final class PageSwipeInstallerTests: XCTestCase {
         XCTAssertEqual(install(back: false).enabled, [false, true, false])
         XCTAssertEqual(install(forward: false).enabled, [true, false, true])
         XCTAssertEqual(install(content: false).enabled, [true, true, false], "编辑地址栏时只留左右边缘")
-        XCTAssertEqual(install(back: false, ownsLeftEdge: true).enabled, [true, true, false], "退不回去也占住左边缘")
     }
 
     /// 滑到一半，手势跟着页面一起拆掉了，或者页面的宽度变了：说一声打断了，只说一次。没在滑的时候不用说。
@@ -85,12 +84,12 @@ final class PageSwipeInstallerTests: XCTestCase {
     }
 
     private func install(
-        back: Bool = true, forward: Bool = true, content: Bool = true, ownsLeftEdge: Bool = false,
+        back: Bool = true, forward: Bool = true, content: Bool = true,
         onBegan: @escaping (PageSwipeRules.Start) -> Void = { _ in }, onCancelled: @escaping () -> Void = {}
     ) -> Swipes {
         let coordinator = PageSwipeInstaller.Coordinator(PageSwipeInstaller(
             canSwipeBack: back, canSwipeForward: forward, allowsContentSwipe: content, contentTop: 0,
-            ownsLeftEdge: ownsLeftEdge, isBusy: false, onBegan: onBegan, onChanged: { _ in }, onEnded: { _, _ in }, onCancelled: onCancelled
+            isBusy: false, onBegan: onBegan, onChanged: { _ in }, onEnded: { _, _ in }, onCancelled: onCancelled
         ))
         let host = UIView(frame: CGRect(x: 0, y: 0, width: 300, height: 600))
         coordinator.installRecognizers(on: host)

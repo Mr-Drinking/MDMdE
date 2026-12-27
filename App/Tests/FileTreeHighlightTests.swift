@@ -47,6 +47,7 @@ final class FileTreeHighlightTests: XCTestCase {
         // 回车：打开高亮的那一篇
         XCTAssertTrue(model.openFileTreeHighlight())
         XCTAssertEqual(model.currentDocument, docB)
+        try await waitUntil { model.documentSession(for: docB)?.isLoaded == true }
 
         // 当前文稿变了，高亮回到当前文稿
         model.openFile(docA)

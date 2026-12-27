@@ -658,6 +658,17 @@ final class PreviewPageWebView: WKWebView {
     private func placeIndicator() {
         scrollView.setVerticalIndicatorEnds(top: indicatorEnds.top, bottom: indicatorEnds.bottom)
     }
+
+    /// 滚一个像素再滚回来，让网页重算各个元素在屏幕上的位置。正在滚的不用。
+    func nudge() {
+        guard !scrollView.isTracking, !scrollView.isDecelerating else { return }
+        let start = scrollView.contentOffset, step = CGPoint(x: start.x, y: start.y + 1 / max(1, traitCollection.displayScale))
+        scrollView.contentOffset = step
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            if scrollView.contentOffset == step { scrollView.contentOffset = start }
+        }
+    }
 }
 
 /// 网页视图放在自己的控制器里，和编辑区一样，安全区才会一层层传下来。直接把视图交给 SwiftUI 的话，中间夹着的几层把它清成 0，

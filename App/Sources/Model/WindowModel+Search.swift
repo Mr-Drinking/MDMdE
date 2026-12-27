@@ -188,6 +188,8 @@ extension WindowModel {
         textSearchTask?.cancel()
         dismissKeyboard()
         // 查询词、查到的结果留到下次点开再换：搜索页和输入框还要淡一会儿，先清掉的话字会先没
-        withAnimation(.addressBar) { isAddressEditing = false }
+        withAnimation(.addressBar) { isAddressEditing = false } completion: { [weak self] in
+            if self?.isSearchPageShown == false { self?.isCoveredBySearch = false }
+        }
     }
 }

@@ -43,7 +43,7 @@ final class FavoriteKeepingTests: XCTestCase {
 
     /// 本机文稿目录里放好 `local`，iCloud 容器的 `Documents/` 里放好 `cloud`（相对路径和内容）。
     private func makeEnv(local: [String: String] = [:], cloud: [String: String] = [:]) throws -> Env {
-        let (root, defaults) = makeIsolatedStorage()
+        let (root, defaults) = makeIsolatedStorage(asShipped: true)
         let localDocs = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
         let container = root.appending(path: "Container", directoryHint: .isDirectory)
         let containerDocs = container.appending(path: "Documents", directoryHint: .isDirectory)

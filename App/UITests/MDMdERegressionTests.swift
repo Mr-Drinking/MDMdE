@@ -677,40 +677,94 @@ final class MDMdERegressionTests: XCTestCase {
         }
     }
 
-    /// 从别的标签页打开的新标签页，滑回来源标签页时关掉自己（照 Safari），能从「最近关闭的标签页」找回来。
+    /// 新开的标签页没有可退的（作者定）：从正文、从左边缘往右滑，页面都不动，不关自己。竖屏手机从左边缘也拉不出边栏，那里没有文件列表，
+    /// 拉出来是一块盖住页面的白板。
     @MainActor
-    func testSwipingBackToTheOpenerClosesTheNewTab() throws {
+    func testANewTabStaysPutWhenSwipedBack() throws {
         defer { XCUIDevice.shared.orientation = .portrait }
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp(arguments: ["-mdmde_previewMode_v1", "inPlace"])
-        let tabs = app.buttons["标签页"].firstMatch, editor = app.textViews.firstMatch, web = app.webViews.firstMatch
-        for (orientation, way) in [(UIDeviceOrientation.portrait, "在新标签页预览"), (.landscapeLeft, "在新标签页预览")] {
-            let name = (orientation == .portrait ? "竖屏" : "横屏") + way
-            XCUIDevice.shared.orientation = .portrait
-            sleep(2)
-            MDMdEUITestSupport.resetToStartPage(app)
-            XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
-            XCTAssertTrue(editor.waitForExistence(timeout: 5))
-            // 只看多了、少了几个：起始页前面要是还有别的页，iPad 上从文件列表打开的文稿会另开一个标签页（`BrowserTab.isEmptyStartPage`）
-            let before = tabCount(app)
-            XCUIDevice.shared.orientation = orientation
-            sleep(2)
-            app.buttons["预览"].firstMatch.press(forDuration: 1)
-            let newTab = app.buttons[way].firstMatch
-            XCTAssertTrue(newTab.waitForExistence(timeout: 3), name)
-            newTab.tap()
-            XCTAssertTrue(web.waitForExistence(timeout: 8), name)
-            sleep(1)
-            XCTAssertEqual(tabCount(app), before + 1, name)
+        let editor = app.textViews.firstMatch, web = app.webViews.firstMatch
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        // 只看多了、少了几个：起始页前面要是还有别的页，打开的文稿会另开一个标签页（`BrowserTab.isEmptyStartPage`）
+        let before = tabCount(app)
+        app.buttons["预览"].firstMatch.press(forDuration: 1)
+        let newTab = app.buttons["在新标签页预览"].firstMatch
+        XCTAssertTrue(newTab.waitForExistence(timeout: 3))
+        newTab.tap()
+        XCTAssertTrue(web.waitForExistence(timeout: 8))
+        sleep(1)
+        XCTAssertEqual(tabCount(app), before + 1)
 
-            swipeBack(in: app)
-            XCTAssertTrue(web.waitForNonExistence(timeout: 3), "\(name)：应回到来源标签页")
-            XCTAssertTrue(editor.exists, name)
-            XCTAssertEqual(tabCount(app), before, "\(name)：新标签页应关掉")
-            tabs.press(forDuration: 1)
-            XCTAssertTrue(app.buttons["最近关闭的标签页"].firstMatch.waitForExistence(timeout: 3), "\(name)：误滑了要找得回来")
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        let address = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "欢迎使用斟酌.md")).firstMatch
+        let isPhone = app.otherElements["sheetControlBar"].firstMatch.exists
+        for fromX in isPhone ? [CGFloat(0.12), 0, 0] : [0.55] {
+            swipePage(in: app, fromX: fromX, toX: 0.97)
+            XCTAssertTrue(web.exists, "从\(fromX)处")
+            XCTAssertEqual(tabCount(app), before + 1, "从\(fromX)处")
+            XCTAssertTrue(address.isHittable, "从\(fromX)处：页面上不该盖着东西")
         }
+    }
+
+    /// 「打开文稿和设置时」改成替换当前标签页：打开的文稿、设置都在这一页里，右滑退得回来；改回新建标签页，设置另开一个。
+    @MainActor
+    func testOpeningReplacesTheCurrentTabWhenAsked() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        MDMdEUITestSupport.resetToStartPage(app)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "欢迎使用斟酌.md", in: app))
+        let editor = app.textViews.firstMatch, page = app.collectionViews["settingsPage"].firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        let before = tabCount(app)
+        func choose(_ title: String) {
+            MDMdEUITestSupport.openSettings(app)
+            MDMdEUITestSupport.enterSettings("标签页", in: app)
+            let row = page.descendants(matching: .any).matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 3), title)
+            row.tap()
+            snap("tab-settings")
+            MDMdEUITestSupport.closeSettings(app)
+        }
+        choose("替换当前标签页")
+        XCTAssertEqual(tabCount(app), before, "设置关掉了")
+        MDMdEUITestSupport.openSettings(app)
+        XCTAssertEqual(tabCount(app), before, "设置也替换")
+        MDMdEUITestSupport.swipeBackInSettings(from: "设置", in: app)
+        XCTAssertTrue(page.waitForNonExistence(timeout: 4), "右滑退得回来")
+        XCTAssertTrue(editor.exists)
+        XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "CJK强调测试.md", in: app))
+        XCTAssertEqual(tabCount(app), before)
+        swipeBack(in: app)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "欢迎使用斟酌.md")).firstMatch.waitForExistence(timeout: 4))
+
+        choose("新建标签页")
+        MDMdEUITestSupport.openSettings(app)
+        XCTAssertEqual(tabCount(app), before + 1)
+        MDMdEUITestSupport.closeSettings(app)
+        XCTAssertEqual(tabCount(app), before)
+    }
+
+    /// 设置往下翻也收起顶栏（作者定），往回翻展开；点小胶囊也展开，不离开这一级。
+    @MainActor
+    func testSettingsCollapseTheTopChrome() throws {
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchApp()
+        let page = MDMdEUITestSupport.openSettings(app)
+        for row in ["关于斟酌", "法律信息", "第三方组件"] { MDMdEUITestSupport.enterSettings(row, in: app) }
+        let pill = app.buttons["展开地址栏与工具栏"].firstMatch
+        // iPad 上列表铺到边栏底下，从右半边拖
+        dragPage(in: page, x: 0.66, towardEnd: true)
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4), "往下翻应收起顶栏")
+        dragPage(in: page, x: 0.66, towardEnd: false)
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "往回翻应展开顶栏")
+        dragPage(in: page, x: 0.66, towardEnd: true)
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: true, timeout: 4))
+        pill.tap()
+        XCTAssertTrue(pill.wait(for: \.isHittable, toEqual: false, timeout: 4), "点小胶囊应展开")
+        XCTAssertTrue(app.buttons["设置，关于斟酌/法律信息/第三方组件"].firstMatch.exists)
+        MDMdEUITestSupport.closeSettings(app)
     }
 
     /// 预览里长代码能横着滚：在上面往右滑归它自己，滚到最左边也不返回；旁边的正文上滑才返回。
@@ -1323,7 +1377,7 @@ final class MDMdERegressionTests: XCTestCase {
         MDMdEUITestSupport.enterSettings("关于斟酌", in: app)
         MDMdEUITestSupport.enterSettings("法律信息", in: app)
         MDMdEUITestSupport.enterSettings("GNU通用公共许可证第3版", titled: "GPL-3.0", in: app)
-        let address = app.buttons["设置/关于斟酌/法律信息/GPL-3.0"].firstMatch
+        let address = app.buttons["设置，关于斟酌/法律信息/GPL-3.0"].firstMatch
         XCTAssertTrue(address.waitForExistence(timeout: 3), "地址栏写着路径")
         for (orientation, name) in [(UIDeviceOrientation.landscapeLeft, "settings-landscape"), (.portrait, "settings-portrait-back")] {
             XCUIDevice.shared.orientation = orientation
@@ -1344,7 +1398,7 @@ final class MDMdERegressionTests: XCTestCase {
         MDMdEUITestSupport.enterSettings("标签页", in: app)
         // 一行里套着两层，里面那个才是开关本身
         let knob = page.switches["总是显示标签栏"].firstMatch.switches.firstMatch
-        let address = app.buttons["设置/标签页"].firstMatch
+        let address = app.buttons["设置，标签页"].firstMatch
         if knob.value as? String == "1" { knob.tap() }
         knob.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
             .press(forDuration: 0.05, thenDragTo: knob.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)), withVelocity: 200, thenHoldForDuration: 0.15)
@@ -1376,9 +1430,9 @@ final class MDMdERegressionTests: XCTestCase {
         open("settings://关于斟酌/法律信息", from: "搜索或输入路径")
         XCTAssertTrue(page.staticTexts["法律信息"].firstMatch.waitForExistence(timeout: 4))
         MDMdEUITestSupport.hittableButton("返回", in: app)?.tap()
-        XCTAssertTrue(app.buttons["设置/关于斟酌"].firstMatch.waitForExistence(timeout: 4), "没从上一级进来，也回上一级")
+        XCTAssertTrue(app.buttons["设置，关于斟酌"].firstMatch.waitForExistence(timeout: 4), "没从上一级进来，也回上一级")
         MDMdEUITestSupport.hittableButton("前进", in: app)?.tap()
-        XCTAssertTrue(app.buttons["设置/关于斟酌/法律信息"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["设置，关于斟酌/法律信息"].firstMatch.waitForExistence(timeout: 4))
         for title in ["法律信息", "关于斟酌"] where page.staticTexts[title].firstMatch.exists { MDMdEUITestSupport.swipeBackInSettings(from: title, in: app) }
         XCTAssertTrue(app.collectionViews["startPage"].firstMatch.waitForExistence(timeout: 4), "右滑回到来时的起始页")
 

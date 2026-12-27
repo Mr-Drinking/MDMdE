@@ -445,14 +445,11 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let oldTabID = win.selectedID
         original.applyExternalBatchReplacement("旧页的稿")
         original.detach(.deletedRemotely)
-        let opener = win.currentTab
         try Data("替代稿\n".utf8).write(to: source, options: .atomic)
         await store.rescanAllWorkspacesAsync()
         XCTAssertNil(win.shareableDocumentURL(for: a, tabID: oldTabID, sessionID: original.id))
         win.openFile(b, inNewTab: true)
         let bSession = try await loadedSession(b, in: win)
-        XCTAssertEqual(win.previousTrailOpener?.id, opener.id)
-        XCTAssertEqual(win.trailSnippet(for: a, opener: opener), "旧页的稿")
         bSession.hasExternalConflict = true
         win.openFile(a, atOneBasedLine: 7)
         try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
@@ -1351,7 +1348,7 @@ extension ExternalDocumentMoveTests {
         XCTAssertTrue(first.documentSession(for: doc, tabID: oldTab) === session, "旧页照样取到原会话")
 
         first.newTab(animated: false)
-        first.openFileFromFileTree(renamed)
+        first.openFile(renamed)
         XCTAssertNotEqual(first.selectedID, oldTab, "新位置不落在旧页上")
         XCTAssertEqual(first.tabs.count, 2)
         let opened = try await loadedSession(renamed, in: first)
@@ -1518,8 +1515,7 @@ extension ExternalDocumentMoveTests {
     // 原 testReplacingTheOldPathTabWithTheNewPathKeepsTheMovingSession
     func testReplacingTheMovedPageAsksBeforeDroppingTheDraft() async throws {
         let app = try makeTwoWindowApp()
-        let (store, shared, first) = (app.store, app.shared, app.first)
-        shared.fileTreeOpenBehavior = .replaceCurrent
+        let (store, first) = (app.store, app.first)
         let doc = try await store.createDocument(in: folder, named: "甲")
         let originalURL = try XCTUnwrap(store.url(for: doc))
         first.openFile(doc)
@@ -1535,7 +1531,7 @@ extension ExternalDocumentMoveTests {
         let renamed = "\(folder)/甲改名.md"
         XCTAssertTrue(store.isFile(renamed))
 
-        first.openFileFromFileTree(renamed)
+        first.openFile(renamed)
         try await waitUntil { first.pendingUnsavedClose != nil }
         let prompt = try XCTUnwrap(first.pendingUnsavedClose)
         XCTAssertEqual(prompt.sessionID, session.id)
@@ -1572,7 +1568,7 @@ extension ExternalDocumentMoveTests {
         await store.rescanAllWorkspacesAsync()
         let moved = "\(subfolder)/甲.md"
 
-        second.openFileFromFileTree(moved)
+        second.openFile(moved)
         XCTAssertEqual(second.currentDocument, moved)
         let opened = try await loadedSession(moved, in: second)
         XCTAssertFalse(opened === session, "第二个窗口按新路径另开会话")

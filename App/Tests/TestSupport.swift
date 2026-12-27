@@ -105,12 +105,16 @@ extension XCTestCase {
     }
 
     /// 这条用例自己的临时目录（还没建）和偏好，跑完删掉。不碰模拟器里用户的文稿和设置。
+    /// 偏好里「打开文稿和设置时」选的是替换当前标签页，一条用例里先后打开几篇，都在一个标签页里；要新开的用例自己改。
+    /// `asShipped`：什么都不预先选，和刚装好的一样。核对往云端写了什么的用例要给，不然这一项也算改过，会被推上去。
     @MainActor @nonobjc
-    func makeIsolatedStorage() -> (root: URL, defaults: MemoryDefaults) {
+    func makeIsolatedStorage(asShipped: Bool = false) -> (root: URL, defaults: MemoryDefaults) {
         let name = "mdmde.\(type(of: self)).\(UUID().uuidString)"
         let root = URL.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
-        return (root, MemoryDefaults())
+        let defaults = MemoryDefaults()
+        if !asShipped { defaults.set(OpenPlacement.replaceCurrent.rawValue, forKey: "mdmde_fileTreeOpenBehavior_v1") }
+        return (root, defaults)
     }
 
     /// 像别的程序正在写（或者正在读）那样占住一个文件，占上了才返回，`signal` 以后放开。

@@ -85,6 +85,21 @@ enum TabContentSnapshotter {
         return PageShot(image: image, frame: visible, isDark: layout.isDark, isBlank: isBlank)
     }
 
+    /// 留住整页此刻的画面，铺到 `page` 上。条件和 `shoot` 一样：每一块都在屏幕上，拼起来正好是一页。
+    static func freeze(_ views: [UIView], onto page: UIView, in layout: PageLayout) -> Bool {
+        let width = views.reduce(0) { $0 + $1.bounds.width }
+        guard abs(width - layout.whole.width) < 1, views.allSatisfy({ $0.window != nil && !$0.isHidden && abs($0.bounds.height - layout.whole.height) < 1 })
+        else { return false }
+        var x: CGFloat = 0
+        for view in views {
+            guard let copy = view.snapshotView(afterScreenUpdates: false) else { return false }
+            copy.frame.origin = CGPoint(x: x, y: 0)
+            page.addSubview(copy)
+            x += view.bounds.width
+        }
+        return true
+    }
+
     /// `place` 这一块是不是从头到尾一个颜色。有字的页面看几行像素就知道了，整块空白才会看到底。
     private static func isBlank(_ place: CGRect, in context: CGContext, showing visible: CGRect) -> Bool {
         guard let data = context.data, context.bitsPerPixel == 32, !place.isEmpty else { return false }

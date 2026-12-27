@@ -15,20 +15,22 @@ final class WorkspaceScreen {
     @ObservationIgnored var layout = PageLayout()
     /// 侧滑返回、前进走到哪一步
     let swipe = PageSwipe()
+    /// 点进一页、按按钮退回来的过场
+    let push = PagePush()
     /// 顶栏此刻占多高，往下翻时会收矮。轻提示排在它下面。不参与观察：滚动时它逐帧在变
     @ObservationIgnored var topChromeHeight: CGFloat = 0
     /// 滚动条的上端离页面顶边多远：贴着顶栏此刻的下沿，有横幅时在横幅下面。同样逐帧在变（`WindowModel.moveScrollIndicators`）
     @ObservationIgnored var indicatorTop: CGFloat = 0
     @ObservationIgnored var isTopChromeExpanded = true
-    /// 起始页的视图，拍画面用（`StartPageSnapshotHost` 登记）
-    @ObservationIgnored var startPageView: (() -> UIView?)?
-    /// 设置各级的视图，拍画面用（`SettingsPageHost` 登记）
-    @ObservationIgnored var settingsPageViews: [SettingsPlace: () -> UIView?] = [:]
-    /// 设置各级翻到了哪里，切走、往里走再回来还停在原处。回不去的由 `WindowModel.tabs` 放掉。
+    /// 起始页的控制器，拍画面、收顶栏用（`StartPageSnapshotHost` 登记）
+    @ObservationIgnored var startPage: (() -> ListPageController?)?
+    /// 设置各页的控制器，用处同上（`SettingsPageHost` 登记）
+    @ObservationIgnored var settingsPages: [SettingsPageID: () -> ListPageController?] = [:]
+    /// 设置各页翻到了哪里，切走、往里走再回来还停在原处。回不去的由 `WindowModel.tabs` 放掉。
     /// 不留着整个页面：托管控制器换一个 SwiftUI 父层，里面的视图全部重建（docs/pitfalls/layout-and-sizing.md）
-    @ObservationIgnored var settingsPositions: [SettingsPlace: ListPageController.Position] = [:]
-    /// 「第三方组件」里筛着的字，点进一个组件再回来还在
-    var componentQuery = ""
+    @ObservationIgnored var settingsPositions: [SettingsPageID: ListPageController.Position] = [:]
+    /// 各个设置标签页的「第三方组件」里筛着的字，点进一个组件再回来还在
+    var componentQueries: [UUID: String] = [:]
     /// 预览里画好的是哪一篇（会话的标识），由哪个网页视图画的。换文稿要重新渲染，画好以前还是上一篇
     private(set) var renderedPreview: (document: ObjectIdentifier, view: ObjectIdentifier)?
     /// 预览里网页接连没了两次、停下了的是哪一篇（会话的标识）。屏幕上只剩横幅，不会自己再画
@@ -49,6 +51,12 @@ final class WorkspaceScreen {
     func previewStopped(_ document: ObjectIdentifier?) {
         if stoppedPreview != document { stoppedPreview = document }
     }
+}
+
+/// 哪个标签页里的设置，停在哪一级。设置能开几个标签页，停在同一级的也各翻各的。
+struct SettingsPageID: Hashable {
+    let tab: UUID
+    let place: SettingsPlace
 }
 
 /// 总览里各张卡片的缩略图在哪儿，由 `TabOverviewView` 报。滚动、重排、转屏都跟着变。

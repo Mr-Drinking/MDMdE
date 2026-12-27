@@ -608,7 +608,7 @@ private struct FileTreeFileRow: View {
                 // 图片、PDF 用快速查看打开，当前文稿不变：高亮要自己跟过来
                 model.fileTreeHighlight = path
             }
-            model.openFileFromFileTree(path)
+            model.openFile(path)
         } label: {
             Label {
                 HStack(spacing: 6) {

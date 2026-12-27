@@ -34,7 +34,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     }
 
     private func makeEnv() throws -> Env {
-        let (root, defaults) = makeIsolatedStorage()
+        let (root, defaults) = makeIsolatedStorage(asShipped: true)
         let localDocs = root.appending(path: "LocalDocuments", directoryHint: .isDirectory)
         let iCloudDocs = root.appending(path: "Container/Documents", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: localDocs, withIntermediateDirectories: true)

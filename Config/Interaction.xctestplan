@@ -27,6 +27,7 @@
         "LinkJumpTests",
         "PageChromeTests",
         "PagePictureTests",
+        "PagePushTests",
         "PageSwipeTests",
         "PreviewTabTests",
         "SettingsPageTests",

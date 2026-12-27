@@ -194,9 +194,47 @@ final class BrowserTabTests: XCTestCase {
         }
     }
 
+    /// 设置和文稿记在同一个标签页里：文稿一条不少，挨着的几级设置并成一条，停在的还是那一条。
+    func testSettingsBetweenDocumentsAreSaved() throws {
+        let first = TabPage.document("斟酌笔记/甲.md"), second = TabPage.document("斟酌笔记/乙.md")
+        let before = [.startPage, first, .settings(.main), .settings(.legal), second, .settings(.about), .settings(.about), first]
+        let after = [.startPage, first, .settings(.main), second, .settings(.main), first], places = [0, 1, 2, 2, 3, 4, 4, 5]
+        for (index, expected) in places.enumerated() {
+            let tab = BrowserTab(historyEntries: before.map { entry($0) }, historyIndex: index)
+            let saved = try JSONDecoder().decode(BrowserTab.self, from: JSONEncoder().encode(tab))
+            XCTAssertEqual(saved.historyEntries.map(\.page), after, "停在第\(index)条")
+            XCTAssertEqual(saved.historyIndex, expected, "停在第\(index)条")
+        }
+    }
+
     // MARK: 空的起始页
 
     /// 停在起始页、没有可以后退的记录才算空的（修复重构计划 3E-6 补：从文件列表打开和「打开文稿」共用这一条）。
+    /// 「最近关闭」（作者定）：关的时候停在哪一页就记哪一页，设置、预览都算，起始页不记。被替换掉的不算，还能从这个标签页里退回去。
+    /// 新的在前，同一页只留最近一次，最多 12 个。
+    func testClosedTabsAreListedByThePageTheyWereOn() {
+        var closed: [BrowserTab] = []
+        var replaced = BrowserTab(page: .document("甲.md"))
+        replaced.navigate(to: .document("乙.md"))
+        replaced.navigate(to: .settings(.appearance))
+        closed.recordClosed(replaced)
+        XCTAssertEqual(closed, [replaced])
+
+        let pages: [TabPage] = [.settings(.main), .document("甲.md"), .preview("甲.md"), .splitPreview("甲.md")]
+        for page in pages { closed.recordClosed(BrowserTab(page: page)) }
+        // 从文稿退回起始页再关的也算起始页
+        for tab in [BrowserTab(), BrowserTab(historyEntries: [.startPage, entry(.document("丙.md"))], historyIndex: 0)] { closed.recordClosed(tab) }
+        XCTAssertEqual(closed.map(\.currentPage), pages.reversed() + [.settings(.appearance)])
+
+        let again = BrowserTab(page: .settings(.appearance))
+        closed.recordClosed(again)
+        XCTAssertEqual(closed.first, again)
+        XCTAssertEqual(closed.map(\.currentPage), [.settings(.appearance)] + pages.reversed())
+
+        for index in 0..<20 { closed.recordClosed(BrowserTab(page: .document("\(index).md"))) }
+        XCTAssertEqual(closed.compactMap(\.documentPath), (8..<20).reversed().map { "\($0).md" })
+    }
+
     func testEmptyStartPageIsAStartPageWithNothingToGoBackTo() {
         XCTAssertTrue(BrowserTab().isEmptyStartPage, "新开的标签页")
         XCTAssertFalse(BrowserTab(page: .document("甲.md")).isEmptyStartPage, "停在文稿上的，没有可以后退的记录也不算")

@@ -164,7 +164,7 @@ final class ScrollChromeState {
 /// 只有这里读每帧都变的 `progress`，再经环境值交给顶栏里的控件，外面整页不跟着重算。
 struct ProgressiveTopChrome<Expanded: View>: View {
     let state: ScrollChromeState
-    /// 不跟着滚动走时固定的进度（编辑地址栏、起始页、打字时），nil 时跟着滚动
+    /// 不跟着滚动走时固定的进度（编辑地址栏、横屏手机打字时），nil 时跟着滚动
     let forcedProgress: CGFloat?
     let isCompactHeight: Bool
     let onRestore: () -> Void

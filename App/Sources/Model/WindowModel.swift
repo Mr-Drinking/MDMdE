@@ -64,13 +64,9 @@ final class WindowModel {
         get { shared.navBehavior }
         set { shared.navBehavior = newValue }
     }
-    var fileTreeOpenBehavior: FileTreeOpenBehavior {
-        get { shared.fileTreeOpenBehavior }
-        set { shared.fileTreeOpenBehavior = newValue }
-    }
-    var opensFileLinksInNewTab: Bool {
-        get { shared.opensFileLinksInNewTab }
-        set { shared.opensFileLinksInNewTab = newValue }
+    var openPlacement: OpenPlacement {
+        get { shared.openPlacement }
+        set { shared.openPlacement = newValue }
     }
 
     var remoteMedia: RemoteMediaPolicy {
@@ -208,7 +204,7 @@ final class WindowModel {
     @discardableResult
     func openFileTreeHighlight() -> Bool {
         guard let path = fileTreeHighlight, store.isFile(path) else { return false }
-        openFileFromFileTree(path)
+        openFile(path)
         return true
     }
 
@@ -223,8 +219,13 @@ final class WindowModel {
     }
     /// 编辑地址栏时的搜索页和键盘。比顶栏晚一步出来（`AddressCapsule`），一起收走。
     var isSearchPageShown = false {
-        didSet { announceAgain(\.isSearchPageShown) }
+        didSet {
+            if isSearchPageShown { isCoveredBySearch = true }
+            announceAgain(\.isSearchPageShown)
+        }
     }
+    /// 搜索页还盖在页面上，正在淡出的时候也算。
+    @ObservationIgnored var isCoveredBySearch = false
     var pendingFind: (tabID: UUID, sessionID: SessionID)?
     var addressQuery = ""
     var addressOriginal = ""

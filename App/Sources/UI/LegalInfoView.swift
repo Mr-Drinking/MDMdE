@@ -298,14 +298,16 @@ private struct MissingResourceRow: View {
 
 /// 第三方组件清单
 struct ThirdPartySections: View {
+    let tab: UUID
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        @Bindable var screen = model.screen
+        let screen = model.screen
         if let notices = LegalResources.thirdPartyNotices {
-            let needle = screen.componentQuery.trimmingCharacters(in: .whitespaces), map = model.settingsMap
+            let query = Binding(get: { screen.componentQueries[tab] ?? "" }, set: { screen.componentQueries[tab] = $0 })
+            let needle = query.wrappedValue.trimmingCharacters(in: .whitespaces), map = model.settingsMap
             Section {
-                TextField("组件名或许可证", text: $screen.componentQuery)
+                TextField("组件名或许可证", text: query)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)

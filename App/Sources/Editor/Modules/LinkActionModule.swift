@@ -86,7 +86,7 @@ final class LinkActionModule: EditorModule {
     /// 指向别的文稿的链接的另一种打开方式（和设置里的默认相反）。预览的链接长按菜单也用它。指着文件夹的没有：它在文件列表里打开。
     static func alternateTabAction(for link: String, onOpenLink: @escaping (String, Bool?) -> Void) -> UIAction? {
         if WorkspacePath.isFolderLink(link) { return nil }
-        let defaultNewTab = SharedAppStore.opensFileLinksInNewTabSetting
+        let defaultNewTab = SharedAppStore.storedOpenPlacement == .newTab
         let title = defaultNewTab ? "在当前标签页中打开" : "在新标签页中打开"
         let symbol = defaultNewTab ? "arrow.up.forward.square" : "plus.square.on.square"
         return UIAction(title: title, image: UIImage(systemName: symbol)) { _ in

@@ -442,6 +442,7 @@ final class WindowModelTests: XCTestCase {
         let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud)
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: true)
+        win.openPlacement = .newTab
         win.openIncomingFile(item)
         try await waitUntil { win.tabs.compactMap(\.documentPath).count == 2 || win.pendingErrorAlert != nil }
         XCTAssertNil(win.pendingErrorAlert)
@@ -578,7 +579,7 @@ final class WindowModelTests: XCTestCase {
         }
         win.editorPreferences.defaultOpening = .preview
         let ways: [(WindowModel, String) -> Void] = [
-            { $0.openFile($1) }, { $0.openFileFromFileTree($1) }, { _ = $0.submitAddress("Local://\($1)", usesSidebar: false) },
+            { $0.openFile($1) }, { $0.openFile($1, inNewTab: true) }, { _ = $0.submitAddress("Local://\($1)", usesSidebar: false) },
             { $0.openFile($1, atOneBasedLine: 1) },
         ]
         for (index, open) in ways.enumerated() {
@@ -617,56 +618,152 @@ final class WindowModelTests: XCTestCase {
 
     // MARK: - 设置
 
-    /// 一个窗口只开一个设置，开在当前标签页右边；已经开着就切过去，记住这次是从哪一页来的，关掉就回哪一页。
-    func testSettingsOpenInOneTabAndReturnToWhereTheyWereOpenedFrom() async throws {
+    /// 「打开文稿和设置时」一个选项管所有打开的地方（作者定）：文件列表、起始页、搜索结果、地址栏、链接，和设置。
+    /// 新建的开在当前标签页右边，空的起始页用掉，不留在旁边；替换的就在当前标签页里往前走。已经开着的总是切过去。
+    /// 菜单里点名「在新标签页中打开」的照点的来。
+    func testWhereDocumentsOpenFollowsOneSetting() async throws {
+        let ways: [(String, @MainActor (WindowModel, String) -> Void)] = [
+            ("文件列表、起始页、搜索结果", { $0.openFile($1) }),
+            ("搜到的那一行", { $0.openFile($1, atOneBasedLine: 1) }),
+            ("地址栏", { _ = $0.submitAddress("Local://\($1)", usesSidebar: false) }),
+            ("链接", { $0.openMarkdownLink("\(($1 as NSString).lastPathComponent)", fromDocument: $0.currentDocument ?? $1) }),
+        ]
+        for placement in OpenPlacement.allCases {
+            let app = launch(try makeEnvironment(), primary: false), win = app.win
+            win.openPlacement = placement
+            let first = try await app.store.createDocument(in: folder, named: "先开着的")
+            win.openFile(first)
+            XCTAssertEqual(win.tabs.count, 1, "空的起始页用掉")
+            for (index, (name, open)) in ways.enumerated() {
+                let doc = try await app.store.createDocument(in: folder, named: "第\(index)篇"), before = win.selectedID, count = win.tabs.count
+                open(win, doc)
+                try await waitUntil(name) { win.currentDocument == doc }
+                XCTAssertEqual(win.selectedID == before, placement == .replaceCurrent, "\(name)，\(placement)")
+                XCTAssertEqual(win.tabs.count, placement == .newTab ? count + 1 : count, "\(name)，\(placement)")
+                XCTAssertEqual(win.canGoBackAlongTrail, placement == .replaceCurrent, "\(name)，\(placement)：右滑")
+                win.newTab()
+                let elsewhere = win.tabs.count
+                open(win, doc)
+                try await waitUntil(name) { win.currentDocument == doc }
+                XCTAssertEqual(win.tabs.count, elsewhere, "\(name)，\(placement)：开着就切过去")
+                win.closeTab(try XCTUnwrap(win.tabs.first { $0.currentPage == .startPage }).id)
+            }
+            // 点名的照点的来，链接指着的还没有、当场新建的也一样
+            let named = try await app.store.createDocument(in: folder, named: "点名新开"), count = win.tabs.count
+            win.openFile(named, inNewTab: true)
+            XCTAssertEqual(win.tabs.count, count + 1, "\(placement)")
+            for (inNewTab, name) in [(true, "新开的"), (false, "换上的")] {
+                let before = win.tabs.count
+                win.openMarkdownLink("\(name).md", fromDocument: named, inNewTab: inNewTab)
+                win.confirmMissingLink(try XCTUnwrap(win.pendingMissingLocalLink))
+                try await waitUntil(name) { win.currentDocument == "\(self.folder)/\(name).md" }
+                XCTAssertEqual(win.tabs.count, inNewTab ? before + 1 : before, "\(name)，\(placement)")
+            }
+        }
+    }
+
+    /// 替换当前标签页时，「文件」App 交来一篇，当前这一页有冲突还离不开：先把话问清楚，不说已经打开了；答完打开了才说。
+    func testImportedDocumentIsAnnouncedOnceItIsOpen() async throws {
+        let app = launch(try makeEnvironment(), primary: false), win = app.win
+        let doc = try await app.store.createDocument(in: folder, named: "有冲突的")
+        win.openFile(doc)
+        let session = try await loadedSession(doc, in: win)
+        session.hasExternalConflict = true
+        let outside = URL.temporaryDirectory.appending(path: "交来的\(UUID().uuidString).md")
+        try Data("外面的".utf8).write(to: outside)
+        addTeardownBlock { try? FileManager.default.removeItem(at: outside) }
+        win.openIncomingFile(outside)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        XCTAssertEqual(win.currentDocument, doc)
+        XCTAssertNil(win.toastMessage)
+        win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
+        try await waitUntil { win.currentDocument != doc }
+        XCTAssertEqual(win.toastMessage?.hasPrefix("已导入到"), true, win.toastMessage ?? "没说")
+    }
+
+    /// 设置照同一个选项开，能同时开几个，各停在各自那一级。正看着设置点里面的一行，总在这个标签页里走。
+    /// 新开的关掉回打开它的那一页；替换的在同一个标签页里，退得回去。
+    func testSettingsOpenLikeDocuments() async throws {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
         let docA = try await app.store.createDocument(in: folder, named: "甲"), docB = try await app.store.createDocument(in: folder, named: "乙")
+        win.openPlacement = .newTab
         win.openFile(docA)
         let tabA = win.selectedID
-        win.openFile(docB, inNewTab: true)
+        win.openFile(docB)
         let tabB = win.selectedID
         win.selectTab(tabA, animated: false)
 
         win.toggleSidebarFromCommand()
         XCTAssertTrue(win.isFileSheetExpanded)
         win.presentSettings()
-        let settings = win.selectedID
+        let first = win.selectedID
         XCTAssertEqual(win.currentPage, .settings(.main))
-        XCTAssertEqual(win.tabs.map(\.id), [tabA, settings, tabB])
+        XCTAssertEqual(win.tabs.map(\.id), [tabA, first, tabB])
         XCTAssertFalse(win.isFileSheetExpanded, "拉高的文件面板要收，不然盖着设置")
-
-        win.presentSettings()
-        XCTAssertEqual(win.tabs.count, 3, "正看着设置，再点一次不多开")
-        win.duplicateTab(settings)
-        XCTAssertEqual(win.tabs.count, 3, "复制不出第二个")
-
-        win.selectTab(tabB, animated: false)
-        win.beginAddressEditing()
-        win.presentSettings()
-        XCTAssertEqual(win.selectedID, settings)
-        XCTAssertFalse(win.isAddressEditing, "搜索收起来，不然盖着设置")
-        XCTAssertEqual(win.tabs.map(\.id), [tabA, settings, tabB])
-        win.closeCurrentTab()
-        XCTAssertEqual(win.selectedID, tabB, "这次是从乙来的，不回甲")
-        XCTAssertTrue(win.recentlyClosed.isEmpty, "设置随时能再打开，不记")
-    }
-
-    /// 切走再打开设置，停在上次那一级；正看着里面的再点一次，回第一级，往前还走得回去。
-    func testOpeningSettingsAgain() async throws {
-        let app = launch(try makeEnvironment(), primary: false), win = app.win, source = win.selectedID
-        win.presentSettings()
         win.presentSettings(at: .about)
         win.presentSettings(at: .legal)
-        win.selectTab(source, animated: false)
+        XCTAssertEqual(win.selectedID, first)
+        XCTAssertEqual(win.currentTab.historyEntries.map(\.page), [.settings(.main), .settings(.about), .settings(.legal)])
+
+        win.beginAddressEditing()
         win.presentSettings()
-        XCTAssertEqual(win.currentPage, .settings(.legal))
-        win.presentSettings()
+        let second = win.selectedID
+        XCTAssertFalse(win.isAddressEditing, "搜索收起来，不然盖着设置")
+        XCTAssertEqual(win.tabs.map(\.id), [tabA, first, second, tabB])
         XCTAssertEqual(win.currentPage, .settings(.main))
-        for place in [SettingsPlace.about, .legal] {
-            win.tapForward(usesSidebar: false)
-            XCTAssertEqual(win.currentPage, .settings(place))
-        }
-        XCTAssertEqual(win.tabs.count, 2)
+        XCTAssertEqual(win.tabs[1].currentPage, .settings(.legal), "原来那个停在原处")
+        win.closeCurrentTab()
+        XCTAssertEqual(win.selectedID, first, "回打开它的那一页")
+        win.closeCurrentTab()
+        XCTAssertEqual(win.selectedID, tabA)
+        XCTAssertEqual(win.recentlyClosed.map(\.currentPage), [.settings(.legal), .settings(.main)], "和文稿一样记进「最近关闭」")
+
+        win.openPlacement = .replaceCurrent
+        win.presentSettings()
+        XCTAssertEqual(win.tabs.map(\.id), [tabA, tabB])
+        XCTAssertEqual(win.currentPage, .settings(.main))
+        win.goBackAlongTrail()
+        XCTAssertEqual(win.currentDocument, docA)
+
+        // 设置替换了文稿，这时关掉标签页：记的是设置，被替换掉的文稿不算（作者定），重新打开以后还退得回去
+        win.goForwardAlongTrail()
+        win.presentSettings(at: .about)
+        win.closeCurrentTab()
+        XCTAssertEqual(win.recentlyClosed.map(\.currentPage), [.settings(.about), .settings(.legal), .settings(.main)])
+        // 同一级正开着也另开，设置能同时开几个
+        win.openPlacement = .newTab
+        win.presentSettings(at: .about)
+        let open = win.selectedID
+        win.reopenMostRecentlyClosedTab()
+        XCTAssertNotEqual(win.selectedID, open)
+        XCTAssertEqual(win.currentPage, .settings(.about))
+        XCTAssertEqual(win.recentlyClosed.map(\.currentPage), [.settings(.legal), .settings(.main)])
+        win.goBackAlongTrail()
+        win.goBackAlongTrail()
+        XCTAssertEqual(win.currentDocument, docA)
+    }
+
+    /// 从设置里打开文稿也照选项来（作者定）：新开的，设置原样留着；替换的，退得回设置。全部关闭时停在哪一页就记哪一页，替换过的那一篇不记。
+    func testOpeningDocumentsFromSettings() async throws {
+        let app = launch(try makeEnvironment(), primary: false), win = app.win
+        let docA = try await app.store.createDocument(in: folder, named: "甲"), docB = try await app.store.createDocument(in: folder, named: "乙")
+        win.presentSettings()
+        win.presentSettings(at: .editor)
+        let settings = win.currentTab
+        win.openPlacement = .newTab
+        win.openFile(docA)
+        XCTAssertEqual(win.currentTab.openerID, settings.id)
+        XCTAssertEqual(win.tabs.first, settings, "设置原样留着")
+        win.selectTab(settings.id, animated: false)
+        win.openPlacement = .replaceCurrent
+        win.openFile(docB)
+        XCTAssertEqual(win.selectedID, settings.id)
+        win.goBackAlongTrail()
+        try await waitUntil { win.currentPage == .settings(.editor) }
+
+        win.closeAllTabs()
+        try await waitUntil { win.tabs.count == 1 }
+        XCTAssertEqual(win.recentlyClosed.map(\.currentPage), [.settings(.editor), .document(docA)])
     }
 
     /// 「返回路径上一级」一级一级往上，不管是从哪里直接进来的；「返回上一个文件」和右滑按来时的顺序退。「>」都回到刚退出来的那一级。
@@ -675,15 +772,16 @@ final class WindowModelTests: XCTestCase {
         func pages(_ win: WindowModel, _ steps: Int, _ step: (WindowModel) -> Void) -> [TabPage] {
             (0..<steps).map { _ in step(win); return win.currentPage }
         }
-        for behavior in [NavButtonBehavior.parentPath, .previousFile] {
+        for (behavior, placement) in [(NavButtonBehavior.parentPath, OpenPlacement.newTab), (.parentPath, .replaceCurrent), (.previousFile, .newTab), (.previousFile, .replaceCurrent)] {
             let app = launch(try makeEnvironment(), primary: false), win = app.win
             win.navBehavior = behavior
+            win.openPlacement = placement
             win.openFile(try await app.store.createDocument(in: folder, named: "甲"))
             let source = win.selectedID, page = win.currentPage
             // 从地址栏直接进到里面，再跳到不挨着的一级
             win.presentSettings(at: .thirdParty)
             win.presentSettings(at: .editor)
-            XCTAssertEqual(win.tabs.count, 2)
+            XCTAssertEqual(win.tabs.count, placement == .newTab ? 2 : 1)
             let up: [SettingsPlace] = behavior == .parentPath ? [.main] : [.thirdParty]
             XCTAssertEqual(pages(win, 1) { $0.tapBack(usesSidebar: false) }, up.map(TabPage.settings), behavior.displayTitle)
             win.tapForward(usesSidebar: false)
@@ -708,9 +806,10 @@ final class WindowModelTests: XCTestCase {
         }
     }
 
-    /// 设置的路径和文稿的一样用：平时写短的，点开、拷贝写全的，输入写全的就到那一级，正开着的那个设置接着用。不写开头的不找设置。
+    /// 设置的路径和文稿的一样用：平时写短的，点开、拷贝写全的，输入写全的就到那一级，正看着设置就在这个标签页里走。不写开头的不找设置。
     func testSettingsPathsInTheAddressBar() async throws {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
+        win.openPlacement = .newTab
         win.openFile(try await app.store.createDocument(in: folder, named: "附件"))
         let source = win.selectedID, root = try XCTUnwrap(app.store.workspace(named: folder))
         win.beginAddressEditing()
@@ -718,10 +817,10 @@ final class WindowModelTests: XCTestCase {
         XCTAssertFalse(win.isAddressEditing)
         XCTAssertEqual(win.currentPage, .settings(.assetFolder(.folder(root.id))))
         XCTAssertEqual(win.currentTab.openerID, source)
-        XCTAssertEqual(win.currentAddressDisplayText, "设置/附件/\(folder)")
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/\(folder)", "平时不写「设置/」（作者定）")
         XCTAssertEqual(win.currentEditableAddress, "Settings://附件/\(folder)")
         XCTAssertEqual(win.title(of: win.currentTab), folder)
-        XCTAssertEqual(win.subtitle(of: win.currentTab), "Settings://附件")
+        XCTAssertEqual(win.subtitle(of: win.currentTab), "Settings://附件", "名称下面不写它自己这一级（作者定）")
 
         let settings = win.selectedID
         for (input, place) in [("Settings：//关于斟酌/法律信息/", SettingsPlace.legal), ("Settings://gpl", .legalText(.gpl)), ("Settings://", .main)] {
@@ -729,11 +828,13 @@ final class WindowModelTests: XCTestCase {
             XCTAssertTrue(win.submitAddress(input, usesSidebar: false), input)
             XCTAssertEqual(win.currentPage, .settings(place), input)
         }
+        XCTAssertEqual(win.selectedID, settings)
+        XCTAssertEqual(win.currentAddressDisplayText, "设置")
         XCTAssertEqual(win.currentEditableAddress, "Settings://")
         win.selectTab(source, animated: false)
         XCTAssertTrue(win.submitAddress("Settings://外观", usesSidebar: false))
-        XCTAssertEqual(win.selectedID, settings, "一个窗口只开一个")
-        XCTAssertEqual(win.tabs.count, 2)
+        XCTAssertEqual(win.currentPage, .settings(.appearance))
+        XCTAssertEqual(win.tabs.count, 3, "从文稿里输的，另开一个")
 
         // 不写开头的只找文稿；写了的不找文稿，也不能在设置里新建
         XCTAssertEqual(win.resolvePath("附件"), .document("\(folder)/附件.md"))
@@ -750,81 +851,85 @@ final class WindowModelTests: XCTestCase {
         let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(app.store.workspace(named: made)).id))
         win.presentSettings(at: .attachments)
         win.presentSettings(at: place)
-        XCTAssertEqual(win.currentAddressDisplayText, "设置/附件/稿子")
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/稿子")
         let renamed = try await app.store.rename(path: made, to: "旧稿")
-        XCTAssertEqual(win.currentAddressDisplayText, "设置/附件/旧稿")
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/旧稿")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: renamed)))
         await app.store.rescanAllWorkspacesAsync()
         XCTAssertEqual(win.title(of: place), "")
-        win.leaveSettings(place)
-        XCTAssertEqual(win.currentTab.historyEntries.map(\.page), [.settings(.attachments)])
+        XCTAssertEqual(win.title(of: win.currentTab), "附件", "标签条、「最近关闭」里先照它要退回的那一级写，不能空着")
+        XCTAssertEqual(win.subtitle(of: win.currentTab), "Settings://")
+        win.duplicateTab(win.selectedID)
+        win.dropSettings(place)
+        for tab in win.tabs { XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .settings(.attachments)], "几个设置标签页一起改") }
     }
 
-    /// 「<」和右滑一样，回打开设置的那一页，设置跟着关掉；设成「切换标签页」的只切到左边那一页。来源没了就换成起始页，往前滑不会又滑出一个设置。
+    /// 新开的设置：「<」退到头，回打开它的那一页，设置跟着关掉；设成「切换标签页」的只切到左边那一页。来源没了就退到起始页，往前又回到设置。
+    /// 右滑没有可退的，不动。
     func testLeavingSettings() async throws {
         for behavior in NavButtonBehavior.allCases {
             let app = launch(try makeEnvironment(), primary: false), win = app.win
             win.navBehavior = behavior
+            win.openPlacement = .newTab
             win.openFile(try await app.store.createDocument(in: folder, named: "甲"))
             let source = win.selectedID
             win.presentSettings()
+            let settings = win.selectedID
+            XCTAssertFalse(win.canGoBackAlongTrail, behavior.displayTitle)
+            win.goBackAlongTrail()
+            XCTAssertEqual(win.selectedID, settings, "\(behavior.displayTitle)：右滑")
             XCTAssertTrue(win.canTapBack, behavior.displayTitle)
             win.tapBack(usesSidebar: false)
             XCTAssertEqual(win.selectedID, source, behavior.displayTitle)
             XCTAssertEqual(win.tabs.count, behavior == .switchTab ? 2 : 1, behavior.displayTitle)
 
-            win.presentSettings()
-            win.goBackAlongTrail()
-            XCTAssertEqual(win.tabs.map(\.id), [source], "\(behavior.displayTitle)：右滑")
-
+            guard behavior != .switchTab else { continue }
             win.presentSettings()
             win.closeTab(source)
             try await waitUntil { win.tabs.count == 1 }
-            win.goBackAlongTrail()
+            win.tapBack(usesSidebar: false)
             XCTAssertEqual(win.currentPage, .startPage, behavior.displayTitle)
-            XCTAssertFalse(win.currentTab.canGoForwardInHistory, behavior.displayTitle)
+            win.goForwardAlongTrail()
+            XCTAssertEqual(win.currentPage, .settings(.main), behavior.displayTitle)
         }
     }
 
-    /// 正看着设置时打开文稿都另开，设成「替换当前标签页」也一样，设置原样留着。全部关闭时文稿照记，设置不记。
-    func testDocumentsOpenedFromSettingsLeaveThemAlone() async throws {
-        let app = launch(try makeEnvironment(), primary: false), win = app.win
-        var docs: [String] = []
-        for name in ["甲", "乙", "丙"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
-        win.presentSettings()
-        let settings = win.currentTab
-        let ways: [(WindowModel, String) -> Void] = [
-            { $0.openFile($1) },
-            { $0.fileTreeOpenBehavior = .replaceCurrent; $0.openFileFromFileTree($1) },
-            { $0.fileTreeOpenBehavior = .newTab; $0.openFileFromFileTree($1) },
-        ]
-        for (index, open) in ways.enumerated() {
-            open(win, docs[index])
-            XCTAssertEqual(win.currentDocument, docs[index], "第\(index)种")
-            XCTAssertEqual(win.currentTab.openerID, settings.id, "第\(index)种")
-            win.selectTab(settings.id, animated: false)
-            XCTAssertEqual(win.currentTab, settings, "第\(index)种")
-        }
-        win.closeAllTabs()
-        try await waitUntil { win.tabs.count == 1 }
-        XCTAssertEqual(win.recentlyClosed.map(\.documentPath).sorted { $0 ?? "" < $1 ?? "" }, docs.sorted())
-    }
-
-    /// 停在设置上退出，重开还在设置上，来源也记着，再点一次不多开。
+    /// 停在设置上退出，重开还在设置上，都从第一级开始：几个设置标签页都在，和文稿记在一起的前后都还在，退得回去、走得过去。
+    /// 「最近关闭」里的设置也还在，都成了第一级，只留最近的一个。
     func testPrimaryWindowRestoresSettings() async throws {
         let env = try makeEnvironment(), first = launch(env, primary: true)
-        first.win.openFile(try await first.store.createDocument(in: folder, named: "甲"))
+        let docA = try await first.store.createDocument(in: folder, named: "甲"), docB = try await first.store.createDocument(in: folder, named: "乙")
+        first.win.openFile(docA)
         first.win.presentSettings()
+        first.win.presentSettings(at: .about)
+        first.win.openFile(docB)
+        first.win.goBackAlongTrail()
+        try await waitUntil { first.win.currentPage == .settings(.about) }
+        first.win.openPlacement = .newTab
+        for place in [SettingsPlace.main, .appearance] {
+            first.win.presentSettings()
+            first.win.presentSettings(at: place)
+            first.win.closeCurrentTab()
+        }
+        XCTAssertEqual(first.win.recentlyClosed.map(\.currentPage), [.settings(.appearance), .settings(.main)])
+        first.win.presentSettings()
+        first.win.presentSettings(at: .editor)
 
         let second = launch(env, primary: true).win
-        XCTAssertEqual(second.tabs, first.win.tabs)
-        XCTAssertEqual(second.currentPage, .settings(.main))
         XCTAssertNil(second.toastMessage)
-        second.presentSettings()
-        XCTAssertEqual(second.tabs.count, 2)
-        // 停在里面的哪一级，重开都从第一级开始
-        second.presentSettings(at: .about)
-        XCTAssertEqual(launch(env, primary: true).win.currentPage, .settings(.main))
+        XCTAssertEqual(second.recentlyClosed.map(\.id), [first.win.recentlyClosed[0].id])
+        XCTAssertEqual(second.recentlyClosed.map(\.currentPage), [.settings(.main)])
+        XCTAssertEqual(second.tabs.map(\.id), first.win.tabs.map(\.id))
+        XCTAssertEqual(second.tabs.map(\.currentPage), [.settings(.main), .settings(.main)])
+        XCTAssertEqual(second.tabs[0].historyEntries.map(\.page), [.startPage, .document(docA), .settings(.main), .document(docB)])
+        XCTAssertFalse(second.canGoBackAlongTrail, "新开的那个没有可退的")
+        second.selectTab(second.tabs[0].id, animated: false)
+        second.goForwardAlongTrail()
+        XCTAssertEqual(second.currentDocument, docB)
+        second.goBackAlongTrail()
+        try await waitUntil { second.currentPage == .settings(.main) }
+        second.goBackAlongTrail()
+        XCTAssertEqual(second.currentDocument, docA)
     }
 
     // MARK: - 返回和前进
@@ -867,72 +972,37 @@ final class WindowModelTests: XCTestCase {
         }
     }
 
-    /// 没有上一页可退的，侧滑回打开它的那个标签页，顺手关掉自己（照 Safari，作者定）：没存的字先存好，
-    /// 能从「最近关闭」找回来接着读。来源已经关掉的回起始页，能前进回来。按钮设成哪一种都一样。
-    func testSwipingBackFromALinkedTabClosesItAndReturnsToItsOpener() async throws {
+    /// 右滑、菜单里的「返回」只在这个标签页自己的记录里退（作者定）：新开的标签页没有可退的，不关自己，也不回来源。
+    /// 退到头就停住。有冲突的离不开，留在原页上问。
+    func testGoingBackStaysInsideTheTab() async throws {
         for behavior in NavButtonBehavior.allCases {
-            let app = launch(try makeEnvironment(), primary: false)
-            let win = app.win
+            let app = launch(try makeEnvironment(), primary: false), win = app.win
             win.navBehavior = behavior
-            let source = try await app.store.createDocument(in: folder, named: "来源")
-            let linked = try await app.store.createDocument(in: folder, named: "链接")
-            win.openFile(source)
+            var docs: [String] = []
+            for name in ["来源", "新开的", "又一篇"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
+            win.openFile(docs[0])
             let opener = win.selectedID
-            win.openFile(linked, inNewTab: true)
-            let session = try XCTUnwrap(win.documentSession(for: linked))
-            try await waitUntil { session.isLoaded }
-            session.applyExternalBatchReplacement("第一行\n第二行\n")
-            let editor = session.editorController(for: win.windowID, preferences: EditorPreferences())
-            editor.textView.selectedRanges = [NSRange(location: 4, length: 0)]
-
-            XCTAssertTrue(win.canGoBackAlongTrail)
-            win.goBackAlongTrail()
-            try await waitUntil { win.selectedID == opener }
-            XCTAssertEqual(win.tabs.map(\.id), [opener], "\(behavior.displayTitle)：链接那一页关掉了")
-            XCTAssertEqual(win.recentlyClosed.first?.documentPath, linked, behavior.displayTitle)
-            XCTAssertEqual(try String(contentsOf: XCTUnwrap(app.store.url(for: linked)), encoding: .utf8), "第一行\n第二行\n")
-
-            win.reopenMostRecentlyClosedTab()
+            win.openFile(docs[1], inNewTab: true)
             let tab = win.selectedID
-            XCTAssertEqual(win.currentDocument, linked, behavior.displayTitle)
-            let reopened = try XCTUnwrap(win.documentSession(for: linked)).editorController(for: win.windowID, preferences: EditorPreferences())
-            XCTAssertEqual(reopened.textView.selectedRanges.first?.location, 4, "\(behavior.displayTitle)：找回来接着读")
-            win.closeTab(opener)
-            try await waitUntil { win.tabs.map(\.id) == [tab] }
+            XCTAssertFalse(win.canGoBackAlongTrail, behavior.displayTitle)
             win.goBackAlongTrail()
-            try await waitUntil { win.currentPage == .startPage }
-            XCTAssertEqual(win.tabs.map(\.id), [tab], "没有来源可回，留着自己")
+            XCTAssertEqual(win.currentDocument, docs[1], behavior.displayTitle)
+            win.openFile(docs[2])
+            let session = try await loadedSession(docs[2], in: win)
+            win.goBackAlongTrail()
+            try await waitUntil { win.currentDocument == docs[1] }
             XCTAssertFalse(win.canGoBackAlongTrail, behavior.displayTitle)
             win.goForwardAlongTrail()
-            XCTAssertEqual(win.currentDocument, linked, behavior.displayTitle)
+            XCTAssertEqual(win.currentDocument, docs[2], behavior.displayTitle)
+
+            session.hasExternalConflict = true
+            win.goBackAlongTrail()
+            try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+            XCTAssertEqual(win.tabs.map(\.id), [opener, tab], behavior.displayTitle)
+            XCTAssertEqual(win.currentDocument, docs[2], behavior.displayTitle)
+            XCTAssertTrue(win.recentlyClosed.isEmpty, behavior.displayTitle)
+            win.cancelUnsavedClose()
         }
-    }
-
-    /// 自己还有更早的历史就先退历史，退到头才回来源。存不进、有冲突的关不掉，留在原页上问。
-    func testSwipingBackKeepsATabThatCannotBeClosedYet() async throws {
-        let app = launch(try makeEnvironment(), primary: false)
-        let win = app.win
-        var docs: [String] = []
-        for name in ["来源", "链接", "又一篇"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
-        win.openFile(docs[0])
-        let opener = win.selectedID
-        win.openFile(docs[1], inNewTab: true)
-        let tab = win.selectedID
-        win.openFile(docs[2])
-        win.goBackAlongTrail()
-        try await waitUntil { win.currentDocument == docs[1] }
-        XCTAssertEqual(win.tabs.map(\.id), [opener, tab], "先退自己的历史")
-
-        let session = try XCTUnwrap(win.documentSession(for: docs[1]))
-        try await waitUntil { session.isLoaded }
-        session.hasExternalConflict = true
-        win.goBackAlongTrail()
-        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
-        XCTAssertEqual(win.tabs.map(\.id), [opener, tab])
-        XCTAssertEqual(win.selectedID, tab)
-        XCTAssertEqual(win.currentDocument, docs[1])
-        XCTAssertTrue(win.recentlyClosed.isEmpty)
-        win.cancelUnsavedClose()
     }
 
     /// 导入复用前要知道哪些文稿还有未保存的更改：会话池接到存储上，存好以后就不再算。
@@ -1248,11 +1318,12 @@ final class WindowModelTests: XCTestCase {
 
         // 编辑器里点的链接交给编辑器所在的窗口：链接、出自哪一篇、开不开新标签页都带到
         let editorA = session.editorController(for: winA.windowID, preferences: EditorPreferences())
+        winA.openPlacement = .newTab
         editorA.onOpenLink?("不存在.md", false)
         let missing = try XCTUnwrap(winA.pendingMissingLocalLink)
         XCTAssertEqual(missing.rawLink, "不存在.md")
         XCTAssertEqual(missing.suggestedPath, "\(folder)/不存在.md")
-        XCTAssertFalse(missing.openInNewTab, "设置里默认开新标签页，这里按链接自己说的")
+        XCTAssertEqual(missing.openInNewTab, false, "设置里选的是新建标签页，这里按链接自己说的")
         XCTAssertNil(winB.pendingMissingLocalLink)
 
         // 保存失败不弹框，几个窗口都看得到横幅

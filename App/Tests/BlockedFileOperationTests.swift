@@ -383,17 +383,17 @@ final class BlockedFileOperationTests: XCTestCase {
         XCTAssertEqual(win.tabs.first { $0.id == tabB }?.documentPath, docB, "原来那一页不动")
     }
 
-    /// 从文件列表打开（设成「新建标签页」时）和「打开文稿」判断空的起始页用的是同一条（`BrowserTab.isEmptyStartPage`）：
-    /// 空的起始页用掉，停在起始页但能后退的新开一个标签页。从文件列表打开改之前就是这样，钉住。
-    func testOpeningFromTheFileListUsesTheSameEmptyStartPageRule() async throws {
+    /// 设成「新建标签页」时打开文稿，和文件操作挡下来以后的「打开文稿」，判断空的起始页用的是同一条（`BrowserTab.isEmptyStartPage`）：
+    /// 空的起始页用掉，停在起始页但能后退的新开一个标签页。
+    func testOpeningInANewTabUsesTheSameEmptyStartPageRule() async throws {
         let app = try makeTwoWindowApp()
         let (store, win) = (app.store, app.first)
         let gone = try await store.createDocument(in: folder, named: "甲")
         let doc = try await store.createDocument(in: folder, named: "乙")
-        win.fileTreeOpenBehavior = .newTab
+        win.openPlacement = .newTab
         let startTab = win.selectedID
 
-        win.openFileFromFileTree(gone)
+        win.openFile(gone)
         XCTAssertEqual(win.tabs.count, 1, "空的起始页用掉")
         XCTAssertEqual(win.selectedID, startTab)
         XCTAssertEqual(win.currentDocument, gone)
@@ -403,7 +403,7 @@ final class BlockedFileOperationTests: XCTestCase {
         win.pendingDeleteRequest = win.makeDeleteRequest([gone], permanently: true)
         win.confirmDelete(try XCTUnwrap(win.pendingDeleteRequest))
         try await waitUntil { !store.isFile(gone) && win.currentPage == .startPage }
-        win.openFileFromFileTree(doc)
+        win.openFile(doc)
         XCTAssertEqual(win.tabs.count, 2, "停在起始页但能后退的不算空的：新开一个标签页")
         XCTAssertEqual(win.currentDocument, doc)
         XCTAssertEqual(win.tabs.first { $0.id == startTab }?.currentPage, .startPage, "原来那一页不动")

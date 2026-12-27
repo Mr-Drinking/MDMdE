@@ -453,6 +453,8 @@ private struct DocumentSessionContentView: View {
         preview.onSetTask = { line, isDone, shown in
             // 撤销记在这个窗口的编辑区里
             _ = editorController
+            // 退回来的画面还盖着，点到的是底下的网页：不撤就看不出点上了
+            model.screen.swipe.uncover(in: model)
             return session.setTask(isDone, onLine: line, of: shown)
         }
         preview.lineAfterReplacement = { session.takePreviewLineAfterReplacement(for: windowID) }

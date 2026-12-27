@@ -224,9 +224,10 @@ final class SharedAppStore {
         }
     }
 
-    var fileTreeOpenBehavior: FileTreeOpenBehavior {
+    /// 0.6.0 和更早的版本只管文件列表，存的键、同步的键（`fileTreeOpenBehaviorRaw`）都沿用。
+    var openPlacement: OpenPlacement {
         didSet {
-            defaults.set(fileTreeOpenBehavior.rawValue, forKey: Self.fileTreeOpenBehaviorKey)
+            defaults.set(openPlacement.rawValue, forKey: Self.openPlacementKey)
             pushPreferencesToCloudIfNeeded()
         }
     }
@@ -238,8 +239,8 @@ final class SharedAppStore {
         }
     }
 
-    /// 点文稿里指向别的文稿的链接时在新标签页中打开（作者要求加的设置，2026-12-10；默认开，和原来的行为一样）
-    var opensFileLinksInNewTab: Bool {
+    /// 0.6.0 和更早的版本里链接单独一项。这一版不看它，原样存着、原样同步，留给还没更新的设备。
+    private(set) var opensFileLinksInNewTab: Bool {
         didSet {
             defaults.set(opensFileLinksInNewTab, forKey: Self.fileLinksNewTabKey)
             pushPreferencesToCloudIfNeeded()
@@ -316,7 +317,7 @@ final class SharedAppStore {
     private static let legacyFavoriteFoldersKey = "mdmde_favorite_folders_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
-    private static let fileTreeOpenBehaviorKey = "mdmde_fileTreeOpenBehavior_v1"
+    private static let openPlacementKey = "mdmde_fileTreeOpenBehavior_v1"
     private static let alwaysShowStripKey = "mdmde_alwaysShowTabStrip_v1"
     private static let fileLinksNewTabKey = "mdmde_fileLinksNewTab_v1"
     private static let remoteMediaKey = "mdmde_remoteMedia_v1"
@@ -324,9 +325,9 @@ final class SharedAppStore {
     private static let defaultCreateLocationKey = "mdmde_defaultCreateLocation_v1"
     private static let copyPathStyleKey = "mdmde_copyPathStyle_v1"
 
-    /// 文稿链接默认在新标签页中打开（编辑器、预览的链接长按菜单据此给出另一种打开方式）。
-    static var opensFileLinksInNewTabSetting: Bool {
-        UserDefaults.standard.object(forKey: fileLinksNewTabKey) as? Bool ?? true
+    /// 编辑器、预览里长按链接，菜单据此给出另一种打开方式。
+    static var storedOpenPlacement: OpenPlacement {
+        UserDefaults.standard.string(forKey: openPlacementKey).map(OpenPlacement.init(fromStored:)) ?? .newTab
     }
     private static let editorPrefsKey = "mdmde_editorPrefs_v1"
 
@@ -404,8 +405,7 @@ final class SharedAppStore {
 
         previewMode = defaults.string(forKey: Self.previewModeKey).map(PreviewMode.init(fromStored:)) ?? .auto
         navBehavior = defaults.string(forKey: Self.navBehaviorKey).map(NavButtonBehavior.init(fromStored:)) ?? .parentPath
-        fileTreeOpenBehavior = defaults.string(forKey: Self.fileTreeOpenBehaviorKey)
-            .map(FileTreeOpenBehavior.init(fromStored:)) ?? .newTab
+        openPlacement = defaults.string(forKey: Self.openPlacementKey).map(OpenPlacement.init(fromStored:)) ?? .newTab
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
         opensFileLinksInNewTab = defaults.object(forKey: Self.fileLinksNewTabKey) as? Bool ?? true
         remoteMedia = RemoteMediaPolicy(fromStored: defaults.string(forKey: Self.remoteMediaKey))
@@ -1125,7 +1125,7 @@ final class SharedAppStore {
             themeRaw: editorPreferences.theme.rawValue,
             previewModeRaw: previewMode.rawValue,
             navBehaviorRaw: navBehavior.rawValue,
-            fileTreeOpenBehaviorRaw: fileTreeOpenBehavior.rawValue,
+            fileTreeOpenBehaviorRaw: openPlacement.rawValue,
             opensFileLinksInNewTab: opensFileLinksInNewTab,
             alwaysShowTabStripOnWide: alwaysShowTabStripOnWide,
             imagePasteFormatRaw: imagePasteFormat.rawValue,
@@ -1154,8 +1154,8 @@ final class SharedAppStore {
             let nextNav = NavButtonBehavior(fromStored: payload.navBehaviorRaw)
             if navBehavior != nextNav { navBehavior = nextNav }
 
-            let nextOpenBehavior = FileTreeOpenBehavior(fromStored: payload.fileTreeOpenBehaviorRaw)
-            if fileTreeOpenBehavior != nextOpenBehavior { fileTreeOpenBehavior = nextOpenBehavior }
+            let nextPlacement = OpenPlacement(fromStored: payload.fileTreeOpenBehaviorRaw)
+            if openPlacement != nextPlacement { openPlacement = nextPlacement }
 
             if opensFileLinksInNewTab != payload.opensFileLinksInNewTab {
                 opensFileLinksInNewTab = payload.opensFileLinksInNewTab

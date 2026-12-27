@@ -150,14 +150,18 @@ extension WindowModel {
                 let section = store.workspace(named: WorkspacePath.workspace(of: path))?.section
                     ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
                 setLocationSectionExpanded(section, true)
-                openFile(path, inNewTab: currentPage != .startPage && currentDocument != path)
-                if case .inPlace = ready { return }
-                let folder = displayParent(of: path)
-                if case .reused = ready {
-                    showToast("已打开“\(folder)”中的现有副本，原文件未修改。")
-                } else {
-                    showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
+                @MainActor func explain() {
+                    if case .inPlace = ready { return }
+                    let folder = displayParent(of: path)
+                    if case .reused = ready {
+                        showToast("已打开“\(folder)”中的现有副本，原文件未修改。")
+                    } else {
+                        showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
+                    }
                 }
+                // 替换当前标签页时，这一页可能还有话要问、离不开：真的打开了才说。图片这类用快速查看，没有标签页可等
+                openFile(path) { _ in explain() }
+                if !store.isEditableTextFile(path) { explain() }
             }
         } catch where Task.isCancelled {
             // 用户自己取消的
@@ -383,7 +387,7 @@ extension WindowModel {
                 setLocationSectionExpanded(.iCloud, true)
             }
             if imported.count == 1, store.isFile(first), store.isEditableTextFile(first) {
-                openFileFromFileTree(first)
+                openFile(first)
             } else {
                 revealTarget = first
             }
@@ -412,18 +416,19 @@ extension WindowModel {
                 setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(created) ? .iCloud : .workspace, true)
             }
             if !parent.isEmpty { setExpanded(parent, true) }
-            openFileFromFileTree(created, display: editingDisplay)
+            openFile(created, display: editingDisplay)
         }
     }
 
-    func createDocumentAtFullPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil) {
+    /// `inNewTab` 不给就照设置，同 `openFile`。
+    func createDocumentAtFullPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil, inNewTab: Bool? = nil) {
         let cloud = WorkspacePath.isICloudContainerPath(WorkspacePath.migratingLegacyLooseRootPath(fullPath))
         let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
         run(.create, on: [store.nearestFolderRow(of: fullPath)], failing: "新建文稿失败") { [self] in
             if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
             let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
             guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            openFile(created, display: editingDisplay)
+            openFile(created, display: editingDisplay, inNewTab: inNewTab)
         }
     }
 

@@ -46,8 +46,20 @@ extension WindowModel {
         display.showsPreviewOnly(allowsSplit: usesSidebarLayout) ? .preview : display
     }
 
+    /// 当前页是铺成一整页的列表（起始页、设置）时，它的控制器。
+    private var currentListPage: ListPageController? { listPage(of: currentTab) }
+
+    private func listPage(of tab: BrowserTab) -> ListPageController? {
+        switch tab.currentPage {
+        case .startPage: screen.startPage?()
+        case .settings(let place): screen.settingsPages[SettingsPageID(tab: tab.id, place: place)]?()
+        case .document, .preview, .splitPreview: nil
+        }
+    }
+
     /// 当前页的滚动视图，顶栏跟着它收。并排时是编辑区。
     var currentScrollView: UIScrollView? {
+        if currentDocument == nil { return currentListPage?.list }
         let views = existingSession(for: currentTab)?.pageViews(display: shownDisplay(currentTab.display), windowID: windowID)
         return (views?.first as? WKWebView)?.scrollView
             ?? existingSession(for: currentTab)?.existingEditorController(for: windowID).flatMap { $0.isViewLoaded ? $0.textView : nil }
@@ -57,6 +69,7 @@ extension WindowModel {
     /// 逐帧来，直接设到滚动视图上，整页不跟着重算。
     func moveScrollIndicators(below top: CGFloat) {
         screen.indicatorTop = top
+        currentListPage?.moveScrollIndicator(below: top)
         guard let session = existingSession(for: currentTab) else { return }
         session.existingEditorController(for: windowID)?.moveScrollIndicator(below: top)
         for case let web as PreviewPageWebView in session.pageViews(display: shownDisplay(currentTab.display), windowID: windowID) ?? [] {
@@ -64,23 +77,46 @@ extension WindowModel {
         }
     }
 
-    private func shoot(_ tab: BrowserTab) -> PageShot? {
-        let views: [UIView]? = switch tab.currentPage {
-        case .startPage: screen.startPageView?().map { [$0] }
-        case .settings(let place): screen.settingsPageViews[place]?().map { [$0] }
+    /// 这一页的内容视图，从左到右拼满整页。
+    private func pageViews(of tab: BrowserTab) -> [UIView]? {
+        switch tab.currentPage {
+        case .startPage, .settings: listPage(of: tab).map { [$0.view] }
         case .document, .preview, .splitPreview: existingSession(for: tab)?.pageViews(display: shownDisplay(tab.display), windowID: windowID)
         }
-        return views.flatMap { TabContentSnapshotter.shoot($0, in: screen.layout) }
+    }
+
+    private func shoot(_ tab: BrowserTab) -> PageShot? {
+        pageViews(of: tab).flatMap { TabContentSnapshotter.shoot($0, in: screen.layout) }
+    }
+
+    /// 眼前这一页此刻的样子，过场时当旧的一页用，走完就扔。系统直接留住画好的图层，不像 `shoot` 那样重画一遍，不占时间。
+    func snapshotOfCurrentPage() -> UIView? {
+        let layout = screen.layout, page = UIView(frame: CGRect(origin: .zero, size: layout.whole.size))
+        page.backgroundColor = pageBackgroundColor(of: currentTab)
+        if let cover = screen.swipe.coveringPicture(at: PageSwipe.Place(self), in: layout) {
+            let image = UIImageView(image: cover.image)
+            image.frame = cover.frame.offsetBy(dx: -layout.whole.minX, dy: -layout.whole.minY)
+            page.addSubview(image)
+            return page
+        }
+        guard isCurrentPageDrawn, let views = pageViews(of: currentTab) else { return nil }
+        return TabContentSnapshotter.freeze(views, onto: page, in: layout) ? page : nil
+    }
+
+    /// 过场走完。网页要是在半路上画好的，旁白记着的位置就停在半路，圈出来一直偏着，滚一下才重算（iOS 27.3 模拟器）：
+    /// 替它滚一丝，下一帧再滚回来，看不出来。
+    func correctPreviewAccessibility() {
+        for case let web as PreviewPageWebView in pageViews(of: currentTab) ?? [] { web.nudge() }
     }
 
     /// 给当前这一页拍一张，存给总览的卡片。拍不到时保留上一张。
-    /// `openingOverview`：接着可能从总览切走，那时不再拍，侧滑要用的画面也在这里留。
     func captureCurrentTabSnapshot(openingOverview: Bool = false) {
-        // 进出总览的那半秒不拍：拍一张要占住主线程两帧，动画会顿。侧滑没收尾时也一样，停下来再补。
+        // 进出总览的那半秒不拍：拍一张要占住主线程两帧，动画会顿。侧滑、过场没收尾时也一样，停下来再补。
         // 只有刚切过来、一张都没拍过就又打开总览的照拍：没有画面可盖，飞着的页面上会叠一层文字替身。
         // 没画好的不拍：拍到的是白页，或者上一篇
         let isNeverShot = openingOverview && tabSnapshots[selectedID]?.page != currentPage
-        guard !overview.isMounted || isNeverShot, openingOverview || !screen.swipe.isActive, isCurrentPageDrawn else { return }
+        guard !overview.isMounted || isNeverShot, openingOverview || !screen.swipe.isActive && screen.push.ride == nil,
+              isCurrentPageDrawn else { return }
         if let path = currentDocument {
             let session = existingSession(for: currentTab)
             guard let session, session.isLoaded else {
@@ -90,9 +126,7 @@ extension WindowModel {
                 return
             }
         }
-        let shot = shoot(currentTab)
-        if let shot { keepThumbnail(from: shot, of: currentTab) }
-        if openingOverview, canSwipeBack(to: currentTab) { keepPicture(shot, of: currentTab) }
+        if let shot = shoot(currentTab) { keepThumbnail(from: shot, of: currentTab) }
     }
 
     /// 换了页，离开了 `old` 停的那一页。模型先变，视图树后变，这时屏幕上还是它，当场拍。
@@ -100,13 +134,13 @@ extension WindowModel {
     func pageLeft(_ old: BrowserTab) {
         // 标签页关掉了，不会再滑回来，也没有卡片了。从总览里切走的，打开总览时拍过
         guard let now = tabs.first(where: { $0.id == old.id }), !overview.isMounted, isDrawn(old) else { return }
-        let isStillThere = now.currentPage == old.currentPage
-        // 不在记录里了，是文稿改了名、删掉了，不是离开
-        let isReachable = old.documentPath != nil && (isStillThere ? canSwipeBack(to: old) : now.historyEntries.contains(old.currentEntry))
-        guard isStillThere || isReachable else { return }
-        let shot = shoot(old)
-        if isStillThere, let shot { keepThumbnail(from: shot, of: old) }
-        if isReachable { keepPicture(shot, of: old) }
+        if now.currentPage == old.currentPage {
+            // 切到了别的标签页，它还停在这一页
+            if let shot = shoot(old) { keepThumbnail(from: shot, of: old) }
+        } else if old.documentPath != nil, now.historyEntries.contains(old.currentEntry) {
+            // 在记录里走开了，还滑得回来。不在记录里了，是文稿改了名、删掉了，不是离开
+            keepPicture(shoot(old), of: old)
+        }
     }
 
     // MARK: 总览的缩略图
@@ -126,9 +160,6 @@ extension WindowModel {
     }
 
     // MARK: 侧滑时垫底的画面
-
-    /// 从这个标签页开出去的，还有开着的：在那边一直往回滑，会滑回这里。
-    private func canSwipeBack(to tab: BrowserTab) -> Bool { tabs.contains { $0.openerID == tab.id } }
 
     /// 没拍成、拍出来是一片空白的，原来那张也不留：它是滚到别处时的样子。
     private func keepPicture(_ shot: PageShot?, of tab: BrowserTab) {
@@ -152,16 +183,17 @@ extension WindowModel {
         )
     }
 
-    /// 往回滑、往前滑要露出来的那一页，离开时留下的画面。和它现在的样子对不上的不给。
-    /// `layout`：滑过去以后页面怎么摆。回来源标签页时少了一个标签页，标签条可能会收起来。
-    func trailPicture(back: Bool, landingIn layout: PageLayout) -> PagePicture? {
-        let opener = back ? previousTrailOpener : nil
-        guard let entry = opener?.currentEntry ?? (back ? currentTab.history.previousPage : currentTab.history.nextPage),
-              let path = entry.page.documentPath,
-              let session = opener.map({ existingSession(for: $0) }) ?? sessions.existingSession(for: path),
+    /// 往回滑、往前滑要露出来的那一页，离开时留下的画面。
+    func trailPicture(back: Bool) -> PagePicture? {
+        (back ? currentTab.history.previousPage : currentTab.history.nextPage).flatMap(picture)
+    }
+
+    /// 离开记录里这一页时留下的画面。和它现在的样子对不上的不给。
+    func picture(of entry: TabHistoryEntry) -> PagePicture? {
+        guard let path = entry.page.documentPath, let session = sessions.existingSession(for: path),
               session.isLoaded, session.loadError == nil,
               let picture = shared.pagePictures.value(for: PagePictureKey(window: windowID, entry: entry)),
-              picture.facts == facts(of: session, display: entry.display, in: layout) else { return nil }
+              picture.facts == facts(of: session, display: entry.display, in: screen.layout) else { return nil }
         return picture
     }
 }

@@ -20,7 +20,7 @@ final class PagePictureTests: SwipeTestCase {
     // MARK: 落地
 
     /// 滑回去，从换好页的那一刻起，不管盖没盖着、撤没撤掉，一直是离开时的样子，一个像素都不错开，连顶栏底下渐隐的那一截也一样。
-    /// 往前滑的那一页是滑走的，在屏幕外面才拍，正文也要一样；虚化可能画了两层，只比它下面的。
+    /// 退回来时滑走的那一页，在屏幕外面才拍，正文也要一样；虚化可能画了两层，只比它下面的。
     func testLandingLooksTheSameAsWhenThePageWasLeft() async throws {
         for layout in Layout.allCases {
             for display in [DocDisplay.edit, .preview, .split] where display != .split || layout != .phone {
@@ -42,33 +42,10 @@ final class PagePictureTests: SwipeTestCase {
                     XCTAssertEqual(picture.hasEdgeEffect, back, name)
                     try await waitUntil("\(name) 换页") { app.win.currentDocument == app.docs[back ? 0 : 1] }
                     // 编辑区当场就位，网页要盖一会儿
-                    XCTAssertEqual(app.swipe.landing != nil, display != .edit, name)
+                    XCTAssertEqual(app.swipe.covering != nil, display != .edit, name)
                     // 并排时网页那一半上屏的那一下，系统会给两半的虚化重新配一次
                     try await assertStaysLike(expected, app, name, below: back && display != .split ? 0 : 32)
                 }
-                app.close()
-            }
-        }
-    }
-
-    /// 从新标签页滑回来源：标签条跟着收起来，正文不能在画面撤掉以后再往上挪一次。只剩一个标签页时留下的画面，有两个时照样认得出。
-    func testGoingBackToTheOpenerDoesNotMoveTheText() async throws {
-        for layout in [Layout.landscape, .wide] {
-            for display in [DocDisplay.edit, .preview] {
-                let name = "\(layout.rawValue) \(display)"
-                let app = try await openInAWindow(layout, texts: [texts[0]], displays: [display]), win = app.win
-                // 停在最顶上：顶栏一变矮，正文最容易跟着跳
-                let before = screenshot(app), inset = win.screen.layout.topInset
-                let doc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "新开的")
-                try await go(app) { $0.newTab(page: .document(doc), openerID: $0.selectedID) }
-                XCTAssertGreaterThan(win.screen.layout.topInset, inset, "\(name)：两个标签页，标签条出来了")
-                app.swipe.longestCover = .seconds(30)
-                try await letGo(app)
-                XCTAssertNotNil(app.swipe.destination?.picture, name)
-                try await waitUntil("\(name) 换页") { win.tabs.count == 1 }
-                // 标签条收起来的那一下，顶栏自己还在变
-                try await assertStaysLike(before, app, name, below: 32)
-                XCTAssertEqual(win.screen.layout.topInset, inset, name)
                 app.close()
             }
         }
@@ -89,7 +66,7 @@ final class PagePictureTests: SwipeTestCase {
             } else {
                 samplesAfterwards += 1
             }
-            let state = app.swipe.landing == nil ? "没盖着" : "盖着\(app.swipe.cover)", shot = screenshot(app)
+            let state = app.swipe.covering == nil ? "没盖着" : "盖着\(app.swipe.cover)", shot = screenshot(app)
             if let difference = difference(expected, shot, in: app, below: below) {
                 XCTFail("\(name)，\(Int(Date().timeIntervalSince(start) * 1000))毫秒，\(state)：\(difference)")
             }
@@ -105,7 +82,6 @@ final class PagePictureTests: SwipeTestCase {
         let ways: [Way] = [
             ("打开另一篇", true, { $0.win.openFile($0.docs[2]) }),
             ("点链接", true, { $0.win.openMarkdownLink("丙.md", fromDocument: $0.docs[1], inNewTab: false) }),
-            ("点链接，在新标签页打开", true, { $0.win.openMarkdownLink("丙.md", fromDocument: $0.docs[1], inNewTab: true) }),
             ("按钮后退", false, { $0.win.navBehavior = .previousFile; $0.win.tapBack(usesSidebar: false) }),
             ("菜单里的返回", false, { $0.win.goBackAlongTrail() }),
             ("从历史里跳", false, { $0.win.jumpToHistory(index: 1) }),
@@ -121,35 +97,11 @@ final class PagePictureTests: SwipeTestCase {
             try await way.leave(app)
             try await settle(app)
             XCTAssertNotEqual(app.win.currentDocument, app.docs[1], way.name)
-            let picture = try XCTUnwrap(app.win.trailPicture(back: way.back, landingIn: app.win.screen.layout), "\(way.name)：没有留下画面")
+            let picture = try XCTUnwrap(app.win.trailPicture(back: way.back), "\(way.name)：没有留下画面")
             XCTAssertNil(difference(before, pixels(of: picture.image), in: app, below: 32), "\(way.name)：不是离开时的样子")
             XCTAssertEqual(picture.frame, CGRect(x: 0, y: 0, width: region.width, height: region.maxY), way.name)
             app.close()
         }
-    }
-
-    /// 切走的标签页，还开着从它那里开出去的，在那边滑得回来，也留着；从总览里切走的也一样。滑不回来的不留，不占地方。
-    func testATabKeepsItsPictureWhileItCanBeSwipedBackTo() async throws {
-        let app = try await openInAWindow(.phone, inNewTab: true, texts: Array(texts.prefix(2))), win = app.win
-        let opener = win.tabs[0].id, child = win.tabs[1].id
-        XCTAssertEqual(win.tabs[1].openerID, opener)
-        func kept() -> Int { win.shared.pagePictures.count }
-
-        win.shared.pagePictures.removeAll()
-        try await go(app) { $0.selectTab(opener) }
-        XCTAssertEqual(kept(), 0, "从来源那边滑不到新标签页")
-        try await scroll(app, to: 500)
-        try await go(app) { $0.selectTab(child) }
-        XCTAssertNotNil(win.trailPicture(back: true, landingIn: win.screen.layout), "切标签页")
-
-        try await go(app) { $0.selectTab(opener) }
-        try await scroll(app, to: 800)
-        win.openTabOverview()
-        try await waitUntil { win.overview.isLanded }
-        win.closeTabOverview(selecting: child)
-        try await waitUntil { !win.overview.isMounted }
-        try await settle(app)
-        XCTAssertNotNil(win.trailPicture(back: true, landingIn: win.screen.layout), "从总览里切走")
     }
 
     /// 起手不拍，滑一半弹回来也不拍：拍一张占住主线程两帧，手指会觉得顿。
@@ -170,7 +122,7 @@ final class PagePictureTests: SwipeTestCase {
         let app = try await openInAWindow(.phone, texts: Array(texts.prefix(2))), win = app.win
         try await go(app) { $0.goBackAlongTrail() }
         try await go(app) { $0.goForwardAlongTrail() }
-        XCTAssertNotNil(win.trailPicture(back: true, landingIn: win.screen.layout))
+        XCTAssertNotNil(win.trailPicture(back: true))
         try await go(app) { $0.goBackAlongTrail() }
         win.shared.pagePictures.removeAll { $0.entry.page == .document(app.docs[1]) }
         win.documentSession(for: app.docs[0])?.applyExternalBatchReplacement("")
@@ -198,7 +150,7 @@ final class PagePictureTests: SwipeTestCase {
             try await go(app) { $0.goBackAlongTrail() }
             try await scroll(app, to: 900)
             try await go(app) { $0.goForwardAlongTrail() }
-            func isUsed() -> Bool { win.trailPicture(back: true, landingIn: win.screen.layout) != nil }
+            func isUsed() -> Bool { win.trailPicture(back: true) != nil }
             XCTAssertTrue(isUsed(), change.name)
             change.make(app)
             try await settle(app)
@@ -226,7 +178,7 @@ final class PagePictureTests: SwipeTestCase {
         try Data(Self.text("旧的").utf8).write(to: XCTUnwrap(win.store.url(for: doc)))
         try await go(app) { $0.openFile(doc) }
         try await go(app) { $0.openFile(app.docs[0]) }
-        func picture() -> PagePicture? { win.trailPicture(back: true, landingIn: win.screen.layout) }
+        func picture() -> PagePicture? { win.trailPicture(back: true) }
         let facts = try XCTUnwrap(picture()).facts
 
         let session = try XCTUnwrap(win.sessions.existingSession(for: doc))
@@ -247,7 +199,7 @@ final class PagePictureTests: SwipeTestCase {
         for _ in 0..<3 { try await go(app) { $0.goBackAlongTrail() } }
         XCTAssertEqual(win.currentDocument, app.docs[0])
         for _ in 0..<3 { try await go(app) { $0.goForwardAlongTrail() } }
-        let one = try XCTUnwrap(win.trailPicture(back: true, landingIn: win.screen.layout))
+        let one = try XCTUnwrap(win.trailPicture(back: true))
         let size = CGSize(width: one.image.size.width * one.image.scale, height: one.image.size.height * one.image.scale)
         XCTAssertGreaterThanOrEqual(one.bytes, Int(size.width * size.height) * 4, "按解开以后占的内存算")
         XCTAssertLessThanOrEqual(shared.pagePictures.bytes, 50 * 1024 * 1024)
@@ -264,13 +216,12 @@ final class PagePictureTests: SwipeTestCase {
 
     // MARK: 盖着，撤掉
 
-    /// 预览要等网页画好：没画好一直盖着，画好就撤；一直画不好，到时候也撤。盖着的时候不接新的滑动。
+    /// 预览要等网页画好：没画好一直盖着，画好就撤；一直画不好，到时候也撤。
     func testThePictureStaysUntilThePreviewIsDrawn() async throws {
         let app = try await coveredPreview(finishes: true, longest: .seconds(30))
         try await waitUntil("画好") {
             if app.win.isCurrentPageFinished { return true }
             XCTAssertEqual(app.swipe.cover, 1, "还没画好")
-            XCTAssertTrue(app.hand.isBusy)
             return false
         }
         try await waitUntil("撤掉", timeout: 1) { !app.swipe.isActive }
@@ -285,6 +236,58 @@ final class PagePictureTests: SwipeTestCase {
         try await waitUntil("到时候也撤", timeout: 3) { !stuck.swipe.isActive }
         XCTAssertFalse(stuck.win.isCurrentPageFinished)
         stuck.close()
+    }
+
+    /// 按钮、菜单退一步，从历史里跳，也用离开时的画面盖到网页画好。存盘回来时已经切到别的标签页的，不盖到那一页上。
+    func testButtonsCoverThePageToo() async throws {
+        let app = try await openInAWindow(.phone, texts: texts, displays: [.edit, .preview, .edit]), win = app.win
+        for _ in 0..<2 {
+            try await go(app) { $0.goBackAlongTrail() }
+            try await go(app) { $0.goForwardAlongTrail() }
+        }
+        let ways: [(String, @MainActor () -> Void)] = [
+            ("退一步", { win.goBackAlongTrail() }), ("从历史里跳", { win.jumpToHistory(index: win.currentTab.historyIndex - 1) }),
+        ]
+        for (name, leave) in ways {
+            // 网页有时还留着上次的样子，退回去就是画好的，用不着盖：当它还没排好
+            win.screen.isPreviewTypeset = false
+            leave()
+            XCTAssertEqual(win.currentDocument, app.docs[1], name)
+            XCTAssertNotNil(app.swipe.covering?.shown.picture, name)
+            try await waitUntil("\(name)：撤掉") { !app.swipe.isActive && app.push.ride == nil }
+            win.screen.isPreviewTypeset = true
+            try await go(app) { $0.goForwardAlongTrail() }
+        }
+
+        let leaving = try XCTUnwrap(win.documentSession(for: app.docs[2])), tab = win.selectedID
+        leaving.applyExternalBatchReplacement("离开前没存的字。\n")
+        XCTAssertTrue(leaving.needsAttentionBeforeLeaving)
+        win.goBackAlongTrail()
+        win.newTab()
+        try await waitUntil("存好了，换了页") { win.tabs.first { $0.id == tab }?.documentPath == app.docs[1] }
+        XCTAssertNil(app.swipe.covering, "看不见的那一页不用盖")
+        XCTAssertNil(app.push.ride)
+    }
+
+    /// 还盖着的时候接着滑：照样跟手，盖着的画面跟着页面一起走，半路放弃还盖在原处，滑过去就换页，盖着的跟着撤掉。
+    /// 这时不接的话，竖屏上会轮到系统分栏，拉出一块空边栏。
+    func testSwipingAgainWhileThePictureIsStillUp() async throws {
+        let app = try await coveredPreview(finishes: false, longest: .seconds(30)), win = app.win
+        try await waitUntil("盖着的时候接新的滑动") { showsPicture(app) && !app.hand.isBusy }
+        func pictureX() -> CGFloat? { picture(in: app).map { $0.convert(CGPoint.zero, to: nil).x } }
+        app.hand.onBegan(.content)
+        try await drag(app.hand, to: 200)
+        XCTAssertEqual(try XCTUnwrap(pictureX()), 200, accuracy: 1, "跟着手指走")
+        XCTAssertEqual(app.swipe.cover, 1)
+        app.hand.onCancelled()
+        try await waitUntil { !app.swipe.isTurning }
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertEqual(try XCTUnwrap(pictureX()), 0, accuracy: 0.5, "半路放弃，还盖在原处")
+
+        try await letGo(app)
+        try await waitUntil("接着退") { win.currentDocument == app.docs[0] }
+        try await waitUntil { !app.swipe.isActive }
+        XCTAssertFalse(showsPicture(app))
     }
 
     /// 画面开始撤的时候，网页已经到了屏幕上。刚建的网页，主线程又忙，字换上以后要两三百毫秒才看得见，按固定的时间等会白一下。
@@ -322,13 +325,32 @@ final class PagePictureTests: SwipeTestCase {
         try await waitUntil { !app.swipe.isActive }
     }
 
+    /// 退回一篇并排着的，预览还没排好、画面还盖着，已经点进编辑区打字了：当场撤，不然看不见光标和字。
+    func testTypingTakesThePictureAway() async throws {
+        let app = try await openInAWindow(.wide, texts: Array(texts.prefix(2)), displays: [.split, .edit]), win = app.win
+        try await go(app) { $0.goBackAlongTrail() }
+        try await go(app) { $0.goForwardAlongTrail() }
+        app.swipe.longestCover = .seconds(30)
+        win.screen.isPreviewTypeset = false
+        win.goBackAlongTrail()
+        XCTAssertNotNil(app.swipe.covering)
+        let screen = win.screen, keeper = Task { while !Task.isCancelled { screen.isPreviewTypeset = false; await Task.yield() } }
+        defer { keeper.cancel() }
+        let text = try XCTUnwrap(win.existingSession(for: win.currentTab)?.existingEditorController(for: win.windowID)).textView
+        try await waitUntil { text.window != nil && app.push.ride == nil }
+        XCTAssertEqual(app.swipe.cover, 1, "预览还没排好")
+        XCTAssertTrue(text.becomeFirstResponder())
+        try await waitUntil("撤掉", timeout: 1) { !app.swipe.isActive }
+        text.resignFirstResponder()
+    }
+
     /// 还盖着的时候又打开了别的，或者转了屏：不能再盖着，那已经不是它了。
     func testThePictureNeverCoversAnotherPage() async throws {
         let app = try await coveredPreview(finishes: false, longest: .seconds(30))
         try await waitUntil { showsPicture(app) }
-        XCTAssertTrue(app.swipe.isRevealing(at: .init(app.win), in: app.win.screen.layout))
+        XCTAssertTrue(app.swipe.isCovering(.init(app.win), in: app.win.screen.layout))
         app.win.openFile(app.docs[2])
-        XCTAssertFalse(app.swipe.isRevealing(at: .init(app.win), in: app.win.screen.layout), "换页的那一帧就不能再盖着")
+        XCTAssertFalse(app.swipe.isCovering(.init(app.win), in: app.win.screen.layout), "换页的那一帧就不能再盖着")
         try await Task.sleep(for: .milliseconds(60))
         XCTAssertFalse(showsPicture(app), "另一篇上面还盖着")
         try await waitUntil { !app.swipe.isActive }
@@ -375,59 +397,29 @@ final class PagePictureTests: SwipeTestCase {
 
     // MARK: 没有画面
 
-    /// 来源标签页这次还没打开过（重开 App 以后）：露出来的是它的字，不是一张白纸；放手就开始打开它，打开以前文字一直盖着，不闪「正在打开…」。
-    func testGoingBackToAnOpenerThatWasNeverOpened() async throws {
+    /// 上一页这次还没打开过（重开 App 以后）：露出来的是它的字，不是一张白纸；放手就开始打开它，打开以前文字一直盖着，不闪「正在打开…」。
+    func testGoingBackToAPageThatWasNeverOpened() async throws {
         let app = try await openInAWindow(.phone, texts: [nil, texts[1]]), win = app.win
         let doc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "没打开过")
         try Data(Self.text("旧的").utf8).write(to: XCTUnwrap(win.store.url(for: doc)))
-        let opener = BrowserTab(page: .document(doc))
-        var child = win.currentTab
-        child.history = TabHistory(initial: child.currentEntry)
-        child.openerID = opener.id
-        win.tabs = [opener, child]
+        win.tabs[0].history = TabHistory(entries: [TabHistoryEntry(page: .document(doc)), win.currentTab.currentEntry], currentIndex: 1, fallback: .startPage)
         try await settle(app)
         XCTAssertNil(win.sessions.existingSession(for: doc))
         app.hand.onBegan(.content)
         try await drag(app.hand, to: 200)
-        try await waitUntil("读出字来") { win.trailSnippet(for: doc, opener: opener).hasPrefix("## 第1节") }
+        try await waitUntil("读出字来") { win.trailSnippet(for: doc).hasPrefix("## 第1节") }
         XCTAssertNil(win.sessions.existingSession(for: doc), "还没放手，不急着打开")
         app.hand.onEnded(900, 0)
         XCTAssertNotNil(win.sessions.existingSession(for: doc), "放手就开始打开")
         try await waitUntil { win.currentDocument == doc }
         while !win.isCurrentPageDrawn {
             XCTAssertEqual(app.swipe.cover, 1)
-            XCTAssertNotNil(app.swipe.landing)
+            XCTAssertNotNil(app.swipe.covering)
+            XCTAssertFalse(win.trailSnippet(for: doc).isEmpty, "盖着的时候字还在")
             await Task.yield()
         }
         try await waitUntil { !app.swipe.isActive }
-        XCTAssertEqual(win.tabs.map(\.id), [opener.id])
-    }
-
-    /// 同一篇开着两个标签页，从并排的滑回文稿页（以前并排是另开的，升级后可能还开着）：两个标签页共用一个编辑区，变成半宽、标签条出来
-    /// 都不算动过，底下是离开时的画面，落地以后正文还在原处。在并排里滚到了别处，就不是那一张了。
-    func testGoingBackFromSplitPreviewShowsThePageAsItWasLeft() async throws {
-        for layout in [Layout.landscape, .wide] {
-            let app = try await openInAWindow(layout, texts: [texts[0]], displays: [.edit]), win = app.win, name = layout.rawValue
-            try await scroll(app, to: 900)
-            try await expandTopChrome(app)
-            let before = screenshot(app)
-            func openSplit(_ win: WindowModel) { win.newTab(page: .splitPreview(app.docs[0]), openerID: win.selectedID) }
-            try await go(app, openSplit)
-            XCTAssertEqual(win.currentDisplay, .split, name)
-            try await letGo(app)
-            XCTAssertNotNil(app.swipe.destination?.picture, "\(name)：应该有画面")
-            try await waitUntil("\(name) 换页") { win.tabs.count == 1 }
-            // 标签条收起来的那一下，顶栏自己还在变
-            try await assertStaysLike(before, app, name, below: 32)
-
-            try await go(app, openSplit)
-            try await scroll(app, to: 2400)
-            app.hand.onBegan(.content)
-            XCTAssertNotNil(app.swipe.destination, name)
-            XCTAssertNil(app.swipe.destination?.picture, "\(name)：滚到别处了")
-            app.hand.onCancelled()
-            app.close()
-        }
+        XCTAssertTrue(win.trailSnippets.isEmpty)
     }
 
     // MARK: -
@@ -444,18 +436,22 @@ final class PagePictureTests: SwipeTestCase {
             let screen = app.win.screen, keeper = Task { while !Task.isCancelled { screen.isPreviewTypeset = false; await Task.yield() } }
             addTeardownBlock { keeper.cancel() }
         }
-        try await waitUntil { app.swipe.landing != nil }
-        XCTAssertNotNil(app.swipe.destination?.picture)
+        try await waitUntil { app.swipe.covering != nil }
+        XCTAssertNotNil(app.swipe.covering?.shown.picture)
         XCTAssertFalse(app.win.isCurrentPageFinished)
         return app
     }
 
     /// 离开时留下的画面此刻在不在屏幕上。
-    private func showsPicture(_ app: App) -> Bool {
-        func holds(_ view: UIView) -> Bool {
-            (view as? UIImageView)?.image.map { $0 === app.swipe.destination?.picture?.image } == true || view.subviews.contains(where: holds)
+    private func showsPicture(_ app: App) -> Bool { picture(in: app) != nil }
+
+    /// 盖着真页面的那一张，不在屏幕上为 nil。
+    private func picture(in app: App) -> UIImageView? {
+        func find(_ view: UIView) -> UIImageView? {
+            if let image = view as? UIImageView, let shown = image.image, shown === app.swipe.covering?.shown.picture?.image { return image }
+            return view.subviews.lazy.compactMap(find).first
         }
-        return holds(app.window)
+        return find(app.window)
     }
 
     /// 换一页，等它画好、停稳。

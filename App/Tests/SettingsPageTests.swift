@@ -8,16 +8,17 @@ import UIKit
 import XCTest
 @testable import MDMdE
 
-/// 设置各级在真窗口里：切走再回来停在原处，和起始页摆在同一处，总览、侧滑露出来的就是它自己。
+/// 设置各级在真窗口里：切走再回来停在原处，几个标签页各翻各的，和起始页摆在同一处，总览、侧滑露出来的就是它自己。
 /// 开在哪里、返回去哪里、路径怎么写在 `WindowModelTests`。
 @MainActor
 final class SettingsPageTests: SwipeTestCase {
     /// 最长的一级，翻得动
     private static let long = SettingsPlace.thirdParty
 
-    /// 切到文稿、往里走一级再回来，都停在原处，来回切得多快都不会空着；关掉以后重新打开，从头开始。
-    func testSettingsKeepTheirPlaceUntilClosed() async throws {
+    /// 切到文稿、往里走一级再回来，都停在原处，来回切得多快都不会空着；关掉以后另开的从头开始，从「最近关闭」里重新打开的还在原处。
+    func testSettingsKeepTheirPlace() async throws {
         let app = try await openInAWindow(.phone), win = app.win, document = win.selectedID
+        win.openPlacement = .newTab
         let spot = try await scrollDown(open(Self.long, in: app)), settings = win.selectedID
         win.selectTab(document)
         try await waitUntil("离开设置") { self.page(Self.long, in: app) == nil }
@@ -42,22 +43,73 @@ final class SettingsPageTests: SwipeTestCase {
         XCTAssertEqual(view.convert(view.bounds, to: nil), app.window.bounds)
 
         win.closeTab(settings)
-        try await waitUntil("关掉了") { win.screen.settingsPageViews.isEmpty && win.screen.settingsPositions.isEmpty }
+        try await waitUntil("关掉了") { win.selectedID == document && self.page(Self.long, in: app) == nil }
         try await Task.sleep(for: .milliseconds(400))
-        let fresh = try await open(Self.long, in: app)
-        XCTAssertEqual(fresh.contentOffset.y, -fresh.adjustedContentInset.top, accuracy: 1)
+        let fresh = try await open(Self.long, in: app), other = win.selectedID
+        XCTAssertEqual(fresh.contentOffset.y, -fresh.adjustedContentInset.top, accuracy: 1, "另开的从头开始")
+        win.reopenMostRecentlyClosedTab()
+        try await waitUntil("重新打开") { win.selectedID != other && self.page(Self.long, in: app) != nil }
+        try await expect(spot, at: Self.long, in: app, "重新打开的")
+
+        // 都关掉、清掉以后不留着
+        win.closeAllTabs()
+        win.recentlyClosed.removeAll()
+        win.newTab()
+        XCTAssertTrue(win.screen.settingsPages.isEmpty && win.screen.settingsPositions.isEmpty)
     }
 
-    /// 在「第三方组件」里筛过的，点进一个组件再回来还筛着；关掉设置就清掉。
+    /// 能同时开几个设置（作者定）：停在同一级的也各翻各的、各筛各的，来回切都在原处；关掉一个，另一个不受影响。
+    func testTwoSettingsTabsKeepToThemselves() async throws {
+        let app = try await openInAWindow(.phone), win = app.win
+        win.openPlacement = .newTab
+        let spot = try await scrollDown(open(Self.long, in: app)), scrolled = win.selectedID
+        win.presentSettings()
+        let other = win.selectedID
+        XCTAssertNotEqual(other, scrolled)
+        let top = try await open(Self.long, in: app)
+        XCTAssertEqual(win.selectedID, other, "正看着设置，点里面的一行不另开")
+        XCTAssertEqual(top.contentOffset.y, -top.adjustedContentInset.top, accuracy: 1, "从头开始")
+        win.screen.componentQueries[other] = "mermaid"
+
+        for tab in [scrolled, other, scrolled] {
+            win.selectTab(tab)
+            try await waitUntil("切过去") { self.page(Self.long, in: app) != nil }
+            try await Task.sleep(for: .milliseconds(400))
+        }
+        try await expect(spot, at: Self.long, in: app, "停在同一级的切来切去")
+        XCTAssertNil(win.screen.componentQueries[scrolled])
+        XCTAssertEqual(win.screen.componentQueries[other], "mermaid")
+
+        // 复制出来的停在同一处，之后各走各的
+        win.duplicateTab(scrolled)
+        let copy = win.tabs[win.tabs.firstIndex { $0.id == scrolled }! + 1].id
+        win.selectTab(copy)
+        try await waitUntil("切到复制的") { self.page(Self.long, in: app) != nil }
+        try await Task.sleep(for: .milliseconds(400))
+        try await expect(spot, at: Self.long, in: app, "复制的")
+        win.closeTab(copy)
+        win.closeTab(other)
+        try await waitUntil { win.tabs.count == 2 }
+        win.reopenMostRecentlyClosedTab()
+        XCTAssertEqual(win.screen.componentQueries[win.selectedID], "mermaid", "重新打开，筛着的字也还在")
+        win.closeCurrentTab()
+        win.selectTab(scrolled)
+        try await expect(spot, at: Self.long, in: app, "另外两个关掉以后")
+    }
+
+    /// 在「第三方组件」里筛过的，点进一个组件再回来还筛着；另开的不带着。
     func testComponentQueryStaysWhileSettingsAreOpen() async throws {
         let app = try await openInAWindow(.phone), win = app.win
+        win.openPlacement = .newTab
         _ = try await open(Self.long, in: app)
-        win.screen.componentQuery = "mermaid"
+        let settings = win.selectedID
+        win.screen.componentQueries[settings] = "mermaid"
         _ = try await open(.component(XCTUnwrap(LegalResources.thirdPartyNotices?.components.first { $0.name == "mermaid" }).id), in: app)
         win.goBackAlongTrail()
-        XCTAssertEqual(win.screen.componentQuery, "mermaid")
+        XCTAssertEqual(win.screen.componentQueries[settings], "mermaid")
         win.closeCurrentTab()
-        XCTAssertEqual(win.screen.componentQuery, "")
+        _ = try await open(Self.long, in: app)
+        XCTAssertNil(win.screen.componentQueries[win.selectedID])
     }
 
     /// 顶栏、底栏、左右边让开的和起始页一样，有没有输入框都一样。
@@ -65,8 +117,8 @@ final class SettingsPageTests: SwipeTestCase {
         for layout in Layout.allCases {
             let app = try await openInAWindow(layout, texts: [nil], displays: [.edit]), win = app.win
             win.newTab()
-            try await waitUntil("起始页") { win.screen.startPageView?()?.window != nil }
-            let start = try XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.startPageView?())))
+            try await waitUntil("起始页") { win.screen.startPage?()?.view.window != nil }
+            let start = try XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.startPage?()?.view)))
             try await waitUntil("起始页排好") { !start.visibleCells.isEmpty }
             try await Task.sleep(for: .milliseconds(400))
             let insets = start.adjustedContentInset, sides = cardSides(start)
@@ -95,11 +147,13 @@ final class SettingsPageTests: SwipeTestCase {
         }
     }
 
-    /// 从设置里打开的文稿往回滑，露出来的就是设置自己，停在原处，半路放弃也不丢。再往回滑，回到打开设置的那一页。
+    /// 替换当前标签页时，从设置里打开的文稿往回滑，露出来的就是设置自己，停在原处，半路放弃也不丢。再往回滑，回到打开设置的那一页；
+    /// 往前滑又是设置，还在原处。
     func testSwipingBackToAndFromSettings() async throws {
-        let app = try await openInAWindow(.phone), win = app.win, source = win.selectedID
-        let spot = try await scrollDown(open(Self.long, in: app)), settings = win.selectedID
+        let app = try await openInAWindow(.phone), win = app.win
+        let spot = try await scrollDown(open(Self.long, in: app))
         win.openFile(app.docs[0])
+        XCTAssertEqual(win.tabs.count, 1)
         try await waitUntil("文稿画好") {
             win.currentDocument == app.docs[0] && win.isCurrentPageFinished && self.page(Self.long, in: app) == nil
         }
@@ -113,13 +167,17 @@ final class SettingsPageTests: SwipeTestCase {
         XCTAssertEqual(win.currentDocument, app.docs[0])
 
         try await swipe(app)
-        XCTAssertEqual(win.selectedID, settings)
+        XCTAssertEqual(win.currentPage, .settings(Self.long))
         try await Task.sleep(for: .milliseconds(600))
         try await expect(spot, at: Self.long, in: app, "滑回来了")
 
         try await swipe(app)
-        XCTAssertEqual(win.tabs.map(\.id), [source])
-        try await waitUntil("关掉了") { win.screen.settingsPageViews.isEmpty && win.screen.settingsPositions.isEmpty }
+        XCTAssertEqual(win.currentDocument, app.docs[1])
+        try await Task.sleep(for: .milliseconds(400))
+        try await swipe(app, back: false)
+        XCTAssertEqual(win.currentPage, .settings(Self.long))
+        try await Task.sleep(for: .milliseconds(600))
+        try await expect(spot, at: Self.long, in: app, "往前滑回设置")
     }
 
     /// 在里面右滑退回上一级，露出来的就是那一级，落地以后还是它，往前滑又进去。
@@ -168,16 +226,16 @@ final class SettingsPageTests: SwipeTestCase {
         return Spot(row: row.indexPath, offset: top - row.frame.minY)
     }
 
-    /// 在窗口里的那一级，没有露面的为 nil。
+    /// 当前标签页的那一级，没有露面的为 nil。
     private func page(_ place: SettingsPlace, in app: App) -> UIView? {
-        app.win.screen.settingsPageViews[place]?().flatMap { $0.window === app.window ? $0 : nil }
+        app.win.screen.settingsPages[SettingsPageID(tab: app.win.selectedID, place: place)]?().flatMap { $0.view.window === app.window ? $0.view : nil }
     }
 
     private func list(_ place: SettingsPlace, in app: App) async throws -> UICollectionView {
         var found: UICollectionView?
         try await waitUntil("\(place)排好") {
             found = self.page(place, in: app).flatMap { self.first(UICollectionView.self, in: $0) }
-            return found?.visibleCells.isEmpty == false
+            return found?.visibleCells.isEmpty == false && app.push.ride == nil
         }
         return try XCTUnwrap(found)
     }

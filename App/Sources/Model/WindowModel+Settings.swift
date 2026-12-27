@@ -9,58 +9,69 @@ import MarkdownCore
 import SwiftUI
 
 extension WindowModel {
-    /// 打开设置。一个窗口只开一个：已经开着就切过去，停在上次那一级，这次从哪一页来的，关掉就回哪一页；正看着它里面的哪一级，就回第一级。
-    /// `place`：点了里面的一行、在地址栏里写明了哪一级，到那一级去，前进后退记录里多一条。
+    /// 打开设置。新开标签页还是替换当前的，和打开文稿照同一个选项（`opensInNewTab`，作者定）；能同时开几个，各停在各自那一级。
+    /// `place`：点了里面的一行、在地址栏里写明了哪一级。正看着设置的，总在这个标签页里走。
     /// 有弹窗没答、共享表单开着时不开，同 `presentSheet`；开着的表单收起来，它盖着页面。
     func presentSettings(at place: SettingsPlace? = nil) {
         guard !pinsPersistentSheetVisibility else { return }
         pendingQuickLookTask?.cancel()
         activeSheet = nil
         pendingActiveSheet = nil
-        guard let index = tabs.firstIndex(where: \.currentPage.isSettings) else {
-            newTab(page: .settings(place ?? .main), openerID: selectedID)
-            return
-        }
+        let page = TabPage.settings(place ?? .main), staysInside = place != nil && currentPage.isSettings
+        if opensInNewTab, !staysInside { return newTab(page: page, openerID: selectedID) }
         dismissKeyboard()
-        let id = tabs[index].id, isShown = id == selectedID
-        withPageAnimation(isShown) {
-            if !isShown { tabs[index].openerID = selectedID }
-            if let place { tabs[index].navigate(to: .settings(place)) } else if isShown { tabs[index].goUpInSettings(to: .main) }
+        leaveCurrentDocumentIfNeeded { tabIndex in
+            self.turnPage(.forward) { self.tabs[tabIndex].navigate(to: page) }
+            self.shared.pruneAllUnusedSessions()
         }
         endAddressEditing()
         collapsePersistentFileSheet()
-        if showsOverview { closeTabOverview(selecting: id) } else { selectTab(id) }
+        closeTabOverview()
     }
 
     /// 往上走到 `place`，「>」再回到刚退出来的那一级。
     func goUpInSettings(to place: SettingsPlace) {
         dismissKeyboard()
-        withPageAnimation { tabs[currentIndex].goUpInSettings(to: place) }
+        turnPage(.back) { tabs[currentIndex].goUpInSettings(to: place) }
     }
 
-    /// 这一级没有了（根文件夹移除了）：退回上一级，往前也不再走进去。
-    func leaveSettings(_ place: SettingsPlace) {
-        guard let index = tabs.firstIndex(where: \.currentPage.isSettings) else { return }
-        withPageAnimation { tabs[index].removeSettings(place) }
+    /// 这一级没有了（根文件夹移除了）：停在它上面的退回上一级，往前也不再走进去，几个设置标签页一起改。
+    func dropSettings(_ place: SettingsPlace) {
+        var updated = tabs
+        for index in updated.indices { updated[index].removeSettings(place) }
+        if updated != tabs { turnPage { tabs = updated } }
     }
 
     // MARK: 翻到了哪里
 
-    /// 设置里退得回去、还能往前走进去的各级。
-    private var openSettings: Set<SettingsPlace> { Set(tabs.flatMap(\.historyEntries).compactMap(\.page.settingsPlace)) }
+    /// 各个设置标签页里退得回去、还能往前走进去的各级，连「最近关闭」里的：重新打开还停在原处。
+    private var openSettings: Set<SettingsPageID> {
+        Set((tabs + recentlyClosed).flatMap { tab in tab.historyEntries.compactMap(\.page.settingsPlace).map { SettingsPageID(tab: tab.id, place: $0) } })
+    }
 
-    /// 页面收走时记下。设置已经关掉了的不记，下次打开从头开始。
-    func keepSettingsPosition(_ position: ListPageController.Position?, at place: SettingsPlace) {
-        if openSettings.contains(place) { screen.settingsPositions[place] = position }
+    /// 页面收走时记下。再也回不去的不记。
+    func keepSettingsPosition(_ position: ListPageController.Position?, at id: SettingsPageID) {
+        if openSettings.contains(id) { screen.settingsPositions[id] = position }
+    }
+
+    /// 复制标签页、重新打开关掉的：各级翻到了哪里、筛着的字也一样。正看着的那一级还没记下，现问它。
+    func copySettingsState(from old: BrowserTab, to new: UUID) {
+        guard let place = old.currentPage.settingsPlace else { return }
+        for (id, position) in screen.settingsPositions where id.tab == old.id { screen.settingsPositions[SettingsPageID(tab: new, place: id.place)] = position }
+        if let page = screen.settingsPages[SettingsPageID(tab: old.id, place: place)]?() {
+            screen.settingsPositions[SettingsPageID(tab: new, place: place)] = page.currentPosition
+        }
+        screen.componentQueries[new] = screen.componentQueries[old.id]
     }
 
     /// 标签页变了以后，回不去的各级都放掉。
     func forgetClosedSettings() {
-        guard !screen.settingsPageViews.isEmpty else { return }
-        let places = openSettings
-        screen.settingsPageViews = screen.settingsPageViews.filter { places.contains($0.key) }
-        screen.settingsPositions = screen.settingsPositions.filter { places.contains($0.key) }
-        if !places.contains(.thirdParty), !screen.componentQuery.isEmpty { screen.componentQuery = "" }
+        guard !screen.settingsPages.isEmpty else { return }
+        let open = openSettings
+        screen.settingsPages = screen.settingsPages.filter { open.contains($0.key) }
+        screen.settingsPositions = screen.settingsPositions.filter { open.contains($0.key) }
+        let queries = screen.componentQueries.filter { open.contains(SettingsPageID(tab: $0.key, place: .thirdParty)) }
+        if queries.count != screen.componentQueries.count { screen.componentQueries = queries }
     }
 
     // MARK: 名字和路径
@@ -86,6 +97,11 @@ extension WindowModel {
     /// 页面上的大标题，标签条、菜单、路径里也是它。文件夹已经不在了为空。
     func title(of place: SettingsPlace) -> String { place.fixedTitle ?? settingsMap.title(of: place) }
 
-    /// 地址栏平时的写法：「设置/附件/斟酌笔记」。点开、拷贝的是写全的（`SettingsMap.path(to:)`）。
-    func settingsAddress(of place: SettingsPlace) -> String { place.trail.map { title(of: $0) }.joined(separator: "/") }
+    /// 文件夹已经不在了的，轮到它显示时会退回上一级（`dropSettings`）。没轮到的列在标签条、「最近关闭」里，先照上一级写。
+    func remaining(_ place: SettingsPlace) -> SettingsPlace { title(of: place).isEmpty ? place.parent ?? place : place }
+
+    /// 地址栏平时的写法：「附件/斟酌笔记」，第一级写「设置」。点开、拷贝的是写全的（`SettingsMap.path(to:)`）。
+    func settingsAddress(of place: SettingsPlace) -> String {
+        place == .main ? title(of: place) : place.trail.dropFirst().map { title(of: $0) }.joined(separator: "/")
+    }
 }

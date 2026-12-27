@@ -255,7 +255,7 @@ struct ForwardNavButton: View {
                                     if model.store.isFolder(path) {
                                         model.revealInFileTree(path, usesSidebar: usesSidebar)
                                     } else {
-                                        model.openFile(path, display: model.currentDisplay)
+                                        model.openFile(path, display: model.currentDisplay, inNewTab: false)
                                     }
                                 }
                             }

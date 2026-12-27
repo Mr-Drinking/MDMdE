@@ -541,11 +541,9 @@ struct TabOverviewCard: View {
                     UIPasteboard.general.string = model.copyablePath(of: doc)
                 }
             }
-            if !tab.currentPage.isSettings {
-                Button("复制标签页", systemImage: "plus.square.on.square") {
-                    withAnimation(.snappy(duration: 0.25)) {
-                        model.duplicateTab(tab.id)
-                    }
+            Button("复制标签页", systemImage: "plus.square.on.square") {
+                withAnimation(.snappy(duration: 0.25)) {
+                    model.duplicateTab(tab.id)
                 }
             }
         }

@@ -87,7 +87,8 @@ enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
-enum FileTreeOpenBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
+/// 打开文稿、设置时新开标签页，还是替换当前的（作者定，一个选项管所有打开的地方）。
+enum OpenPlacement: String, CaseIterable, Identifiable, Codable, Sendable {
     case newTab
     case replaceCurrent
 
@@ -220,7 +221,8 @@ struct PendingMissingLink: Identifiable, Equatable {
     let suggestedPath: String?
     /// 精确路径不存在，但工作区里有仅大小写不同的现有文稿或文件夹。
     var caseMismatchPath: String? = nil
-    var openInNewTab: Bool = false
+    /// 链接自己说了怎么打开。没说的照设置
+    var openInNewTab: Bool?
     var cloudPermit: ICloudImportPermit? = nil
     /// 提问时各外部文件夹的名字。回答的时候可能变了。
     var names = FolderNames()

@@ -13,18 +13,37 @@ import UIKit
 extension WindowModel {
     // MARK: 选中、新建、复制与重排
 
-    /// 换页的动画。总览开着时不带：页面要从卡片里放大出来，自己再淡入淡出会糊成一团。
-    func withPageAnimation(_ animated: Bool = true, _ change: () -> Void) {
-        withAnimation(animated && !showsOverview ? .snappy(duration: 0.22) : nil, change)
+    /// 换页时画面怎么动。
+    enum PageMotion {
+        /// 原地淡入淡出：切标签页、新开和关掉标签页。
+        case fade
+        /// 在当前标签页里往前走，新的一页从右边压上来；往回退，眼前这一页往右让开（`PagePush`）。
+        /// 和右滑同进同退（作者定）：右滑回得来的才这样动，新开的标签页两样都没有。
+        case forward, back
+    }
+
+    /// 换页。`motion` 为空是当场换，侧滑过来的用：页面已经跟着手指滑出去了。
+    /// 总览开着时一律当场换：页面要从卡片里放大出来，自己再动会糊成一团。
+    func turnPage(_ motion: PageMotion? = .fade, _ change: () -> Void) {
+        screen.push.end()
+        guard let motion, !showsOverview else { return withAnimation(nil, change) }
+        let start = PageSwipe.Place(self)
+        // 总览还没收完的，页面带着缩放，不走过场。搜索页还盖着的，旧的一页本来就看不见，淡出来就是新的一页。没在前台的没人看
+        // 照系统导航：只开了「减弱动态效果」照样走，再开「首选交叉淡出过渡」才换成淡入淡出
+        if motion != .fade, !overview.isMounted, isSceneActive, !isCoveredBySearch, !UIAccessibility.prefersCrossFadeTransitions,
+           let old = snapshotOfCurrentPage() {
+            screen.push.begin(forward: motion == .forward, over: old, in: screen.layout)
+        }
+        withAnimation(.snappy(duration: 0.22), change)
+        let place = PageSwipe.Place(self)
+        if place == start { screen.push.end() } else { screen.push.arrive(at: place) }
     }
 
     /// 从列表里拿掉标签页时的动画，总览里照 Safari。没存的字要先存盘，存好才拿掉，那时已经出了按钮的动作，
     /// 所以动画写在拿掉的这一步，不由按钮包在外面。
     /// `leavingNone`：一个都不剩，换上一个起始页。总览里这时不带动画，起始页在原处换上、直接放大出来；旧的边缩边淡，会和放大着的叠在一起。
-    /// 不带动画的也写明，外面套着动画时不跟着动。
-    func withCloseAnimation(_ animated: Bool = true, leavingNone: Bool = false, _ change: () -> Void) {
-        let animation: Animation? = !animated || (leavingNone && showsOverview) ? nil : showsOverview ? .overviewClose : .snappy(duration: 0.22)
-        withAnimation(animation, change)
+    func withCloseAnimation(leavingNone: Bool = false, _ change: () -> Void) {
+        if showsOverview, !leavingNone { withAnimation(.overviewClose, change) } else { turnPage(.fade, change) }
     }
 
     /// `keepsKeyboard`：不收键盘，开关预览时用（`takePreviewStep`）。
@@ -35,7 +54,7 @@ extension WindowModel {
         if !keepsKeyboard { dismissKeyboard() }
         endAddressEditing()
         sessions.snapshotAllAndPersist()
-        withPageAnimation(animated) { selectedID = id }
+        turnPage(animated ? .fade : nil) { selectedID = id }
     }
 
     func newTab(
@@ -46,7 +65,7 @@ extension WindowModel {
         collapsePersistentFileSheet()
         let tab = BrowserTab(page: page, display: display, openerID: openerID)
         let insertAt = min(currentIndex + 1, tabs.count)
-        withPageAnimation(animated) {
+        turnPage(animated ? .fade : nil) {
             tabs.insert(tab, at: insertAt)
             selectedID = tab.id
         }
@@ -55,13 +74,13 @@ extension WindowModel {
 
     /// 复制标签页：在原标签页右边插一个一模一样的（停在哪种页上、前进后退记录都带上），选中不变。
     func duplicateTab(_ id: UUID) {
-        // 设置一个窗口只开一个
-        guard let index = tabs.firstIndex(where: { $0.id == id }), !tabs[index].currentPage.isSettings else { return }
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         var copy = tabs[index]
         copy.id = UUID()
         copy.openerID = id
         tabs.insert(copy, at: index + 1)
         sessionIDByTab[copy.id] = existingSession(for: tabs[index])?.id
+        copySettingsState(from: tabs[index], to: copy.id)
         if let thumbnail = tabSnapshots[id] { setThumbnail(thumbnail, for: copy.id) }
     }
 
@@ -117,7 +136,7 @@ extension WindowModel {
         }
         dismissKeyboard()
         let restored = recentlyClosed.remove(at: index)
-        // 同一篇的文稿页开着，不等于关掉的预览标签页还在：要同一种页才切过去
+        // 同一篇的文稿页开着，不等于关掉的预览标签页还在：要同一种页才切过去。设置能同时开几个，总是另开
         if let path = restored.documentPath, let existing = openTabs(on: path).first(where: { $0.currentPage == restored.currentPage }) {
             selectTab(existing.id)
             closeTabOverview()
@@ -129,8 +148,9 @@ extension WindowModel {
             showToast("文稿“\(WorkspacePath.name(of: path))”已不存在")
             return
         }
+        copySettingsState(from: restored, to: copy.id)
         let insertAt = min(currentIndex + 1, tabs.count)
-        withPageAnimation {
+        turnPage {
             tabs.insert(copy, at: insertAt)
             selectedID = copy.id
         }
@@ -232,6 +252,7 @@ extension WindowModel {
         // 页面还在滑、还没换好的时候也不理
         guard !showsOverview, !isShareSheetOnScreen, activeSheet == nil, pendingActiveSheet == nil, dialogs.all.isEmpty,
               !screen.swipe.isTurning else { return }
+        screen.push.end()
         pendingQuickLookTask?.cancel()
         pendingQuickLookTask = nil
         endAddressEditing()
@@ -460,15 +481,16 @@ extension WindowModel {
     func title(of page: TabPage) -> String {
         switch page {
         case .startPage: return "起始页"
-        case .settings(let place): return title(of: place)
+        case .settings(let place): return title(of: remaining(place))
         case .document(let path), .preview(let path), .splitPreview(let path): return WorkspacePath.name(of: path)
         }
     }
 
     func title(of tab: BrowserTab) -> String { title(of: tab.currentPage) }
 
+    /// 名称下面写的：文稿写所在的文件夹，设置写上一级，都不写它自己这一级（作者定）。起始页、设置的第一级没有。
     func subtitle(of tab: BrowserTab) -> String? {
-        if let place = tab.currentPage.settingsPlace { return place.parent.map { settingsMap.path(to: $0) } }
+        if let place = tab.currentPage.settingsPlace { return remaining(place).parent.map { settingsMap.path(to: $0) } }
         guard let path = tab.documentPath else { return nil }
         let parent = displayParent(of: path)
         return parent.isEmpty ? nil : parent

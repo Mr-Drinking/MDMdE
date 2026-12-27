@@ -45,6 +45,9 @@ class SwipeTestCase: XCTestCase {
         /// 手势识别以后调的那几个。界面一更新就换一份，每次现取
         @MainActor var hand: PageSwipeInstaller { SwipeTestCase.contentSwipe(in: window)!.coordinator.parent }
         @MainActor var swipe: PageSwipe { win.screen.swipe }
+        @MainActor var push: PagePush { win.screen.push }
+        /// 当前这一页的编辑区。
+        @MainActor var editor: UIView? { win.existingSession(for: win.currentTab)?.existingEditorController(for: win.windowID)?.view }
 
         /// 一条用例里要开好几个窗口时，用完就关，不把机器拖慢
         @MainActor func close() {

@@ -4,6 +4,7 @@
 
 // 铺成一整页的分组列表：起始页（StartPageView.swift）和设置（SettingsPage.swift）共用的摆法、宿主和横幅。
 
+import MarkdownCore
 import SwiftUI
 import UIKit
 
@@ -46,9 +47,12 @@ final class ListPageController: UIHostingController<AnyView> {
     var position: Position?
     /// 离开时翻到了哪里，在最顶上为 nil。
     var onLeave: ((Position?) -> Void)?
+    /// 手指按下、滚动、松手、停稳，顶栏跟着收放（ScrollChrome.swift）。侧滑时垫底的那一页不给。
+    var onScroll: ((ScrollChromeSample) -> Void)?
 
     init(_ page: some View, in model: WindowModel, avoidsKeyboard: Bool = false) {
-        super.init(rootView: Self.root(page, in: model))
+        super.init(rootView: AnyView(EmptyView()))
+        rootView = root(page, in: model)
         // 上下的安全区由列表自己忽略，卡片离边多远从屏幕边算起（`ListPageInsets.cardMargins`）；留着左右的，横屏时系统才会让滚动条避开刘海
         safeAreaRegions = avoidsKeyboard ? .all : .container
         overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
@@ -58,11 +62,14 @@ final class ListPageController: UIHostingController<AnyView> {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 系统的列表底下是它。
-    private var list: UICollectionView? {
+    /// 系统的列表底下是它。还没生成时为 nil。
+    var list: UICollectionView? {
         func find(in view: UIView) -> UICollectionView? { view as? UICollectionView ?? view.subviews.lazy.compactMap(find).first }
-        return find(in: view)
+        if knownList?.window == nil { knownList = find(in: view) }
+        return knownList
     }
+
+    private weak var knownList: UICollectionView?
 
     /// 露面时（`viewIsAppearing`）还没有列表，SwiftUI 随后才生成它。
     override func viewDidLayoutSubviews() {
@@ -79,21 +86,56 @@ final class ListPageController: UIHostingController<AnyView> {
         list.contentOffset.y = max(-insets.top, min(bottom, row.minY + position.offset - insets.top))
     }
 
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        guard let onLeave, let list else { return }
+    /// 滚动条的上端跟着顶栏的下沿走。平常照安全区停在顶栏展开时的下沿，顶栏收矮了往上挪这么多。
+    func moveScrollIndicator(below top: CGFloat) {
+        guard let list else { return }
+        let inset = top - list.safeAreaInsets.top
+        if abs(list.verticalScrollIndicatorInsets.top - inset) > 0.5 { list.verticalScrollIndicatorInsets.top = inset }
+    }
+
+    /// 此刻翻到了哪里，在最顶上为 nil。
+    var currentPosition: Position? {
+        guard let list else { return nil }
         let top = list.contentOffset.y + list.adjustedContentInset.top
         let row = top > 1 ? list.indexPathsForVisibleItems.sorted().first { list.layoutAttributesForItem(at: $0).map { $0.frame.maxY > top } == true } : nil
-        onLeave(row.flatMap { row in list.layoutAttributesForItem(at: row).map { Position(row: row, offset: top - $0.frame.minY) } })
+        return row.flatMap { row in list.layoutAttributesForItem(at: row).map { Position(row: row, offset: top - $0.frame.minY) } }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if list != nil { onLeave?(currentPosition) }
     }
 
     func display(_ page: some View, in model: WindowModel) {
         overrideUserInterfaceStyle = model.editorPreferences.theme.uiStyle
-        rootView = Self.root(page, in: model)
+        rootView = root(page, in: model)
     }
 
-    private static func root(_ page: some View, in model: WindowModel) -> AnyView {
-        AnyView(page.environment(model).preferredColorScheme(model.editorPreferences.theme.colorScheme))
+    private func root(_ page: some View, in model: WindowModel) -> AnyView {
+        AnyView(
+            page
+                // 列表的代理是 SwiftUI 自己的，换不得，滚到哪儿由它来说；数从列表上现读，和文稿页一个口径
+                .onScrollPhaseChange { [weak self] old, new in self?.scrollPhaseChanged(from: old, to: new) }
+                .onScrollGeometryChange(for: CGFloat.self, of: \.contentOffset.y) { [weak self] _, _ in self?.reportScroll(.scrolled) }
+                .environment(model)
+                .preferredColorScheme(model.editorPreferences.theme.colorScheme)
+        )
+    }
+
+    private func scrollPhaseChanged(from old: ScrollPhase, to new: ScrollPhase) {
+        switch new {
+        case .interacting: reportScroll(.dragBegan)
+        case .decelerating: reportScroll(.dragEnded)
+        case .idle:
+            if old == .interacting { reportScroll(.dragEnded) }
+            reportScroll(.scrollEnded)
+        case .tracking, .animating: break
+        }
+    }
+
+    private func reportScroll(_ phase: ScrollChromeSample.Phase) {
+        guard let onScroll, let list else { return }
+        onScroll(ScrollChromeSample(phase, scrollView: list))
     }
 }
 

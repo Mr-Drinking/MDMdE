@@ -193,13 +193,14 @@ final class PageChromeTests: SwipeTestCase {
             XCTAssertTrue(expected ~= gap, "编辑区，安全区\(safeArea)，滚动条离边\(gap)")
 
             win.newTab()
-            try await waitUntil("起始页") { win.screen.startPageView?()?.window != nil }
-            gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.startPageView?()))))
+            try await waitUntil("起始页") { win.screen.startPage?()?.view.window != nil }
+            gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.startPage?()?.view))))
             XCTAssertTrue(expected ~= gap, "起始页，安全区\(safeArea)，滚动条离边\(gap)")
 
             win.presentSettings()
-            try await waitUntil("设置") { win.screen.settingsPageViews[.main]?()?.window != nil }
-            gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(win.screen.settingsPageViews[.main]?()))))
+            func settings() -> UIView? { win.screen.settingsPages[SettingsPageID(tab: win.selectedID, place: .main)]?()?.view }
+            try await waitUntil("设置") { settings()?.window != nil && app.push.ride == nil }
+            gap = try await indicatorGap(in: XCTUnwrap(first(UICollectionView.self, in: XCTUnwrap(settings()))))
             XCTAssertTrue(expected ~= gap, "设置，安全区\(safeArea)，滚动条离边\(gap)")
             app.close()
         }

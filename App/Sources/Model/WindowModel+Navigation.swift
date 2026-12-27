@@ -12,7 +12,7 @@ import SwiftUI
 import UIKit
 
 extension WindowModel {
-    // MARK: 后退 / 前进与侧滑「来时路」
+    // MARK: 后退、前进与侧滑
 
     /// 设置里一直能退：退到头，回打开设置的那一页。
     var canTapBack: Bool {
@@ -40,7 +40,7 @@ extension WindowModel {
         switch navBehavior {
         case .parentPath:
             if let place = currentPage.settingsPlace {
-                if let parent = place.parent { goUpInSettings(to: parent) } else { returnToOpener(animated: true) }
+                if let parent = place.parent { goUpInSettings(to: parent) } else { leaveSettings() }
                 return
             }
             guard let doc = currentDocument else { return }
@@ -50,7 +50,7 @@ extension WindowModel {
             }
             revealInFileTree(parent.isEmpty ? doc : parent, usesSidebar: usesSidebar)
         case .previousFile:
-            if currentPage.isSettings { goBackAlongTrail(animated: true) } else { stepInHistory { $0.goBack() } }
+            if currentPage.isSettings, !currentTab.canGoBackInHistory { leaveSettings() } else { stepInHistory { $0.goBack() } }
         case .switchTab:
             guard currentIndex > 0 else { return }
             selectTab(tabs[currentIndex - 1].id)
@@ -72,7 +72,7 @@ extension WindowModel {
                 revealInFileTree(nextPath, usesSidebar: usesSidebar)
             } else if store.isFile(nextPath) || store.opensAfterFirstScan(nextPath) {
                 // 「<」只是拉出文件列表，页面一直没离开过：还是原来那一页、原来的样子
-                openFile(nextPath, display: currentDisplay)
+                openFile(nextPath, display: currentDisplay, inNewTab: false)
             }
         case .previousFile:
             stepInHistory { $0.goForward() }
@@ -91,12 +91,20 @@ extension WindowModel {
         guard tabs.indices.contains(currentIndex) else { return }
         var h = tabs[currentIndex].history
         guard step(&h) else { return }
+        let isForward = h.currentIndex > tabs[currentIndex].historyIndex
         leaveCurrentDocumentIfNeeded { tabIndex in
             var liveHistory = self.tabs[tabIndex].history
             guard step(&liveHistory) else { return }
-            self.withPageAnimation(animated) { self.tabs[tabIndex].history = liveHistory }
-            self.shared.pruneAllUnusedSessions()
+            self.turn(to: liveHistory, !animated ? nil : isForward ? .forward : .back, inTabAt: tabIndex)
         }
+    }
+
+    /// 记录走到了另一处：换页，网页没画好以前用离开时的画面盖着。存盘回来时可能已经切到别的标签页，这一页看不见，不用盖。
+    private func turn(to history: TabHistory<TabHistoryEntry>, _ motion: PageMotion?, inTabAt index: Int) {
+        let picture = motion != nil && tabs[index].id == selectedID ? picture(of: history.current) : nil
+        turnPage(motion) { tabs[index].history = history }
+        if let picture { screen.swipe.cover(with: picture, in: self) }
+        shared.pruneAllUnusedSessions()
     }
 
     func upLevelsForCurrentDocument() -> [UpLevel] {
@@ -117,48 +125,31 @@ extension WindowModel {
         dismissKeyboard()
         var h = tabs[currentIndex].history
         guard h.jump(to: index) else { return }
+        let motion: PageMotion = index > tabs[currentIndex].historyIndex ? .forward : .back
         leaveCurrentDocumentIfNeeded { tabIndex in
             var liveHistory = self.tabs[tabIndex].history
-            if liveHistory.jump(to: index) {
-                withAnimation(.snappy(duration: 0.2)) { self.tabs[tabIndex].history = liveHistory }
-                self.shared.pruneAllUnusedSessions()
-            }
+            if liveHistory.jump(to: index) { self.turn(to: liveHistory, motion, inTabAt: tabIndex) }
         }
     }
 
-    var canGoBackAlongTrail: Bool {
-        if isAddressEditing { return true }
-        if currentTab.canGoBackInHistory { return true }
-        if let opener = currentTab.openerID, tabs.contains(where: { $0.id == opener }) { return true }
-        return currentPage != .startPage
-    }
+    /// 右滑、菜单命令「返回」只在这个标签页自己的记录里退，新开的标签页没有可退的（作者定）。编辑着地址栏时是结束编辑。
+    var canGoBackAlongTrail: Bool { isAddressEditing || currentTab.canGoBackInHistory }
 
-    var previousTrailPage: TabPage? {
-        if let prev = currentTab.history.previousPage { return prev.page }
-        if let openerTab = previousTrailOpener { return openerTab.currentPage }
-        return currentPage != .startPage ? .startPage : nil
-    }
+    var previousTrailPage: TabPage? { currentTab.history.previousPage?.page }
 
-    var previousTrailOpener: BrowserTab? {
-        guard !currentTab.canGoBackInHistory, let opener = currentTab.openerID else { return nil }
-        return tabs.first { $0.id == opener }
-    }
-
-    /// 沿「来时路」走一步，会停在哪个标签页的哪一页上。
+    /// 在记录里走一步，会停在哪一页上。
     func trailTab(back: Bool) -> BrowserTab {
-        if back, let opener = previousTrailOpener { return opener }
         var tab = currentTab
-        if !back { _ = tab.history.goForward() } else if !tab.history.goBack() { tab.history.prependAndJumpToRoot(.startPage) }
+        _ = back ? tab.history.goBack() : tab.history.goForward()
         return tab
     }
 
     /// 没有画面可用时，露出来的是那一页的开头几段字。侧滑一开始就去取：打开着的当场有；没打开的在后台读，读到再填上，先露出空白页。
     func beginTrailPreview() {
-        endTrailPreview()
-        for (page, opener) in [(previousTrailPage, previousTrailOpener), (nextTrailPage, nil)] {
-            guard let path = page?.documentPath else { continue }
-            if let session = trailSession(for: path, opener: opener) {
-                if opener == nil { trailSnippets[path] = Self.trailSnippet(of: session.currentText) }
+        cancelTrailLoads()
+        for path in [previousTrailPage, nextTrailPage].compactMap({ $0?.documentPath }) {
+            if let session = trailSession(for: path) {
+                trailSnippets[path] = Self.trailSnippet(of: session.currentText)
             } else {
                 trailLoads.append(Task { [weak self, store] in
                     guard let text = await store.loadText(at: path), !Task.isCancelled else { return }
@@ -168,88 +159,73 @@ extension WindowModel {
         }
     }
 
-    /// 松手了：还没读到的不等了。
+    /// 用不着了：还没读到的不等了，读到的也不留。
     func endTrailPreview() {
-        for load in trailLoads { load.cancel() }
-        trailLoads = []
+        cancelTrailLoads()
         if !trailSnippets.isEmpty { trailSnippets = [:] }
     }
 
-    /// 露出来的那一页打开着的会话。`opener`：上一页是打开这个标签页的那个标签页，认它自己的会话，同名的另一篇不算。
-    private func trailSession(for path: String, opener: BrowserTab?) -> DocumentSession? {
-        let session = if let opener { existingSession(for: opener) } else { sessions.existingSession(for: path) }
-        return session?.isLoaded == true ? session : nil
+    private func cancelTrailLoads() {
+        for load in trailLoads { load.cancel() }
+        trailLoads = []
     }
 
-    func trailSnippet(for path: String, opener: BrowserTab? = nil) -> String {
-        if opener != nil, let session = trailSession(for: path, opener: opener) { return Self.trailSnippet(of: session.currentText) }
-        return trailSnippets[path] ?? ""
+    /// 露出来的那一页打开着的会话。
+    private func trailSession(for path: String) -> DocumentSession? {
+        sessions.existingSession(for: path).flatMap { $0.isLoaded ? $0 : nil }
     }
+
+    func trailSnippet(for path: String) -> String { trailSnippets[path] ?? "" }
 
     private static func trailSnippet(of text: String) -> String { String(text.prefix(1800)) }
 
     /// 松手要过去了：趁页面还在滑，先把那一篇打开，落地以后早点画好。
-    func openTrailDocument(_ page: TabPage?, in opener: BrowserTab?) {
-        guard let path = page?.documentPath, trailSession(for: path, opener: opener) == nil else { return }
-        _ = documentSession(for: path, tabID: opener?.id)
+    func openTrailDocument(_ page: TabPage?) {
+        guard let path = page?.documentPath, trailSession(for: path) == nil else { return }
+        _ = documentSession(for: path)
     }
 
-    var nextTrailPage: TabPage? {
-        currentTab.history.nextPage?.page
-    }
+    var nextTrailPage: TabPage? { currentTab.history.nextPage?.page }
 
-    /// 沿「来时路」退一步：自己的上一页；退到头了，回打开它的那个标签页，顺手关掉自己（照 Safari，作者定）；来源也没有了，回起始页。
-    /// 侧滑过来的不带动画，页面已经跟着手指滑出去了。
-    func goBackAlongTrail(animated: Bool = false) {
+    /// 在自己的记录里退一步。侧滑过来的不带动画，页面已经跟着手指滑出去了。
+    func goBackAlongTrail(animated: Bool = true) {
         dismissKeyboard()
-        if isAddressEditing { endAddressEditing(); return }
+        if isAddressEditing { return endAddressEditing() }
         closeTabOverview()
-        if currentTab.canGoBackInHistory {
-            stepInHistory(animated: animated) { $0.goBack() }
-        } else {
-            returnToOpener(animated: animated)
-        }
+        stepInHistory(animated: animated) { $0.goBack() }
     }
 
-    /// 回打开这个标签页的那一个，顺手关掉自己；它不在了，回起始页。
-    private func returnToOpener(animated: Bool) {
-        if let opener = currentTab.openerID, tabs.contains(where: { $0.id == opener }) {
+    func goForwardAlongTrail(animated: Bool = true) {
+        dismissKeyboard()
+        closeTabOverview()
+        stepInHistory(animated: animated) { $0.goForward() }
+    }
+
+    /// 设置按「<」退到头，回打开它的那一页：就在这个标签页里打开的，是它前面那一页；新开的，关掉自己回来源，来源不在了换成起始页。
+    private func leaveSettings() {
+        if let index = currentTab.historyEntries[..<currentTab.historyIndex].lastIndex(where: { !$0.page.isSettings }) {
+            jumpToHistory(index: index)
+        } else if let opener = currentTab.openerID, tabs.contains(where: { $0.id == opener }) {
             // 关掉以后选中的就是来源（`TabListLogic.selectionAfterClosing`）
-            closeTab(selectedID, animated: animated)
-        } else if currentPage != .startPage {
-            stepInHistory(animated: animated) { history in
-                // 设置不留在前进记录里：再开一次设置，这里往前一滑又是一个
-                if history.current.page.isSettings { history = TabHistory(initial: .startPage) } else { history.prependAndJumpToRoot(.startPage) }
-                return true
-            }
+            closeTab(selectedID)
+        } else {
+            turnPage(.back) { tabs[currentIndex].history.prependAndJumpToRoot(.startPage) }
         }
-    }
-
-    func goForwardAlongTrail() {
-        dismissKeyboard()
-        closeTabOverview()
-        stepInHistory(animated: false) { $0.goForward() }
     }
 
     // MARK: 打开文稿与链接
-
-    func openFileFromFileTree(_ path: String, display: DocDisplay? = nil) {
-        switch fileTreeOpenBehavior {
-        case .newTab:
-            // 当前页是空的起始页就用掉它（「打开文稿」也用这一条判断）
-            openFile(path, display: display, inNewTab: !currentTab.isEmptyStartPage)
-        case .replaceCurrent:
-            openFile(path, display: display)
-        }
-    }
 
     /// `display` 不给就是为了编辑。正并排着的，打开的也并排：边改边看着预览，换一篇不该把预览弄没。
     /// 正并排着时，打开别的文稿也并排（作者定），不然就是编辑。新建的文稿用它，不看设置里的「默认打开方式」。
     var editingDisplay: DocDisplay { showsEditor && currentDisplay == .split ? .split : .edit }
 
+    /// 打开文稿、设置要不要新开标签页，照设置里选的（作者定）。当前页是空的起始页就用掉它，不新开。
+    var opensInNewTab: Bool { openPlacement == .newTab && !currentTab.isEmptyStartPage }
+
     /// `display`：看成什么样，不给就照设置里的「默认打开方式」。
+    /// `inNewTab`：新开标签页还是替换当前的，不给就照设置（`opensInNewTab`）。
     func openFile(
-        _ path: String, display asked: DocDisplay? = nil, inNewTab: Bool = false,
+        _ path: String, display asked: DocDisplay? = nil, inNewTab asksNewTab: Bool? = nil,
         onOpened: ((UUID) -> Void)? = nil
     ) {
         let usual = editingDisplay == .edit && editorPreferences.opensInPreview ? .preview : editingDisplay
@@ -326,18 +302,16 @@ extension WindowModel {
         }
 
         // 当前页就在这个路径上却不在上面找到的里面：它是断开、冻结或者已经移走的旧页，这个路径现在是另一篇。两页应能并存。
-        // 正看着设置的也另开：在原位换的话，设置会留在那个标签页的后退记录里，再打开一次就有两个
-        if inNewTab || currentDocument == path || currentPage.isSettings {
-            withPageAnimation {
-                newTab(page: .document(path), display: display, openerID: selectedID)
-            }
+        if asksNewTab ?? opensInNewTab || currentDocument == path {
+            newTab(page: .document(path), display: display, openerID: selectedID)
             retrySessionIfFailed(path)
             onOpened?(selectedID)
             return
         }
 
+        dismissKeyboard()
         leaveCurrentDocumentIfNeeded(opening: path) { tabIndex in
-            self.withPageAnimation {
+            self.turnPage(.forward) {
                 self.tabs[tabIndex].navigate(to: .document(path), display: display)
                 self.tabs[tabIndex].pathForwardStack.removeAll()
             }
@@ -406,23 +380,20 @@ extension WindowModel {
         }
         if usesCurrentTab {
             leaveCurrentDocumentIfNeeded { tabIndex in
-                self.withPageAnimation {
+                self.turnPage(.forward) {
                     self.tabs[tabIndex].navigate(to: .document(target.logicalPath), display: .edit)
                     self.tabs[tabIndex].pathForwardStack.removeAll()
                     self.sessionIDByTab[self.tabs[tabIndex].id] = target.id
                 }
             }
         } else {
-            withPageAnimation {
-                newTab(page: .document(target.logicalPath), display: .edit, openerID: selectedID)
-                sessionIDByTab[selectedID] = target.id
-            }
+            newTab(page: .document(target.logicalPath), display: .edit, openerID: selectedID)
+            sessionIDByTab[selectedID] = target.id
         }
     }
 
     /// 打开文稿里的链接。指向别的文稿时按设置在新标签页或当前标签页打开；长按菜单里可以指定（inNewTab）。指着文件夹的，在文件列表里展开它。
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
-        let newTab = inNewTab ?? opensFileLinksInNewTab
         var trimmed = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
         // `#` 后面也许紧跟着变体选择符（「⚙️ 设置」的锚点），两个凑成一个字符，按 Unicode 标量认
         guard !trimmed.isEmpty, trimmed.unicodeScalars.first != "#" else { return }
@@ -450,7 +421,7 @@ extension WindowModel {
         switch LocalLinkMatch.resolve(trimmed, from: sourcePath, files: store.files, folders: store.folders) {
         case .exact(let matched):
             // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
-            openFile(matched, display: currentDisplay, inNewTab: newTab) { [weak self] tabID in
+            openFile(matched, display: currentDisplay, inNewTab: inNewTab) { [weak self] tabID in
                 self?.followFragment(of: trimmed, inDocument: matched, tabID: tabID)
             }
             return
@@ -458,9 +429,9 @@ extension WindowModel {
             // GitHub 上点开的是那个文件夹，这里在文件列表里展开它
             return revealInFileTree(folder, usesSidebar: usesSidebarLayout)
         case .caseMismatch(let actualPath):
-            request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: newTab)
+            request = PendingMissingLink(rawLink: trimmed, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: inNewTab)
         case .missing(let suggested):
-            request = PendingMissingLink(rawLink: trimmed, suggestedPath: suggested, caseMismatchPath: nil, openInNewTab: newTab)
+            request = PendingMissingLink(rawLink: trimmed, suggestedPath: suggested, caseMismatchPath: nil, openInNewTab: inNewTab)
         }
         // 询问里的按钮要在iCloud里新建或改开文稿：弹出时签发许可，换号以后按钮不改用新账号的位置。
         if request.targetsICloud {
@@ -510,7 +481,7 @@ extension WindowModel {
                 self?.followFragment(of: request.rawLink, inDocument: path, tabID: tabID)
             }
         } else {
-            createDocumentAtFullPath(path, cloudPermit: request.cloudPermit)
+            createDocumentAtFullPath(path, cloudPermit: request.cloudPermit, inNewTab: request.openInNewTab)
         }
     }
 
@@ -554,7 +525,7 @@ extension WindowModel {
     ///
     /// 这笔导航绑定的是「发起时的那个标签页上的那篇文稿」。存盘是异步的，回来时用户可能已经新开或切到了别的标签页，
     /// 所以 `navigate` 里只能按传进去的下标改标签页，不能再读 `currentIndex`、`selectedID`。
-    private func leaveCurrentDocumentIfNeeded(opening path: String? = nil, before navigate: @escaping (_ tabIndex: Int) -> Void) {
+    func leaveCurrentDocumentIfNeeded(opening path: String? = nil, before navigate: @escaping (_ tabIndex: Int) -> Void) {
         guard tabs.indices.contains(currentIndex) else { return }
         let source = currentTab
         let id = sessionIDByTab[source.id] ?? existingSession(for: source)?.id
@@ -648,11 +619,10 @@ extension WindowModel {
 
     // MARK: 关标签页
 
-    /// 侧滑返回关掉自己时不加动画（`animated`），页面已经跟着手指滑过去了。
-    func closeTab(_ id: UUID, animated: Bool = true) {
+    func closeTab(_ id: UUID) {
         closeAfterSavingTabs([id]) { outcome in
             guard outcome.tabIDs.contains(id), let tab = self.tabs.first(where: { $0.id == id }) else { return }
-            self.finishClosingTab(id, recordInHistory: outcome.recordsInHistory(tab), animated: animated)
+            self.finishClosingTab(id, recordInHistory: outcome.recordsInHistory(tab))
         }
     }
 
@@ -775,7 +745,7 @@ extension WindowModel {
         let closing = selectedID
         var updated = tabs
         updated[homeIndex].display = display
-        // 从这个预览标签页打开的，来源改认文稿页：只是收起预览，那一篇一直开着，右滑、关掉都还要回得去
+        // 从这个预览标签页打开的，来源改认文稿页：只是收起预览，那一篇一直开着，关掉还要回得去
         for index in updated.indices where updated[index].openerID == closing {
             updated[index].openerID = updated[index].id == home ? nil : home
         }
@@ -784,14 +754,14 @@ extension WindowModel {
     }
 
     /// `home`：关掉以后去哪一个，不收键盘。不给就按 `TabListLogic` 选。
-    func finishClosingTab(_ id: UUID, recordInHistory: Bool = true, returningTo home: UUID? = nil, animated: Bool = true) {
+    func finishClosingTab(_ id: UUID, recordInHistory: Bool = true, returningTo home: UUID? = nil) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         if home == nil { dismissKeyboard() }
         let closing = tabs[index]
-        withCloseAnimation(animated, leavingNone: tabs.count == 1) {
+        withCloseAnimation(leavingNone: tabs.count == 1) {
             setThumbnail(nil, for: closing.id)
             if recordInHistory {
-                recordClosed(closing)
+                recentlyClosed.recordClosed(closing)
             }
 
             if tabs.count == 1 {
@@ -838,7 +808,7 @@ extension WindowModel {
             self.withCloseAnimation {
                 for tab in self.tabs where closing.contains(tab.id) {
                     self.setThumbnail(nil, for: tab.id)
-                    if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
+                    if outcome.recordsInHistory(tab) { self.recentlyClosed.recordClosed(tab) }
                 }
                 self.tabs.removeAll { closing.contains($0.id) }
                 self.selectedID = keepID
@@ -855,7 +825,7 @@ extension WindowModel {
             let remaining = self.tabs.filter { !closing.contains($0.id) }
             self.withCloseAnimation(leavingNone: remaining.isEmpty) {
                 for tab in self.tabs.reversed() where closing.contains(tab.id) {
-                    if outcome.recordsInHistory(tab) { self.recordClosed(tab) }
+                    if outcome.recordsInHistory(tab) { self.recentlyClosed.recordClosed(tab) }
                     self.setThumbnail(nil, for: tab.id)
                 }
                 self.tabs = remaining.isEmpty ? [BrowserTab()] : remaining
@@ -1059,13 +1029,5 @@ extension WindowModel {
                 }
             }
         )
-    }
-
-    private func recordClosed(_ tab: BrowserTab) {
-        // 起始页、设置不记，随时能再打开
-        guard tab.documentPath != nil else { return }
-        recentlyClosed.removeAll { $0.currentPage == tab.currentPage }
-        recentlyClosed.insert(tab, at: 0)
-        if recentlyClosed.count > 12 { recentlyClosed.removeLast() }
     }
 }

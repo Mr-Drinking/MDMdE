@@ -180,6 +180,9 @@ private struct AddressCapsule: View {
             }
     }
 
+    /// 展开时标签最多排多宽。
+    private var expandedLabelWidth: CGFloat { max(0, slot.width - 2 * Self.labelPadding) }
+
     private func measureLabelShift() {
         if !model.isAddressEditing { labelShift = max(0, (slot.width - labelWidth) / 2 - Self.labelPadding) }
     }
@@ -285,8 +288,10 @@ private struct AddressCapsule: View {
         let lane = morph.collapsedLane
         let scale = 1 - (1 - Self.collapsedLabelScale) * collapse
         let padding = Self.labelPadding + (Self.collapsedLabelPadding - Self.labelPadding) * collapse
+        // 名字长得放不下的，照展开时放得下的那几个字算：收起的途中字不增不减，只跟着缩小
+        let collapsedLabel = min(collapsedLabelWidth, expandedLabelWidth)
         let collapsedWidth = min(
-            max(morph.collapsedHeight, collapsedLabelWidth * Self.collapsedLabelScale + 2 * Self.collapsedLabelPadding),
+            max(morph.collapsedHeight, collapsedLabel * Self.collapsedLabelScale + 2 * Self.collapsedLabelPadding),
             slot.width,
             lane.upperBound - lane.lowerBound
         )
@@ -333,7 +338,7 @@ private struct AddressCapsule: View {
         ZStack {
             Capsule().fill(Color.primary.opacity(0.001))
             // 标签按原字号排、整体缩小；外面再按胶囊里实际可用的宽度占位，不撑大胶囊
-            idleAddressLabel(collapse: collapse)
+            idleAddressLabel(collapse: collapse, expandedWidth: frame == nil ? nil : expandedLabelWidth)
                 .frame(width: frame?.labelWidth)
                 .scaleEffect(frame?.labelScale ?? 1)
                 .frame(width: frame.map { max(0, $0.size.width - 2 * $0.labelPadding) })
@@ -353,21 +358,27 @@ private struct AddressCapsule: View {
         }
     }
 
+    /// 设置前面有个齿轮，旁白念不出来，写明是设置：几级的名字和底栏的按钮一样（「标签页」「预览」）。
     private var accessibilityAddress: String {
-        model.currentAddressDisplayText.isEmpty ? "搜索或输入路径" : model.currentAddressDisplayText
+        let address = model.currentAddressDisplayText
+        if let place = model.addressTab.currentPage.settingsPlace, place != .main { return "设置，\(address)" }
+        return address.isEmpty ? "搜索或输入路径" : address
     }
 
-    /// 前面的路径和最后的名字。设置照它的各级写。
+    /// 前面的目录和最后的名字。设置照它的各级写，不写第一级「设置」，前面有齿轮（作者定）。
     private func addressParts(of page: TabPage) -> (folder: String, name: String) {
-        if let place = page.settingsPlace { return (place.parent.map(model.settingsAddress) ?? "", model.title(of: place)) }
+        if let place = page.settingsPlace {
+            return (place.parent.map { $0 == .main ? "" : model.settingsAddress(of: $0) } ?? "", model.title(of: place))
+        }
         guard let path = page.documentPath else { return ("", "") }
         let relative = WorkspacePath.relative(path)
         return (relative.isEmpty ? "" : WorkspacePath.parent(of: relative), WorkspacePath.name(of: path))
     }
 
-    /// `collapse`：0 = 展开，1 = 收起。收起时路径先淡出、再收窄，文件名一直在。
+    /// `collapse`：0 = 展开，1 = 收起。收起时目录先淡出、再收窄，文件名一直在。
+    /// `expandedWidth`：展开时最多排多宽，收着、正在收时给（`AddressLabelLayout`）。
     @ViewBuilder
-    private func idleAddressLabel(collapse: CGFloat) -> some View {
+    private func idleAddressLabel(collapse: CGFloat, expandedWidth: CGFloat? = nil) -> some View {
         let tab = model.addressTab
         switch tab.currentPage {
         case .startPage:
@@ -382,31 +393,27 @@ private struct AddressCapsule: View {
             }
         case .settings, .document, .preview, .splitPreview:
             let (folder, fileName) = addressParts(of: tab.currentPage)
-            HStack(spacing: 6) {
+            // 收起时目录从左边收窄、同时淡出，图标和文件名之间不空出一截
+            let remaining = max(0, 1 - collapse / 0.7)
+            AddressLabelLayout(expandedWidth: expandedWidth, folderFraction: remaining) {
                 Image(systemName: model.kind(of: tab).symbol)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 0) {
-                    if !folder.isEmpty {
-                        // 收起时路径从左边收窄、同时淡出，图标和文件名之间不空出一截。
-                        // 放不下时先省略路径的开头，文件名优先
-                        let remaining = max(0, 1 - collapse / 0.7)
-                        CollapsingWidth(fraction: remaining) {
-                            Text("\(folder)/")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                        }
-                        .clipped()
-                        .opacity(Double(remaining * remaining))
+                Text(fileName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                if !folder.isEmpty {
+                    CollapsingWidth(fraction: remaining) {
+                        Text("\(folder)/")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.head)
                     }
-                    Text(fileName)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                        .layoutPriority(1)
+                    .clipped()
+                    .opacity(Double(remaining * remaining))
                 }
             }
         }
@@ -472,6 +479,50 @@ private struct AddressCapsule: View {
     }
 }
 
+/// 地址胶囊里的一行：图标、目录、文件名。子视图的先后是图标、文件名、目录，没有目录就两个。
+/// 文件名先排，剩下的给目录。放不下时省略开头，先省目录的；连「…」和两个字都放不下的，目录整个不写，硬塞进去只露出半个字。
+private struct AddressLabelLayout: Layout {
+    /// 展开时最多排多宽。目录写不写、写到哪个字都照它定，收起的途中不跟着胶囊的宽窄变。没在收时不给，照此刻的宽度。
+    var expandedWidth: CGFloat?
+    /// 目录留几成宽：1 = 展开，0 = 收起
+    var folderFraction: CGFloat
+
+    private struct Row {
+        var icon: CGSize, folder = CGSize.zero, name: CGSize
+        var nameX: CGFloat { icon.width + 6 + folder.width }
+    }
+
+    /// `width`：此刻最多排多宽
+    private func row(in width: CGFloat, _ subviews: Subviews) -> Row {
+        func size(_ index: Int, in width: CGFloat? = nil) -> CGSize { subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+        var row = Row(icon: size(0), name: size(1))
+        if subviews.count > 2, folderFraction > 0 {
+            let whole = size(2).width / folderFraction, room = (expandedWidth ?? width) - row.nameX - row.name.width
+            // 行高约是字号的一又三分之一倍：两倍多一点，正好是「…」、两个字和斜杠
+            if room >= min(whole, row.name.height * 2.4) { row.folder = size(2, in: min(whole, room) * folderFraction) }
+        }
+        // 差不到半点的算放得下：给的宽度乘过比例又除回来，差一丝也会省略成「…」
+        let left = max(0, width - row.nameX)
+        if left < row.name.width - 0.5 { row.name = size(1, in: left) }
+        return row
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let row = row(in: proposal.width ?? .infinity, subviews)
+        return CGSize(width: row.nameX + row.name.width, height: max(row.icon.height, row.name.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let row = row(in: proposal.width ?? .infinity, subviews)
+        func place(_ index: Int, _ size: CGSize, at x: CGFloat) {
+            subviews[index].place(at: CGPoint(x: bounds.minX + x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
+        }
+        place(0, row.icon, at: 0)
+        place(1, row.name, at: row.nameX)
+        if subviews.count > 2 { place(2, row.folder, at: row.nameX - row.folder.width) }
+    }
+}
+
 /// 按比例收窄子视图占的宽度：子视图仍按原来的宽度排，贴右边放，左边超出的部分由外面裁掉。
 private struct CollapsingWidth: Layout {
     var fraction: CGFloat
@@ -479,7 +530,7 @@ private struct CollapsingWidth: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard let child = subviews.first else { return .zero }
         let size = child.sizeThatFits(childProposal(proposal))
-        return CGSize(width: size.width * fraction, height: size.height)
+        return CGSize(width: min(size.width * fraction, proposal.width ?? .infinity), height: size.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -495,7 +546,8 @@ private struct CollapsingWidth: Layout {
     /// 只能占比例宽度时，子视图可以按除回去的宽度排，不提前省略
     private func childProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
         guard let width = proposal.width, fraction < 1 else { return proposal }
-        return ProposedViewSize(width: fraction > 0 ? width / fraction : .infinity, height: proposal.height)
+        // 多给半点，除回去差一丝也不会多省略一个字
+        return ProposedViewSize(width: fraction > 0 ? width / fraction + 0.5 : .infinity, height: proposal.height)
     }
 }
 
@@ -692,19 +744,19 @@ struct QuickOpenOverlay: View {
 
             switch resolution {
             case .document(let path):
-                PathHitRow(title: "打开文稿：\(WorkspacePath.name(of: path))", path: model.displayPath(of: path), symbol: "arrow.right.doc.on.clipboard") {
+                PathHitRow(title: "打开文稿：\(WorkspacePath.name(of: path))", folder: model.displayParent(of: path), symbol: "arrow.right.doc.on.clipboard") {
                     model.endAddressEditing()
                     model.openFile(path)
                 }
 
             case .folder(let folder):
-                PathHitRow(title: "在文件树中定位：\(WorkspacePath.name(of: folder))", path: model.displayPath(of: folder), symbol: "folder.fill") {
+                PathHitRow(title: "在文件树中定位：\(WorkspacePath.name(of: folder))", folder: model.displayParent(of: folder), symbol: "folder.fill") {
                     model.endAddressEditing()
                     model.revealInFileTree(folder, usesSidebar: usesSidebar)
                 }
 
             case .settings(let place):
-                PathHitRow(title: place == .main ? "打开设置" : "打开设置：\(model.title(of: place))", path: model.settingsMap.path(to: place), symbol: "gearshape.fill") {
+                PathHitRow(title: place == .main ? "打开设置" : "打开设置：\(model.title(of: place))", folder: place.parent.map(model.settingsMap.path), symbol: "gearshape.fill") {
                     model.presentSettings(at: place)
                 }
 
@@ -719,7 +771,7 @@ struct QuickOpenOverlay: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("新建并打开“\(WorkspacePath.name(of: newPath))”")
                                         .font(.body.weight(.medium))
-                                    Text(model.displayPath(of: newPath))
+                                    Text(model.displayParent(of: newPath))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
@@ -824,7 +876,8 @@ struct QuickOpenOverlay: View {
 /// 输入的正好是一条路径：列表最上面的一行，回车就到。
 private struct PathHitRow: View {
     let title: String
-    let path: String
+    /// 在哪个文件夹里，设置写上一级
+    let folder: String?
     let symbol: String
     let action: () -> Void
 
@@ -839,11 +892,13 @@ private struct PathHitRow: View {
                         Text(title)
                             .font(.body.weight(.semibold))
                             .foregroundStyle(.primary)
-                        Text(path)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
+                        if let folder {
+                            Text(folder)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
                     }
                     Spacer()
                     Text("回车")

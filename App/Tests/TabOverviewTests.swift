@@ -20,8 +20,9 @@ final class TabOverviewTests: XCTestCase {
     func testActionsThatNeedAPageLeaveTheOverview() async throws {
         let app = launch(try makeEnvironment())
         let docA = try await app.store.createDocument(in: folder, named: "甲"), docB = try await app.store.createDocument(in: folder, named: "乙")
+        app.win.openPlacement = .newTab
         app.win.openFile(docA)
-        app.win.openFile(docB, inNewTab: true)
+        app.win.openFile(docB)
         app.win.closeTab(app.win.selectedID)
         try await waitUntil("关掉乙") { app.win.recentlyClosed.count == 1 }
         app.win.recentlyClosed.insert(BrowserTab(page: .document("\(folder)/不在了.md")), at: 0)
@@ -40,7 +41,7 @@ final class TabOverviewTests: XCTestCase {
         XCTAssertEqual(app.win.currentDocument, docB)
         check("打开已经开着的文稿") { app.win.openFile(docA) }
         XCTAssertEqual(app.win.currentDocument, docA)
-        for name in ["设置", "已经开着的设置"] {
+        for name in ["设置", "再开一个设置"] {
             check(name) { app.win.presentSettings() }
             XCTAssertEqual(app.win.currentPage, .settings(.main), name)
         }
@@ -98,7 +99,7 @@ final class TabOverviewTests: XCTestCase {
     }
 
     /// 没存的字要先存盘，存好才拿掉那一页，那时已经出了按钮的动作：照样带着动画，总览里和页面上各是各的。一次关掉几个也一样。
-    /// 滑动返回时页面已经跟着手指滑出去了，不再动一次；总览里一个都不剩时，起始页在原处换上再放大，旧的不能边缩边淡叠在上面。
+    /// 总览里一个都不剩时，起始页在原处换上再放大，旧的不能边缩边淡叠在上面。
     func testClosingTabsAnimatesEvenAfterSaving() async throws {
         let app = launch(try makeEnvironment()), win = app.win
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene), window = UIWindow(windowScene: scene)
@@ -129,7 +130,6 @@ final class TabOverviewTests: XCTestCase {
         try await check("总览里关没存的", inOverview: true, isDirty: true, expected: .overviewClose) { win.closeTab($0) }
         try await check("总览里关掉别的", inOverview: true, isDirty: false, expected: .overviewClose) { win.closeOtherTabs(except: $0) }
         try await check("页面上关没存的", inOverview: false, isDirty: true, expected: onPage) { win.closeTab($0) }
-        try await check("滑动返回", inOverview: false, isDirty: false, expected: nil) { win.closeTab($0, animated: false) }
         try await check("总览里全关掉", inOverview: true, isDirty: true, expected: nil) { _ in win.closeAllTabs() }
         try await check("总览里从菜单全关掉", inOverview: true, isDirty: false, expected: nil) { _ in withAnimation { win.closeAllTabs() } }
         try await check("总览里关最后一个", inOverview: true, isDirty: false, isLast: true, expected: nil) { win.closeTab($0) }

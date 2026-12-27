@@ -351,12 +351,15 @@ extension WindowModel {
 
         var recentlyClosed: [BrowserTab]?
         if let closed = saved.recentlyClosed {
-            recentlyClosed = closed.compactMap { tab -> BrowserTab? in
+            var kept: [BrowserTab] = []
+            // 从最早的记起。设置存下来都是第一级，几个并成一个；旧版本认不得的页读成起始页，不留
+            for tab in closed.reversed() {
                 var copy = tab
                 copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
-                guard let p = copy.documentPath else { return nil }
-                return store.isFile(p) || store.mayStillExist(p) ? copy : nil
+                if let p = copy.documentPath, !store.isFile(p), !store.mayStillExist(p) { continue }
+                kept.recordClosed(copy)
             }
+            recentlyClosed = kept
         }
 
         return SavedTabs(

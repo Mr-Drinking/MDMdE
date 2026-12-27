@@ -68,6 +68,17 @@ final class PageSwipeRulesTests: XCTestCase {
         XCTAssertEqual(PageSwipeRules.revealed(progress: 1.03).shift, 0, "弹簧冲过头时不往另一边错")
     }
 
+    // MARK: 点一下就走
+
+    /// 预期是逐帧读到的系统导航（iOS 27.3 模拟器）：起步以后过了多少秒，上面那一页离终点还剩几成。
+    func testPushMatchesTheSystem() {
+        let forward = [(0.0226, 0.79421), (0.0726, 0.41172), (0.1226, 0.19115), (0.1726, 0.08346), (0.2226, 0.03504), (0.3226, 0.00573)]
+        let back = [(0.0191, 0.82668), (0.0690, 0.43342), (0.1191, 0.20239), (0.1690, 0.08867), (0.2191, 0.03731), (0.3190, 0.00612)]
+        for (time, expected) in forward + back {
+            XCTAssertEqual(rest(PageSwipeRules.push, at: time), expected, accuracy: 0.001, "\(time)秒")
+        }
+    }
+
     // MARK: 放手以后
 
     /// 预期是系统导航当时的判决：iOS 27.3 模拟器、iPhone 13 mini 上量的，离界线太近的没有收。
@@ -140,12 +151,15 @@ final class PageSwipeRulesTests: XCTestCase {
 
     /// 弹簧从 `start` 走到 0，最多冲过多远。
     private func furthestPast(_ spring: PageSwipeRules.Spring, from start: Double) -> Double {
-        let omega = 2 * Double.pi / spring.duration, damping = 1 - spring.bounce, wave = omega * (1 - damping * damping).squareRoot()
-        let speed = -spring.initialVelocity * start
-        return (0...400).map { step in
-            let t = Double(step) / 1000
-            return exp(-damping * omega * t) * (start * cos(wave * t) + (speed + damping * omega * start) / wave * sin(wave * t))
-        }.min()!
+        (0...400).map { start * rest(spring, at: Double($0) / 1000) }.min()!
+    }
+
+    /// 弹簧起步 `time` 秒以后，离终点还剩几成。
+    private func rest(_ spring: PageSwipeRules.Spring, at time: Double) -> Double {
+        let omega = 2 * Double.pi / spring.duration, damping = 1 - spring.bounce, speed = -spring.initialVelocity
+        guard damping < 1 else { return exp(-omega * time) * (1 + (speed + omega) * time) }
+        let wave = omega * (1 - damping * damping).squareRoot()
+        return exp(-damping * omega * time) * (cos(wave * time) + (speed + damping * omega) / wave * sin(wave * time))
     }
 
     func testSpringStartsAtRestWhenTheFingerWasGoingTheOtherWay() {

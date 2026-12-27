@@ -45,6 +45,7 @@ final class DocumentTabTests: SwipeTestCase {
         let doc = try await app.store.createDocument(in: folder, named: "甲")
         let other = try await app.store.createDocument(in: folder, named: "乙")
         win.usesSidebarLayout = true
+        win.openPlacement = .newTab
         win.openFile(doc)
         let session = try await loadedSession(doc, in: win), home = win.selectedID
         win.tapPreview(allowsSplit: true)
@@ -53,18 +54,18 @@ final class DocumentTabTests: SwipeTestCase {
         XCTAssertIdentical(win.documentSession(for: doc, tabID: home), session, "还是同一份文稿")
         XCTAssertTrue(win.showsEditor)
 
-        win.openFileFromFileTree(doc)
+        win.openFile(doc)
         XCTAssertEqual(win.tabs.map(\.currentPage), [.splitPreview(doc)])
-        win.openFileFromFileTree(other)
+        win.openFile(other)
         XCTAssertEqual(win.currentPage, .splitPreview(other))
-        win.openFileFromFileTree(doc)
+        win.openFile(doc)
         XCTAssertEqual(win.selectedID, home)
         XCTAssertEqual(win.tabs.map(\.currentPage), [.splitPreview(doc), .splitPreview(other)])
 
         // 转成竖屏，并排的只剩预览，这时从文件列表点它是要编辑：在那一页切回来，不另开
         win.usesSidebarLayout = false
         XCTAssertFalse(win.showsEditor, "「更多」里不该再有查找、行号")
-        win.openFileFromFileTree(other)
+        win.openFile(other)
         XCTAssertTrue(win.showsEditor)
         XCTAssertEqual(win.tabs.map(\.currentPage), [.splitPreview(doc), .document(other)])
 
@@ -74,7 +75,7 @@ final class DocumentTabTests: SwipeTestCase {
         win.tapPreview(allowsSplit: true)
         XCTAssertEqual(win.currentPage, .document(doc))
         let third = try await app.store.createDocument(in: folder, named: "丙")
-        win.openFileFromFileTree(third)
+        win.openFile(third)
         XCTAssertEqual(win.currentPage, .document(third))
     }
 

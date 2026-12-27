@@ -15,23 +15,25 @@ import UIKit
 struct StartPageSnapshotHost: UIViewControllerRepresentable {
     let usesSidebar: Bool
     let insets: ListPageInsets
+    let onScroll: (ScrollChromeSample) -> Void
     @Environment(WindowModel.self) private var model
 
     private var page: StartPageView { StartPageView(usesSidebar: usesSidebar, insets: insets) }
 
     func makeUIViewController(context: Context) -> ListPageController {
         let controller = ListPageController(page, in: model)
-        registerProvider(for: controller)
+        register(controller)
         return controller
     }
 
     func updateUIViewController(_ controller: ListPageController, context: Context) {
         controller.display(page, in: model)
-        registerProvider(for: controller)
+        register(controller)
     }
 
-    private func registerProvider(for controller: ListPageController) {
-        model.screen.startPageView = { [weak controller] in controller?.view }
+    private func register(_ controller: ListPageController) {
+        controller.onScroll = onScroll
+        model.screen.startPage = { [weak controller] in controller }
     }
 }
 

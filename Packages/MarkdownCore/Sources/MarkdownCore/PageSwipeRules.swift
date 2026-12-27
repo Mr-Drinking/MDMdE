@@ -53,7 +53,7 @@ public enum PageSwipeRules {
 
     // MARK: 滑着的时候
 
-    /// 底下那一页的样子：往反方向错开多少（占页宽），压暗多少（黑色的不透明度）。`progress` 是当前页走了几成，1 是整页出去了。
+    /// 底下那一页的样子：往左错开多少（占页宽），压暗多少（黑色的不透明度）。`progress` 是上面那一页让出了几成，1 是整页出去了。
     ///
     /// 全程都是剩下那段路的 0.3 倍和 0.1 倍。在 iOS 27.3 模拟器、iPhone 13 mini 上逐帧读系统导航的图层量的：
     /// 错开的量竖屏 640 帧、横屏 252 帧，误差不到 0.002；压暗竖屏 640 帧，误差不到 0.001，横屏没量。
@@ -62,8 +62,15 @@ public enum PageSwipeRules {
         return (shift: 0.3 * rest, dimming: 0.1 * rest)
     }
 
-    /// 当前页的投影：黑色的不透明度、半径、竖直偏移。读的是系统导航那一层的属性，全程不变。
+    /// 上面那一页的投影：黑色的不透明度、半径、竖直偏移。读的是系统导航那一层的属性，全程不变。
     public static let shadow = (opacity: 0.04, radius: 12.0, y: -3.0)
+
+    // MARK: 点一下就走
+
+    /// 点进一页、按按钮退回来走的弹簧，来去都是它：响应 0.3 秒，不回弹，一起步就快。省掉起动速度的话，最多差出一成半页宽。
+    /// 在 iOS 27.3 模拟器上逐帧读系统导航的图层量的：iPhone 18 Pro Max、iPad mini 横竖屏共 80 次，76 次误差不到 0.01pt，其余 4 次掉了帧。
+    /// 错开、压暗和侧滑一样（`revealed`）。真机**未验证**。
+    public static let push = Spring(duration: 0.3, bounce: 0, initialVelocity: 8.773)
 
     // MARK: 放手以后
 
@@ -100,14 +107,14 @@ public enum PageSwipeRules {
         }
     }
 
-    /// 放手后滑到头、弹回来用的弹簧。
+    /// 一条弹簧。
     public struct Spring: Equatable, Sendable {
         public var duration, bounce: Double
         /// 起动时的速度，以「一秒走完剩下的路程」为 1。
         public var initialVelocity: Double
     }
 
-    /// 对着系统导航的返回逐帧量的（iOS 27.3 模拟器，竖屏横屏、返回弹回都一样，误差不到 0.1pt）：响应 0.3 秒，阻尼比 0.85。
+    /// 放手后滑到头、弹回来用的弹簧，对着系统导航的返回逐帧量的（iOS 27.3 模拟器，竖屏横屏、返回弹回都一样，误差不到 0.1pt）：响应 0.3 秒，阻尼比 0.85。
     /// 滑出去时，起动的速度是手指速度除以响应时间，不是手指速度本身，所以甩一下走得很快；往回甩着松手，弹回原位（`target` 是 0）时就是手指速度，
     /// 除了会冲过头。手指往反方向动、要弹去另一边时从静止开始。
     public static func spring(from offset: Double, to target: Double, velocity: Double) -> Spring {

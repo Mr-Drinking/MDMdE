@@ -121,6 +121,8 @@ struct WorkspaceShell: View {
         .onReceive(NotificationCenter.default.publisher(for: UITextView.textDidBeginEditingNotification)) { note in
             if let editor = note.object as? EditorTextView, isOwnEditor(editor) {
                 focusedEditor = ObjectIdentifier(editor)
+                // 退回来的画面还盖着，已经点进来打字了：不撤就看不见光标和字
+                model.screen.swipe.uncover(in: model)
                 // 面板在中等高度时直接点背后的正文：结束编辑后面板应回到最低一档，不要又弹回半屏
                 if model.isFileSheetExpanded { model.collapsePersistentFileSheet() }
             }
@@ -617,22 +619,18 @@ private struct TabDetailWorkspace: View {
         return scrollChrome.isCollapsed
     }
 
-    /// 不跟着滚动走时顶栏固定在哪：编辑地址栏、起始页和设置总是展开，横屏手机打字时收起，其余时候为 nil（跟着滚动）。
+    /// 不跟着滚动走时顶栏固定在哪：编辑地址栏时展开，横屏手机改正文时收起，其余时候为 nil（跟着滚动）。
     private var forcedChromeProgress: CGFloat? {
-        if model.isAddressEditing || model.currentDocument == nil { return 1 }
-        if verticalSizeClass == .compact && isPageKeyboardShown { return 0 }
+        if model.isAddressEditing { return 1 }
+        if verticalSizeClass == .compact && isPageKeyboardShown && model.currentDocument != nil { return 0 }
         return nil
     }
 
     /// 横屏手机正在打字：顶栏收成了小胶囊，下面一两行正文，再往下就是格式条和键盘。
     private var isTypingInCompactHeight: Bool { forcedChromeProgress == 0 }
 
-    private var expandedTopChromeInset: CGFloat { expandedTopChrome(tabCount: model.tabs.count) }
-
-    /// 有 `tabCount` 个标签页时，顶栏完全展开占多高，不含安全区。
-    private func expandedTopChrome(tabCount: Int) -> CGFloat {
-        expandedTopChrome(hasTabStrip: model.reservesTabStrip(tabCount: tabCount))
-    }
+    /// 顶栏完全展开占多高，不含安全区。
+    private var expandedTopChromeInset: CGFloat { expandedTopChrome(hasTabStrip: model.reservesTabStrip) }
 
     private func expandedTopChrome(hasTabStrip: Bool) -> CGFloat {
         guard usesSidebar else { return 56 }
@@ -670,7 +668,11 @@ private struct TabDetailWorkspace: View {
             let stage = OverviewStage(
                 containerGeo, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: expandedTopChromeInset
             )
-            let layout = pageLayout(in: containerGeo, tabCount: model.tabs.count)
+            let layout = PageLayout(
+                whole: CGRect(origin: stage.originInWindow, size: stage.size),
+                visible: stage.page.offsetBy(dx: stage.originInWindow.x, dy: stage.originInWindow.y),
+                content: stage.contentInWindow, topInset: expandedTopChromeInset + noticeInset, isDark: colorScheme == .dark
+            )
             let cardMargins = StartPageView.cardMargins(
                 in: containerGeo.size.width, safeArea: containerGeo.safeAreaInsets, isRegularWidth: isRegularWidth
             )
@@ -693,11 +695,8 @@ private struct TabDetailWorkspace: View {
             ZStack {
                 // 底层全屏内容（不裁切顶部与底部，文字在顶栏柔和边缘虚化与液态玻璃下方平滑滚动）
                 ZStack {
-                    PageSwipeStage(
-                        swipe: swipe, layout: layout, here: PageSwipe.Place(model),
-                        // 贴着屏幕边的页面和屏幕一样圆（照系统）。iPad 的页面从边栏旁边让开，要不要圆角没有对照过
-                        cornerRadius: stage.sidebarWidth > 0 ? 0 : overview.pageRadius
-                    ) {
+                    PagePushStage(push: model.screen.push, layout: layout, here: PageSwipe.Place(model), cornerRadius: overview.pageRadius) {
+                    PageSwipeStage(swipe: swipe, layout: layout, here: PageSwipe.Place(model), cornerRadius: overview.pageRadius) {
                     // 当前页不强加销毁式 .id，交由 DocumentTabView + EditorHostView 切换保活子控制器
                     currentPageView(
                         for: model.currentPage,
@@ -716,7 +715,6 @@ private struct TabDetailWorkspace: View {
                         if let page = destination.page {
                             trailPreviewView(
                                 for: page,
-                                opener: destination.opener,
                                 topInset: expandedTopChromeInset + noticeInset,
                                 bottomInset: expandedBottomChromeInset,
                                 topSafeArea: topSafe,
@@ -724,6 +722,7 @@ private struct TabDetailWorkspace: View {
                                 cardMargins: cardMargins
                             )
                         }
+                    }
                     }
 
                     NoticeBanner(hasRoom: hasRoomForNotice)
@@ -777,21 +776,18 @@ private struct TabDetailWorkspace: View {
                     allowsContentSwipe: !model.isAddressEditing,
                     contentTop: topSafe + (effectiveMinimized ? 44 : expandedTopChromeInset),
                     // 竖屏手机、窄窗口也套着分栏，边栏是空的；横屏手机开着总览时，边栏不该盖到总览上
-                    ownsLeftEdge: !usesSidebar || (verticalSizeClass == .compact && overview.isMounted),
-                    isBusy: swipe.isActive,
+                    blocksSidebar: !usesSidebar || (verticalSizeClass == .compact && overview.isMounted),
+                    isBusy: swipe.isTurning,
                     onBegan: { start in
+                        model.screen.push.end()
                         // 从页面中间滑，打着字时容易碰到：先不收键盘，退回来还能接着写，真返回了再收。候选列表不跟着页面走，先收起
                         if start != .content { model.dismissKeyboard() }
                         model.existingSession(for: model.currentTab)?.existingEditorController(for: model.windowID)?.dismissLinkCompletion()
                         restoreChrome()
-                        let isBack = start != .rightEdge, closesTab = isBack && model.previousTrailOpener != nil
-                        swipe.begin(
-                            back: isBack, in: model,
-                            landingIn: pageLayout(in: containerGeo, tabCount: model.tabs.count - (closesTab ? 1 : 0))
-                        )
+                        swipe.begin(back: start != .rightEdge, in: model)
                     },
                     onChanged: { swipe.move(to: $0) },
-                    onEnded: { swipe.release(velocity: $0, acceleration: $1, pageWidth: stage.page.width, in: model) },
+                    onEnded: { swipe.release(velocity: $0, acceleration: $1, pageWidth: layout.whole.width, in: model) },
                     onCancelled: { swipe.comeBack(in: model) }
                 )
             }
@@ -821,8 +817,8 @@ private struct TabDetailWorkspace: View {
                 // 放开以后从固定着的样子接着来：横屏打字时收着的，收起键盘还收着
                 if let forced { scrollChrome.hold(collapsed: forced == 0) } else { settleChrome() }
             }
-            .onChange(of: TabHistoryEntry(page: model.currentPage, display: model.currentDisplay)) { old, new in
-                if old.page.documentPath == new.page.documentPath {
+            .onChange(of: ShownPage(tab: model.selectedID, entry: model.currentTab.currentEntry)) { old, new in
+                if let document = new.entry.page.documentPath, old.entry.page.documentPath == document {
                     // 同一篇在编辑和预览之间切换（在原位，或者换到它的预览标签页）：顶栏收着的还收着，展开的还展开
                     scrollChrome.hold(collapsed: scrollChrome.isCollapsed)
                     settleChrome()
@@ -831,7 +827,6 @@ private struct TabDetailWorkspace: View {
                 }
                 scheduleSnapshotRefresh()
             }
-            .onChange(of: model.selectedID) { _, _ in scheduleSnapshotRefresh() }
             // 转屏、窗口拉窄拉宽：整页不重建，也就不会再来一次 onAppear
             .onChange(of: [isLandscape, usesSidebar]) { _, _ in
                 stableBottomSafeArea = containerGeo.safeAreaInsets.bottom
@@ -847,10 +842,11 @@ private struct TabDetailWorkspace: View {
                     scheduleSnapshotRefresh()
                 }
             }
-            .onChange(of: swipe.isActive) { _, isActive in
-                // 滑着的时候、画面还盖着的时候轮到的那一张没拍成
-                if !isActive { scheduleSnapshotRefresh() }
+            .onChange(of: swipe.isActive || model.screen.push.ride != nil) { _, isMoving in
+                // 滑着的时候、过场的时候、画面还盖着的时候轮到的那一张没拍成
+                if !isMoving { scheduleSnapshotRefresh() }
             }
+            .onChange(of: model.screen.push.ride == nil) { _, isStill in if isStill { model.correctPreviewAccessibility() } }
             .onChange(of: colorScheme) { _, _ in
                 // 旧截图不清：颜色对不上的不拿来用（TabThumbnail）
                 scheduleSnapshotRefresh()
@@ -860,15 +856,9 @@ private struct TabDetailWorkspace: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
-    /// 有 `tabCount` 个标签页、顶栏展开时，页面怎么摆。
-    private func pageLayout(in geometry: GeometryProxy, tabCount: Int) -> PageLayout {
-        let chrome = expandedTopChrome(tabCount: tabCount)
-        let stage = OverviewStage(geometry, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: chrome)
-        return PageLayout(
-            whole: CGRect(origin: stage.originInWindow, size: stage.size),
-            visible: stage.page.offsetBy(dx: stage.originInWindow.x, dy: stage.originInWindow.y),
-            content: stage.contentInWindow, topInset: chrome + noticeInset, isDark: colorScheme == .dark
-        )
+    /// 屏幕上是哪一页。起始页、停在同一级的设置可以开几个标签页，只看是哪种页分不出换过。
+    private struct ShownPage: Equatable {
+        let tab: UUID, entry: TabHistoryEntry
     }
 
     private func handleScrollChromeUpdate(_ sample: ScrollChromeSample) {
@@ -957,11 +947,12 @@ private struct TabDetailWorkspace: View {
         // 只忽略上下两边时，横屏顶栏后面的边缘虚化在两侧断开（作者指出，对照「Claude」App的顶栏）；
         // 与.keyboard合并在同一次调用里，避免编辑地址栏弹键盘时底部退缩34pt（主屏指示条高度）。
         case .startPage:
-            StartPageSnapshotHost(usesSidebar: usesSidebar, insets: insets)
+            StartPageSnapshotHost(usesSidebar: usesSidebar, insets: insets, onScroll: handleScrollChromeUpdate)
                 .ignoresSafeArea([.container, .keyboard])
         case .settings(let place):
-            SettingsPageHost(place: place, insets: insets)
-                .id(place)
+            let id = SettingsPageID(tab: tabID, place: place)
+            SettingsPageHost(id: id, insets: insets, onScroll: handleScrollChromeUpdate)
+                .id(id)
                 .ignoresSafeArea([.container, .keyboard])
         // 三种页写在一处：同一篇在它们之间切换时视图身份不变，编辑器和预览网页都不重建
         case .document(let path), .preview(let path), .splitPreview(let path):
@@ -986,7 +977,6 @@ private struct TabDetailWorkspace: View {
     @ViewBuilder
     private func trailPreviewView(
         for page: TabPage,
-        opener: BrowserTab? = nil,
         topInset: CGFloat,
         bottomInset: CGFloat,
         topSafeArea: CGFloat,
@@ -1002,12 +992,13 @@ private struct TabDetailWorkspace: View {
             StartPageView(usesSidebar: usesSidebar, insets: insets)
         case .settings(let place):
             // 就是那一级自己，停在离开时的地方
-            SettingsPageHost(place: place, insets: insets)
-                .id(place)
+            let id = SettingsPageID(tab: model.selectedID, place: place)
+            SettingsPageHost(id: id, insets: insets)
+                .id(id)
                 .ignoresSafeArea([.container, .keyboard])
         case .document(let path), .preview(let path), .splitPreview(let path):
             ScrollView {
-                Text(model.trailSnippet(for: path, opener: opener))
+                Text(model.trailSnippet(for: path))
                     .accessibilityHidden(true)
                     .font(.body)
                     .frame(maxWidth: 700, alignment: .leading)
@@ -1024,9 +1015,7 @@ private struct TabDetailWorkspace: View {
 
 private extension WindowModel {
     /// 宽屏顶栏下面要不要留标签条那一行（不随地址栏编辑态变化，避免点地址栏时底层编辑器跳动）。
-    var reservesTabStrip: Bool { reservesTabStrip(tabCount: tabs.count) }
-
-    func reservesTabStrip(tabCount: Int) -> Bool { alwaysShowTabStripOnWide || tabCount >= 2 }
+    var reservesTabStrip: Bool { alwaysShowTabStripOnWide || tabs.count >= 2 }
 }
 
 private extension OverviewStage {

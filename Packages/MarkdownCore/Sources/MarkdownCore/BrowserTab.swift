@@ -5,7 +5,7 @@
 // 一个标签页：前进后退记录（每一条是停在哪种页上、哪一篇文稿）、路径「前进」栈、来源标签页。
 // 存进偏好的就是这几个类型，改字段、改名字之前先看两处 `init(from:)` 兼容的旧格式（App 侧有用例钉着这个格式）。
 // 文稿、文件夹被改名、移走、删掉以后，标签页里记的路径怎么跟着变，也在这里（修复重构计划 3C）。
-// 同一篇开着几个标签页时去哪一个，在 DocumentTabRules.swift。
+// 关掉的标签页怎么记也在这里。同一篇开着几个标签页时去哪一个，在 DocumentTabRules.swift。
 
 import Foundation
 
@@ -28,7 +28,7 @@ public enum DocDisplay: String, Codable, Hashable, Sendable {
 /// 标签页停在哪种页上。文稿页和并排预览是同一个标签页的两种样子，在原位互相换；预览标签页是另开出来的，关掉预览就回文稿页。
 public enum TabPage: Hashable, Codable, Sendable {
     case startPage
-    /// 设置，一个窗口只开一个。不和文稿记在同一个标签页里：0.5.4和更早的版本认不得它，读到了会把那个标签页的记录整条丢掉。
+    /// 设置，停在哪一级。能开几个标签页，也能和文稿记在同一个标签页里。0.5.4和更早的版本认不得它，读到了会把那个标签页的记录整条丢掉。
     case settings(SettingsPlace)
     /// 文稿页。编辑和预览在这一页里来回切（`TabHistoryEntry.display`）。
     case document(String)
@@ -185,9 +185,10 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     public func encode(to encoder: any Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
-        // 设置只存第一级（`SettingsPlace`），里面的几条不留，不然读回来是几个一样的
-        try c.encode(currentPage.isSettings ? [TabHistoryEntry(page: .settings(.main))] : historyEntries, forKey: .historyEntries)
-        try c.encode(currentPage.isSettings ? 0 : historyIndex, forKey: .historyIndex)
+        // 设置只存第一级（`SettingsPlace`），挨着的几级并成一条，不然读回来是几个一样的
+        let stored = replacingSettings { _ in .main }
+        try c.encode(stored.entries, forKey: .historyEntries)
+        try c.encode(stored.index, forKey: .historyIndex)
         try c.encodeIfPresent(openerID, forKey: .openerID)
         try c.encode(pathForwardStack, forKey: .pathForwardStack)
     }
@@ -262,12 +263,27 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     /// 设置里的这一级没有了：记录里都换成它的上一级，挨着的并成一条。
     public mutating func removeSettings(_ place: SettingsPlace) {
         guard let parent = place.parent, historyEntries.contains(where: { $0.page == .settings(place) }) else { return }
-        var kept: [TabHistoryEntry] = [], current = 0
+        let kept = replacingSettings { $0 == place ? parent : $0 }
+        history = TabHistory(entries: kept.entries, currentIndex: kept.index, fallback: .startPage)
+    }
+
+    /// 记录里的设置各换成哪一级。换完挨着的一样了就并成一条，停在的还是那一条。文稿不动。
+    private func replacingSettings(_ replacement: (SettingsPlace) -> SettingsPlace) -> (entries: [TabHistoryEntry], index: Int) {
+        var kept: [TabHistoryEntry] = [], index = 0
         for (offset, entry) in historyEntries.enumerated() {
-            let entry = entry.page == .settings(place) ? TabHistoryEntry(page: .settings(parent)) : entry
-            if kept.last != entry { kept.append(entry) }
-            if offset == historyIndex { current = kept.count - 1 }
+            let entry = entry.page.settingsPlace.map { TabHistoryEntry(page: .settings(replacement($0))) } ?? entry
+            if !entry.page.isSettings || kept.last != entry { kept.append(entry) }
+            if offset == historyIndex { index = kept.count - 1 }
         }
-        history = TabHistory(entries: kept, currentIndex: current, fallback: .startPage)
+        return (kept, index)
+    }
+}
+
+extension [BrowserTab] {
+    /// 记进「最近关闭的标签页」：关的时候停在哪一页就记哪一页，设置也算；被替换掉的不算，只跟着这个标签页的前进后退走（作者定）。
+    /// 起始页不记，随时能再开。新的在前，同一页只留最近一次，最多 12 个。
+    public mutating func recordClosed(_ tab: BrowserTab) {
+        guard tab.currentPage != .startPage else { return }
+        self = Array(([tab] + filter { $0.currentPage != tab.currentPage }).prefix(12))
     }
 }

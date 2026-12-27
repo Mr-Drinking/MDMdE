@@ -16,9 +16,8 @@ struct PageSwipeInstaller: UIViewRepresentable {
     let allowsContentSwipe: Bool
     /// 顶栏此刻占到哪儿（离屏幕顶边）。内容区从它下面算起，在地址栏、标签条上横着划不返回。
     let contentTop: CGFloat
-    /// 退不回去时也占住左缘，什么都不做。外面套着系统分栏、又不该拉出边栏的布局用：放过去的话分栏会把边栏拉出来，
-    /// `UISplitViewController.presentsWithGesture` 设成 false 也拦不住，翻几页以后会变回 true（iOS 27.3 模拟器）。
-    var ownsLeftEdge = false
+    /// 挡住系统分栏自己拉出边栏的手势，见 `SidebarBlocker`。外面套着分栏、又不该拉出边栏的布局用。
+    var blocksSidebar = false
     let isBusy: Bool
     let onBegan: (PageSwipeRules.Start) -> Void
     /// 挪开了多少，往右为正
@@ -97,6 +96,7 @@ struct PageSwipeInstaller: UIViewRepresentable {
         var parent: PageSwipeInstaller
         private weak var attachedView: UIView?
         private var recognizers: [(start: PageSwipeRules.Start, pan: UIPanGestureRecognizer)] = []
+        private let blocker = SidebarBlocker()
         /// 手指真的动了、已经告诉页面开始了。横屏时一碰到边缘手势就开始，手指没动不能收键盘、露出上一页。
         private var isDragging = false
         private var pace = PageSwipeRules.Pace()
@@ -126,12 +126,15 @@ struct PageSwipeInstaller: UIViewRepresentable {
                 pan.delegate = self
                 host.addGestureRecognizer(pan)
             }
+            blocker.delegate = self
+            host.addGestureRecognizer(blocker)
             attachedView = host
             updateEnabledState()
         }
 
         func uninstallRecognizers() {
             for (_, pan) in recognizers { attachedView?.removeGestureRecognizer(pan) }
+            attachedView?.removeGestureRecognizer(blocker)
             recognizers = []
             attachedView = nil
             // 滑到一半，页面被拆掉了。也算打断，不然那一次收不了尾，以后再也滑不动
@@ -155,11 +158,12 @@ struct PageSwipeInstaller: UIViewRepresentable {
 
         func updateEnabledState() {
             for (start, pan) in recognizers { pan.isEnabled = isEnabled(start) }
+            blocker.isEnabled = parent.blocksSidebar
         }
 
         private func isEnabled(_ start: PageSwipeRules.Start) -> Bool {
             switch start {
-            case .leftEdge: parent.canSwipeBack || parent.ownsLeftEdge
+            case .leftEdge: parent.canSwipeBack
             case .rightEdge: parent.canSwipeForward
             case .content: parent.canSwipeBack && parent.allowsContentSwipe
             }
@@ -170,6 +174,7 @@ struct PageSwipeInstaller: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === blocker { return true }
             guard !parent.isBusy, let start = start(of: gestureRecognizer), isEnabled(start),
                   let pan = gestureRecognizer as? UIPanGestureRecognizer, let view = pan.view else { return false }
             if start == .content, pan.location(in: view).y < parent.contentTop { return false }
@@ -215,15 +220,21 @@ struct PageSwipeInstaller: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
+            if gestureRecognizer === blocker { return belongsToSplitView(otherGestureRecognizer) }
             guard let start = start(of: gestureRecognizer), start != .content, isEnabled(start),
                   self.start(of: otherGestureRecognizer) == nil else { return false }
             return otherGestureRecognizer is UIPanGestureRecognizer || otherGestureRecognizer is UISwipeGestureRecognizer
         }
 
+        /// 系统分栏的手势都挂在分栏里、包着这一页的那几层上。
+        private func belongsToSplitView(_ other: UIGestureRecognizer) -> Bool {
+            guard let host = attachedView, let view = other.view, view !== host, host.isDescendant(of: view) else { return false }
+            let split = sequence(first: host as UIResponder, next: \.next).lazy.compactMap { $0 as? UISplitViewController }.first
+            return split.map { view.isDescendant(of: $0.view) } ?? false
+        }
+
         @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
             guard let view = pan.view, let start = start(of: pan) else { return }
-            // 左缘占着但退不回去：什么都不做
-            guard start != .leftEdge || parent.canSwipeBack || isDragging else { return }
             let x = pan.translation(in: view).x, velocity = pan.velocity(in: view).x
             let offset = start == .rightEdge ? min(0, x) : max(0, x)
 
@@ -248,4 +259,33 @@ struct PageSwipeInstaller: UIViewRepresentable {
             }
         }
     }
+}
+
+/// 挡住系统分栏拉出边栏的手势。竖屏手机、窄窗口也套着分栏，边栏是空的，拉出来是一块盖住页面的白板。
+/// 手指一落下它就开始，什么也不做，也不妨碍别的手势；分栏的手势要等它失败，等不到，这一次就作罢。
+///
+/// 不能只靠抢在前面：自己的手势有不接的时候（斜着滑、上一次还没滑完），一放过去就轮到分栏。
+/// `UISplitViewController.presentsWithGesture` 设成 false 也拦不住，翻几页以后会变回 true（iOS 27.3 模拟器）。
+private final class SidebarBlocker: UIGestureRecognizer {
+    init() {
+        super.init(target: nil, action: nil)
+        cancelsTouchesInView = false
+        delaysTouchesEnded = false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible { state = .began }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) { finish(event, as: .ended) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) { finish(event, as: .cancelled) }
+
+    /// 几根手指都抬起来才算完
+    private func finish(_ event: UIEvent, as end: State) {
+        let remaining = event.touches(for: self)?.contains { $0.phase != .ended && $0.phase != .cancelled } ?? false
+        if !remaining { state = end }
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool { false }
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool { false }
 }

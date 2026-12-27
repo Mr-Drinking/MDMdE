@@ -727,8 +727,8 @@ final class WindowDialogPresentationTests: XCTestCase {
         }
 
         // 1. 起始页：编辑地址栏弹出键盘
-        try await waitUntil("起始页就绪") { self.model.screen.startPageView?() != nil }
-        let startHost = try XCTUnwrap(model.screen.startPageView?())
+        try await waitUntil("起始页就绪") { self.model.screen.startPage?() != nil }
+        let startHost = try XCTUnwrap(model.screen.startPage?()?.view)
         let startScroll = try XCTUnwrap(allViews(startHost).compactMap { $0 as? UIScrollView }.first)
         XCTAssertEqual(heightInWindow(startHost), fullHeight, accuracy: 0.5, "起始页静止态")
         try await whileKeyboardShown("起始页编辑地址栏", open: {
@@ -742,8 +742,9 @@ final class WindowDialogPresentationTests: XCTestCase {
 
         // 设置：同样
         model.presentSettings()
-        try await waitUntil("设置就绪") { self.model.screen.settingsPageViews[.main]?()?.window != nil }
-        let settingsHost = try XCTUnwrap(model.screen.settingsPageViews[.main]?())
+        func settingsView() -> UIView? { model.screen.settingsPages[SettingsPageID(tab: model.selectedID, place: .main)]?()?.view }
+        try await waitUntil("设置就绪") { settingsView()?.window != nil }
+        let settingsHost = try XCTUnwrap(settingsView())
         try await whileKeyboardShown("设置编辑地址栏", open: {
             model.beginAddressEditing()
         }, check: {

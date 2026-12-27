@@ -59,3 +59,4 @@
   （Node 26 实测）。用 `fs.realpathSync(process.argv[1])` 去比（`scripts/third-party-notices.mjs` 的 `isMain`）。
 - MPL-2.0 标准全文自带 Exhibit B 的模板，正文好几处也写着「Incompatible With Secondary Licenses」：按关键词查 Exhibit B，凡附了标准全文的包都会被误拦（[ADR-009](../decisions/009-license/notices.md#构建时拦什么)）。
 - 拿GitHub的Markdown接口（`POST https://api.github.com/markdown`）核对渲染，要传`mode: gfm`。`markdown`模式不渲染提示块、任务列表和公式，标准写法也原样返回，会误当成GitHub不支持。`gfm`是评论用的规则，单个换行会变成`<br>`，文件里不会。不登录一小时只能调60次。
+- 网页在移动的途中头一次画好，旁白记着的元素位置就停在半路：停稳以后量到的还是差着一截，圈出来一直偏着，滚一下才重算（iOS 27.3 模拟器）。过场停稳后替它滚一丝再滚回来（`PreviewPageWebView.nudge`）。

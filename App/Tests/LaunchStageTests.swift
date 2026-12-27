@@ -486,7 +486,7 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertNil(app.window.toastMessage)
         XCTAssertNil(app.window.documentSession(for: "External:资料/稿.md"), "不知道原件怎么了，先不接回来，更不能成了只读页")
         XCTAssertEqual(app.window.placeholder(for: "External:资料/稿.md"), .unreadable)
-        XCTAssertEqual(tap(app.window) { $0.openFile("External:资料/没了.md") }, "暂时无法访问“没了.md”所在的文件夹。")
+        XCTAssertEqual(tap(app.window) { $0.openFile("External:资料/没了.md") }, "暂时无法访问“没了.md”所在的文件夹")
         XCTAssertFalse(app.window.favoriteStatus(of: "External:资料/稿.md").isDimmed)
 
         try setListable(folder, true)
@@ -519,7 +519,7 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isICloudContainerPath).count, 2)
         app.window.toggleFavorite("iCloud:云稿.md")
         XCTAssertFalse(app.window.favoriteStatus(of: "iCloud:云稿.md").isDimmed)
-        XCTAssertEqual(tap(app.window) { $0.openFavorite("iCloud:云稿.md", usesSidebar: false) }, "暂时无法访问“云稿.md”所在的文件夹。")
+        XCTAssertEqual(tap(app.window) { $0.openFavorite("iCloud:云稿.md", usesSidebar: false) }, "暂时无法访问“云稿.md”所在的文件夹")
         try setListable(env.cloudDocuments, true)
         await app.store.rescan(.iCloud)
         try await waitUntil { app.window.tabs.compactMap(\.documentPath) == ["iCloud:云稿.md"] }
@@ -616,7 +616,7 @@ final class LaunchStageTests: XCTestCase {
         env.plug(drive)
         await app.store.rescanAllWorkspacesAsync()
         XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:盘/稿.md"])
-        XCTAssertEqual(app.window.toastMessage, "上次打开的文稿已移动或删除：没了.md。")
+        XCTAssertEqual(app.window.toastMessage, "找不到上次打开的“没了.md”，可能已被移动或删除")
         XCTAssertEqual(app.window.recentlyClosed, [])
         XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath), ["External:盘/稿.md"])
         try await waitUntil { app.window.documentSession(for: "External:盘/稿.md")?.isLoaded == true }

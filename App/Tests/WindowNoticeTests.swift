@@ -25,7 +25,7 @@ final class WindowNoticeTests: XCTestCase {
         XCTAssertEqual(app.shared.notices.entries.map(\.subject), docs.map { .saveFailed($0.id) })
         XCTAssertTrue(app.first.dialogs.all.isEmpty && app.second.dialogs.all.isEmpty)
         XCTAssertEqual(app.first.notice?.subject, .saveFailed(docs[1].id), "停在乙这一页")
-        XCTAssertEqual(app.second.notice?.notice.document, docs[0].logicalPath, "起始页上先来的在前")
+        XCTAssertEqual(app.second.notice?.notice.sessionID, docs[0].id, "起始页上先来的在前")
 
         docs[1].hasExternalConflict = true
         XCTAssertEqual(app.first.notice?.subject, .saveFailed(docs[0].id), "乙的页面上有冲突横幅了")
@@ -122,7 +122,7 @@ final class WindowNoticeTests: XCTestCase {
         app.first.toastMessage = nil
         await session.resolveConflictByKeepingLocal()
         XCTAssertTrue(session.hasExternalConflict)
-        XCTAssertEqual(app.first.toastMessage, "无法写入原文件，请检查磁盘空间或权限后重试。")
+        XCTAssertEqual(app.first.toastMessage, "无法写入原文件，请检查磁盘空间或权限后重试")
         XCTAssertNil(app.first.notice)
         try setWritable(true, session)
         await session.discardAndCloseDocument()
@@ -142,7 +142,7 @@ final class WindowNoticeTests: XCTestCase {
         try setWritable(false, session)
         try await failSaving(session)
         var said = try await retry()
-        XCTAssertEqual(said, "仍然无法保存，请检查磁盘空间或权限。")
+        XCTAssertEqual(said, "仍然无法保存，请检查磁盘空间或权限后重试")
         XCTAssertNotNil(app.first.notice)
         try setWritable(true, session)
         said = try await retry()

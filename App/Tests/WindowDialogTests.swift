@@ -358,7 +358,7 @@ final class WindowDialogTests: XCTestCase {
         app.second.rename(path: doc, to: "新名.md")
         try await waitUntil { app.store.isFile("\(self.folder)/新名.md") && session.isClosed }
         XCTAssertTrue(app.first.press("打开文稿"))
-        XCTAssertEqual(app.first.toastMessage, "挡住操作的文稿已经关闭。")
+        XCTAssertEqual(app.first.toastMessage, "挡住操作的文稿已关闭")
         XCTAssertEqual(app.first.currentPage, .startPage)
         XCTAssertTrue(app.first.dialogs.all.isEmpty)
     }

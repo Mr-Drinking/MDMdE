@@ -286,7 +286,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let tabCount = win.tabs.count
         win.openBlockingDocument(SessionID())
         XCTAssertEqual(win.tabs.count, tabCount, "已经关掉的不新开")
-        XCTAssertEqual(win.toastMessage, "挡住操作的文稿已经关闭。")
+        XCTAssertEqual(win.toastMessage, "挡住操作的文稿已关闭")
     }
 
     /// 当前页是一张空的起始页（停在起始页、没有可以后退的记录，前进的记录不算；和从文件列表打开时用掉它是同一条判断）：

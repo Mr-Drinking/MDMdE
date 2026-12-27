@@ -154,9 +154,9 @@ extension WindowModel {
                     if case .inPlace = ready { return }
                     let folder = displayParent(of: path)
                     if case .reused = ready {
-                        showToast("已打开“\(folder)”中的现有副本，原文件未修改。")
+                        showToast("已打开“\(folder)”中的现有副本，原文件未修改")
                     } else {
-                        showToast("已导入到“\(folder)”，打开的是副本，原文件未修改。")
+                        showToast("已导入到“\(folder)”，打开的是副本，原文件未修改")
                     }
                 }
                 // 替换当前标签页时，这一页可能还有话要问、离不开：真的打开了才说。图片这类用快速查看，没有标签页可等

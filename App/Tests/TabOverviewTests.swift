@@ -993,7 +993,7 @@ final class TabOverviewTests: XCTestCase {
             // 提示在上半截居中
             let place = CGRect(x: app.window.bounds.midX - 60, y: 0, width: 120, height: min(360, app.window.bounds.height))
             let before = try await settledPixels(of: app.window, in: place)
-            app.win.showToast("已保存到“斟酌笔记”。")
+            app.win.showToast("已保存到“斟酌笔记”")
             try await waitUntil(landscape ? "横屏看得见提示" : "竖屏看得见提示") {
                 (try? changed(from: before, to: pixels(of: app.window, in: place))) ?? 0 > 0.02
             }
@@ -1002,6 +1002,39 @@ final class TabOverviewTests: XCTestCase {
                 (try? changed(from: before, to: pixels(of: app.window, in: place))) ?? 1 < 0.002
             }
         }
+    }
+
+    /// 轻提示紧贴着顶栏。页面上有提示卡片时排在它下面，不盖住字和按钮。横竖屏都一样。
+    func testToastSitsRightBelowTheBarAndTheCards() async throws {
+        let app = try await launchInAWindow(tabs: 1)
+        let session = try XCTUnwrap(session(of: app)), editor = try currentEditor(of: app).textView
+        for landscape in [false, true] {
+            turn(app.window, landscape: landscape)
+            try await waitUntil("换了布局") { app.win.usesSidebarLayout == landscape }
+            // 先看有卡片的：头一回弹轻提示时，外壳也要知道卡片有多高
+            for hasCard in [true, false] {
+                session.hasExternalConflict = hasCard
+                let column = CGRect(x: app.window.bounds.midX - 60, y: 0, width: 120, height: app.window.bounds.height)
+                let before = try await settledPixels(of: app.window, in: column)
+                let width = Int(column.width), place = "\(landscape ? "横屏" : "竖屏")，\(hasCard ? "有" : "没有")卡片"
+                var rows: [Int] = [], last: [Int] = []
+                app.win.showToast("无法写入原文件")
+                try await waitUntil("\(place)，提示停稳") {
+                    let after = (try? pixels(of: app.window, in: column)) ?? before
+                    last = rows
+                    rows = (0..<Int(column.height)).filter { row in
+                        (row * width..<(row + 1) * width).contains { abs(Int(before[$0]) - Int(after[$0])) > 24 }
+                    }
+                    return !rows.isEmpty && rows == last
+                }
+                // 正文让到哪儿，顶栏和卡片就到哪儿。胶囊的边很淡，量到的是里面的字，比顶边低十来点
+                let top = Int(editor.contentInset.top) + 6
+                XCTAssertTrue((top...top + 18).contains(rows[0]), "\(place)：从\(rows[0])开始，应在\(top)")
+                XCTAssertLessThan(rows[rows.count - 1], top + 60, place)
+                try await waitUntil("提示收走") { app.win.toastMessage == nil }
+            }
+        }
+        session.hasExternalConflict = false
     }
 
     /// 正在打字时用快捷键打开总览：打字时面板是收起来的，竖屏的「＋」「✓」在面板里，它得回来，不然总览退不出去。

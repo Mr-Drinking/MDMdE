@@ -28,6 +28,8 @@
 - `ZStack`里用`if`拿掉的那一层，退场时排到别的后面去：原来盖在上面的，看不到淡出，一下子就没了。写上`zIndex`，或者放进一个一直在的容器里（搜索页、地址栏的输入框，iOS 27.3模拟器）。
 - `GeometryReader` 量到的宽度是去掉左右安全区后的那一段；里面的视图忽略左右安全区铺满时，实际宽度是 `leading + width + trailing`。
   iPad 的边栏浮在正文上面，它的宽度算在左边的安全区里：按量到的宽度排并排视图，编辑区几乎全在边栏底下（`DocumentTabView.contentBody`）。
+- `GeometryReader`的闭包里，只在某个条件成立时才读的`@State`，条件头一回成立时读到的是旧值（iOS 27.3模拟器）：平时没人读它，它变了外层的`body`不重算，闭包里抓着的还是上一次的那份。
+  轻提示弹出来时才读卡片高度，读到0，压在卡片上（`WorkspaceShell`的`pageCardInset`）。在条件外面先读一次，或者放进`@Observable`。用例要先测条件头一回就成立的那种次序，先弹过一次就查不出来。
 - `.offset` 参与排版：视图一挪开就不再贴着屏幕边、浮动边栏，里面 `ignoresSafeArea` 伸出去的那一截当场缩回来。整页跟着手指走的时候，横屏手机的页面左边缘一起手就跳出刘海那么宽，
   iPad 的编辑区从 1194pt 重排成 874pt（iOS 27.3 模拟器）。整页平移、缩放用 `GeometryEffect` 加 `.ignoredByLayout()`（`PageSwipeStage`、`TabOverviewTransition.swift`）。
   这样动的时候，对里面的 `UIView` 用 `convert(_:to:)`，动画没停稳以前读到的一直是起点，画面其实已经走了；要看走到哪儿，读各层的 `presentation()`。

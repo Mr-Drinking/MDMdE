@@ -207,7 +207,7 @@ final class FolderScanTests: XCTestCase {
         XCTAssertEqual(window.tabs.compactMap(\.documentPath), ["External:资料/在.md"])
         XCTAssertEqual(window.recent.filter(WorkspacePath.isExternalScopePath), ["External:资料/在.md"])
         XCTAssertEqual(window.recentlyClosed, [])
-        XCTAssertEqual(window.toastMessage, "上次打开的文稿已移动或删除：没了.md。")
+        XCTAssertEqual(window.toastMessage, "找不到上次打开的“没了.md”，可能已被移动或删除")
     }
 
     /// 外部文件夹里有没存的字，重开 App：等它扫到再接回来，原件好好的，接着能写、能存，不说「原文件不可用」。
@@ -368,7 +368,7 @@ final class FolderScanTests: XCTestCase {
             try await answer({ window.confirmMissingLink(missing) }, until: "External:资料/链接的.md")
             let inTwo = Set(try FileManager.default.contentsOfDirectory(atPath: two.path))
             if isAboutTheRemovedOne {
-                XCTAssertEqual(problems, ["新建文稿失败", "导入失败", "找不到“链接的.md”。它可能已被移动或删除。"])
+                XCTAssertEqual(problems, ["新建文稿失败", "导入失败", "找不到“链接的.md”，可能已被移动或删除"])
                 XCTAssertEqual(inTwo, ["稿.md"], "建到了顶上来的那个里")
             } else {
                 XCTAssertEqual(problems, [])

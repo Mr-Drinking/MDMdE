@@ -146,7 +146,7 @@ extension WindowModel {
         var copy = restored
         copy.id = UUID()
         if let path = copy.documentPath, !store.isFile(path), !store.opensAfterFirstScan(path) {
-            showToast("文稿“\(WorkspacePath.name(of: path))”已不存在")
+            showToast(Self.missingMessage(for: path))
             return
         }
         copySettingsState(from: restored, to: copy.id)

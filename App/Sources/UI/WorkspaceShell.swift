@@ -604,6 +604,8 @@ private struct TabDetailWorkspace: View {
     @State private var chromeSettling: Task<Void, Never>?
     /// 后台出错的横幅有多高，没有是 0。
     @State private var noticeHeight: CGFloat = 0
+    /// 这一篇文稿自己的提示卡片（冲突、和原件断开、只读等）和「正在保存…」占了多高，没有是 0。
+    @State private var pageCardInset: CGFloat = 0
     /// 缓存非键盘态的真实底部安全区高度，防止收起键盘过程中 safeAreaInsets.bottom 变动导致底栏跳动。
     @State private var stableBottomSafeArea: CGFloat = 0
 
@@ -646,6 +648,18 @@ private struct TabDetailWorkspace: View {
     /// 有横幅时页面往下让多少：不盖住正文开头，别的提示卡片排在它下面隔 8pt。
     private var noticeInset: CGFloat { noticeHeight > 0 ? noticeHeight + 8 : 0 }
 
+    /// 轻提示的顶边（`ToastPlacement`）。它那一层从状态栏下面开始，不再加安全区。
+    /// 总览、快速打开盖着页面时看不见横幅和卡片，只看顶栏；竖屏手机的总览没有顶栏。
+    private func toastTop(visibleBottom: CGFloat) -> CGFloat {
+        let bar: CGFloat = if model.showsOverview {
+            usesSidebar ? expandedTopChrome(hasTabStrip: false) : 0
+        } else {
+            effectiveMinimized ? 44 : expandedTopChrome(hasTabStrip: wantsTabStrip)
+        }
+        let hasCards = noticeInset + pageCardInset > 0 && !model.showsOverview && !model.isSearchPageShown
+        return ToastPlacement.top(below: bar, cards: hasCards ? pageTopInset + pageCardInset : nil, visibleBottom: visibleBottom)
+    }
+
     /// 窄屏底部是常驻文件面板的最低一档（80pt，缩小后显示约 68pt），正文能滚到它上方。
     private var expandedBottomChromeInset: CGFloat {
         usesSidebar ? 20 : 80
@@ -668,6 +682,12 @@ private struct TabDetailWorkspace: View {
             let stage = OverviewStage(
                 containerGeo, hasFloatingSidebar: verticalSizeClass != .compact, topChrome: expandedTopChromeInset
             )
+            // 轻提示放在哪儿。没有轻提示时也算：平时不读`pageCardInset`的话，卡片出来不重算，头一回弹轻提示时用的是旧值
+            // （docs/pitfalls/layout-and-sizing.md）。看得见的地方打字时到键盘为止，竖屏手机到文件面板为止：收着是底栏，拉到一半约占半屏，多算一点
+            let panelHeight = usesSidebar ? 0 : model.fileTreeDetent == .medium
+                ? stage.size.height * 0.55 - containerGeo.safeAreaInsets.bottom : expandedBottomChromeInset
+            let pillTop = toastTop(visibleBottom: containerGeo.size.height
+                - max(panelHeight, keyboardHeight - containerGeo.safeAreaInsets.bottom))
             let layout = PageLayout(
                 whole: CGRect(origin: stage.originInWindow, size: stage.size),
                 visible: stage.page.offsetBy(dx: stage.originInWindow.x, dy: stage.originInWindow.y),
@@ -708,6 +728,7 @@ private struct TabDetailWorkspace: View {
                         bottomSafeArea: bottomSafe,
                         cardMargins: cardMargins
                     )
+                    .onPreferenceChange(PageCardInset.self) { pageCardInset = $0 }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     // 快速打开时背后的页面不给 VoiceOver 读、也不能被激活（审计第十节第 6 部分）
                     .accessibilityHidden(model.isAddressEditing)
@@ -759,10 +780,10 @@ private struct TabDetailWorkspace: View {
                 if let toast = model.toastMessage, !(model.fileTreeDetent == .large && !usesSidebar) {
                     VStack {
                         ToastPill(message: toast)
-                            .padding(.top, model.screen.topChromeHeight
-                                + (isTypingInCompactHeight ? 4 : topSafe + (verticalSizeClass == .compact ? 52 : 60) + noticeInset))
+                            .padding(.top, pillTop)
                         Spacer()
                     }
+                    .animation(.snappy(duration: 0.24), value: pillTop)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
                     .zIndex(80)
@@ -1091,10 +1112,13 @@ struct ToastPill: View {
         Text(message)
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.primary)
+            .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .glassEffect(.regular, in: Capsule())
             .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+            // 字多的时候也不顶到屏幕边，和横幅、卡片一样宽
+            .padding(.horizontal, 12)
             // 两秒就收，旁白来不及点到它，出来就念
             .onChange(of: message, initial: true) { AccessibilityNotification.Announcement(message).post() }
     }

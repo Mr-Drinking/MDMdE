@@ -72,7 +72,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(second.win.currentPage, .startPage)
         XCTAssertTrue(second.win.recentlyClosed.isEmpty, "找不到的文稿不留在「最近关闭」里")
         let toast = try XCTUnwrap(second.win.toastMessage)
-        XCTAssertTrue(toast.contains("上次打开的文稿已移动或删除"), toast)
+        XCTAssertTrue(toast.hasPrefix("找不到上次打开的"), toast)
         XCTAssertTrue(toast.contains(WorkspacePath.name(of: docB)), toast)
 
         // 清理过的结果已经存回去：再启动一次不再提示
@@ -499,8 +499,8 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(
             toasts,
             [
-                "已导入到“Local://斟酌笔记”，打开的是副本，原文件未修改。",
-                "已打开“Local://斟酌笔记”中的现有副本，原文件未修改。",
+                "已导入到“Local://斟酌笔记”，打开的是副本，原文件未修改",
+                "已打开“Local://斟酌笔记”中的现有副本，原文件未修改",
             ]
         )
 
@@ -509,7 +509,7 @@ final class WindowModelTests: XCTestCase {
         app.win.openIncomingFile(original)
         try await waitUntil { app.win.toastMessage != nil }
         XCTAssertEqual(app.win.currentDocument, "斟酌笔记/双击.md")
-        XCTAssertEqual(app.win.toastMessage, "已打开“Local://斟酌笔记”中的现有副本，原文件未修改。")
+        XCTAssertEqual(app.win.toastMessage, "已打开“Local://斟酌笔记”中的现有副本，原文件未修改")
         XCTAssertEqual(
             try FileManager.default.contentsOfDirectory(atPath: app.store.builtInRootURL.path).filter { $0.hasPrefix("双击") },
             ["双击.md"]
@@ -1418,7 +1418,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(failure.subject, .saveFailed(session.id))
         XCTAssertEqual(failure.notice.title, "保存失败")
         XCTAssertEqual(failure.notice.message, try XCTUnwrap(session.lastSaveError))
-        XCTAssertEqual(failure.notice.document, doc)
+        XCTAssertEqual(failure.notice.brief, "无法保存“\(WorkspacePath.name(of: doc))”")
         XCTAssertTrue(winA.dialogs.all.allSatisfy { $0.id == missing.id })
         XCTAssertTrue(winB.dialogs.all.isEmpty)
 

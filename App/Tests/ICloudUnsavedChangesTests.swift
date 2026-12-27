@@ -275,7 +275,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { !win.tabs.contains { $0.id == dirtyTab } }
         XCTAssertTrue(dirty.isClosed)
         let copy = try XCTUnwrap(unsavedCopies(of: "甲", in: store).first)
-        XCTAssertEqual(win.toastMessage, "已将“\(copy.lastPathComponent)”保存到“斟酌笔记”。")
+        XCTAssertEqual(win.toastMessage, "已将“\(copy.lastPathComponent)”保存到“斟酌笔记”")
         XCTAssertEqual(try String(contentsOf: copy, encoding: .utf8), "iCloud冻结前没存的字。\n")
         XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n")
         try await waitUntil { shared.sessions.session(id: dirty.id) == nil }
@@ -449,7 +449,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         win.pendingErrorAlert = nil
         await win.saveLocalCopy(of: session, beforeLeaving: false)
         let name = try XCTUnwrap(store.rootLooseFiles(in: .workspace).first { $0.hasPrefix("甲 (未保存的更改 ") })
-        XCTAssertEqual(win.toastMessage, "已将“\(name)”保存到“本地工作区”。")
+        XCTAssertEqual(win.toastMessage, "已将“\(name)”保存到“本地工作区”")
         XCTAssertEqual(win.currentDocument, "iCloud:甲.md")
         XCTAssertTrue(session.isFrozen)
         XCTAssertFalse(session.hasUnkeptChanges)
@@ -783,7 +783,7 @@ extension ICloudUnsavedChangesTests {
         // 用户主动另存才回落到本机根目录，不放云端也不重建已删的默认文件夹
         await win.saveLocalCopy(of: dirty, beforeLeaving: false)
         let copyName = try XCTUnwrap(store.rootLooseFiles(in: .workspace).first { $0.hasPrefix("甲 (未保存的更改 ") })
-        XCTAssertEqual(win.toastMessage, "已将“\(copyName)”保存到“本地工作区”。")
+        XCTAssertEqual(win.toastMessage, "已将“\(copyName)”保存到“本地工作区”")
         XCTAssertEqual(try String(contentsOf: store.documentsDirectoryURL.appending(path: copyName), encoding: .utf8), "只在本地。\n")
         XCTAssertFalse(store.hasDefaultWorkspace)
     }

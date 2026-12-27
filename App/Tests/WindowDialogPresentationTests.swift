@@ -396,7 +396,7 @@ final class WindowDialogPresentationTests: XCTestCase {
 
         XCTAssertTrue(model.isPresentingShareSheet, "还在准备")
         model.shareFileTreeItem("笔记/旧编码.md")
-        XCTAssertEqual(model.toastMessage, "上一次共享还在准备，请稍候。")
+        XCTAssertEqual(model.toastMessage, "正在准备上一次共享，请稍候…")
         release.signal()
         try await expect("无法共享")
         XCTAssertFalse(model.isPresentingShareSheet)

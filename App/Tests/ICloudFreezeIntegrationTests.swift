@@ -58,7 +58,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
 
         d.win.toastMessage = nil
         d.win.openMarkdownLink("另.md", fromDocument: index)
-        XCTAssertEqual(d.win.toastMessage, "iCloud不可用，无法打开链接。")
+        XCTAssertEqual(d.win.toastMessage, "iCloud不可用，无法打开链接")
         XCTAssertEqual(d.win.dialogs.all.map(\.id), [stale.id])
 
         d.win.confirmMissingLink(stale)
@@ -534,7 +534,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         // 不能在冻结态打开新 iCloud 文稿或新建/改名/删除 iCloud 项
         win.openFile("iCloud:笔记/甲.md")
         XCTAssertNil(win.currentDocument)
-        XCTAssertEqual(win.toastMessage, "iCloud不可用，无法打开“甲.md”。")
+        XCTAssertEqual(win.toastMessage, "iCloud不可用，无法打开“甲.md”")
         do {
             _ = try await store.createDocument(at: .iCloudDocumentsRoot, named: "新稿")
             XCTFail("冻结期间不得在 iCloud 新建文稿")
@@ -1547,7 +1547,7 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertTrue(ready.canEdit)
         XCTAssertTrue(pending.allSatisfy { $0.isFrozen && !$0.isDetached })
         XCTAssertFalse(shared.isICloudFrozen)
-        XCTAssertEqual(win.toastMessage, "暂时无法从iCloud载入4篇文稿，请稍后重试。")
+        XCTAssertEqual(win.toastMessage, "暂时无法从iCloud载入4篇文稿，请稍后重试")
     }
 
     /// 3：从没开过iCloud云盘、也没登录Apple账号，不算「iCloud不可用」。登录以后探测到云端文稿照样自动开启。
@@ -1721,7 +1721,7 @@ extension ICloudFreezeIntegrationTests {
         XCTAssertTrue(s.isFrozen && !s.isDetached)
         XCTAssertEqual(s.currentText, "未存")
         XCTAssertTrue(d.shared.recent.contains(path), "最近项目先不清")
-        XCTAssertEqual(d.win.toastMessage, "暂时无法从iCloud载入“甲.md”，请稍后重试。")
+        XCTAssertEqual(d.win.toastMessage, "暂时无法从iCloud载入“甲.md”，请稍后重试")
 
         try Data("原文\n".utf8).write(to: url)
         await d.shared.reloadFrozenICloudSessions()

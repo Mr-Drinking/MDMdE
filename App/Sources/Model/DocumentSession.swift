@@ -689,7 +689,7 @@ final class DocumentSession: DocumentSessionCore {
             notifyShowToast(refusedMessage, preferredWindowID: preferredWindowID)
             return nil
         }
-        let failureMessage = "无法将附件保存到文件夹，请检查写入权限和可用空间。"
+        let failureMessage = "无法将附件保存到文件夹，请检查磁盘空间或权限后重试"
         guard let setting = assetFolderSetting(logicalPath) else {
             notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)
             return nil
@@ -821,7 +821,7 @@ final class DocumentSession: DocumentSessionCore {
             onFilesChanged()
             return saved
         case .blockedBySameNameFile(let folderName):
-            notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件。", preferredWindowID: preferredWindowID)
+            notifyShowToast("无法创建附件文件夹“\(folderName)”，同目录下已有同名文件", preferredWindowID: preferredWindowID)
             return nil
         case .cancelled:
             notifyShowToast(refusedMessage, preferredWindowID: preferredWindowID)

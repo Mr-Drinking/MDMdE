@@ -24,12 +24,10 @@ struct WindowNotice: Equatable {
 
     var title: String?
     let message: String
+    /// 横幅显示不出来时，轻提示里的那一句：短，不带句号；和哪一篇有关的要看得出是哪一篇。
+    let brief: String
     /// 能直接打开的那一篇。
-    var document: String?
     var sessionID: SessionID?
-
-    /// 横幅显示不出来时，轻提示里的那一句：和哪一篇有关的说全，要看得出是哪一篇。
-    var brief: String { document == nil ? title ?? message : message }
 
     typealias Entry = NoticeBoard<Subject, WindowNotice>.Entry
 }
@@ -101,12 +99,15 @@ extension SharedAppStore {
     }
 
     func report(_ failure: DocumentSession.SaveFailure) {
-        post(WindowNotice(title: "保存失败", message: failure.message, document: failure.path, sessionID: failure.sessionID),
+        post(WindowNotice(title: "保存失败", message: failure.message, brief: "无法保存“\(WorkspacePath.name(of: failure.path))”",
+                          sessionID: failure.sessionID),
              about: .saveFailed(failure.sessionID))
     }
 
     func report(_ alert: PendingErrorAlert) {
-        post(WindowNotice(title: alert.title, message: alert.message, document: alert.blockingDocument, sessionID: alert.blockingSessionID),
+        let blocker = alert.blockingDocument.map { "，请先处理“\(WorkspacePath.name(of: $0))”" }
+        post(WindowNotice(title: alert.title, message: alert.message, brief: alert.title + (blocker ?? ""),
+                          sessionID: alert.blockingSessionID),
              about: .operation(alert.id))
     }
 
@@ -122,20 +123,21 @@ extension SharedAppStore {
 
     func report(_ notice: CloudPreferencesSync.Notice) {
         let text = switch notice {
-        case .favoriteLimit: "iCloud个人收藏最多同步800条，超出的只保存在这台设备上。"
-        case .quotaExceeded: "iCloud设置与收藏同步空间已满，请精简个人收藏后重试。"
+        case .favoriteLimit: "iCloud个人收藏最多同步800条，超出的只保存在这台设备上"
+        case .quotaExceeded: "iCloud设置与收藏同步空间已满，请精简个人收藏后重试"
         }
-        post(WindowNotice(message: text), about: .sync(notice))
+        post(WindowNotice(message: text + "。", brief: text), about: .sync(notice))
     }
 
     func reportUnreadablePreferences(restoredFromCloud: Bool) {
         post(WindowNotice(message: restoredFromCloud
             ? "个人收藏或设置无法读取，已按iCloud里的内容恢复。原有数据已另外保存。"
-            : "个人收藏或设置无法读取，原有数据已另外保存。"), about: .unreadablePreferences)
+            : "个人收藏或设置无法读取，原有数据已另外保存。", brief: "无法读取个人收藏或设置"), about: .unreadablePreferences)
     }
 
     func reportDownloadFailure(of path: String, _ error: Error) {
-        post(WindowNotice(title: "无法下载“\(WorkspacePath.name(of: path))”", message: error.localizedDescription), about: .download(path))
+        let title = "无法下载“\(WorkspacePath.name(of: path))”"
+        post(WindowNotice(title: title, message: error.localizedDescription, brief: title), about: .download(path))
     }
 
     /// 重新下载了，上次的错不用再说。
@@ -151,11 +153,11 @@ extension SharedAppStore {
     static func notice(of issue: SessionBackups.Issue) -> WindowNotice {
         switch issue {
         case .writeFailed:
-            WindowNotice(title: "无法备份更改", message: "请检查本机可用空间。退出斟酌前，请保存文稿或另存副本。")
+            WindowNotice(title: "无法备份更改", message: "请检查本机可用空间。退出斟酌前，请保存文稿或另存副本。", brief: "无法备份更改")
         case .unreadable:
-            WindowNotice(title: "无法读取备份", message: "部分未保存的更改无法恢复。原备份已保留在本机。")
+            WindowNotice(title: "无法读取备份", message: "部分未保存的更改无法恢复。原备份已保留在本机。", brief: "无法读取备份")
         case .removalFailed:
-            WindowNotice(title: "无法移除备份", message: "下次打开斟酌时，可能会再次显示这份备份。")
+            WindowNotice(title: "无法移除备份", message: "下次打开斟酌时，可能会再次显示这份备份。", brief: "无法移除备份")
         }
     }
 

@@ -159,8 +159,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 isFileReference: isFileReference
             ) else {
                 self.onShowToast?(fromShortcutsBar
-                    ? "键盘上的粘贴按钮粘不进图片和文件。请长按正文，在菜单里选“粘贴”，或者按⌘V。"
-                    : (handling == .image ? "无法读取图片。" : "无法读取这个文件。"))
+                    ? "键盘上的粘贴按钮无法粘贴图片和文件，请长按正文选“粘贴”，或按⌘V"
+                    : (handling == .image ? "无法读取图片，请稍后重试" : "无法读取文件，请稍后重试"))
                 item.setNoResult()
                 return
             }
@@ -325,7 +325,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     /// 图片存好了，这时来了冲突，或者 iCloud 冻结了：它已经在文件夹里，不能一声不响。
     private func reportNotInserted(_ attachments: [PendingAttachment]) {
         guard let first = attachments.first else { return }
-        onShowToast?("\(Self.noun(for: first.kind))已存入附件文件夹，但无法插入文稿。")
+        onShowToast?("\(Self.noun(for: first.kind))已存入附件文件夹，但无法插入文稿")
     }
 
     /// 编辑器处理完一次文本变化以后调：组字结束了，等着的链接可以插了。
@@ -432,7 +432,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private static func noun(for kind: AttachmentMarkup.Kind) -> String { kind == .image ? "图片" : "文件" }
 
     /// 等的时候文稿不能编辑了（在别处改过、正在关闭、iCloud 冻结），这次粘贴没有留下东西。
-    static func refusedMessage(for kind: AttachmentMarkup.Kind) -> String { "文稿暂时无法编辑，未粘贴\(noun(for: kind))。" }
+    static func refusedMessage(for kind: AttachmentMarkup.Kind) -> String { "文稿暂时无法编辑，未粘贴\(noun(for: kind))" }
 
     private static func kind(of type: UTType) -> AttachmentMarkup.Kind {
         if type.conforms(to: .image) { return .image }

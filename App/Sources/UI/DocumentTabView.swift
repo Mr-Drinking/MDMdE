@@ -129,6 +129,8 @@ private struct DocumentSessionContentView: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.displayScale) private var displayScale
     @State private var bannerHeight: CGFloat = 0
+    /// 连「正在保存…」在内占了多高，没有是 0。正文只给卡片让位，轻提示连它也让开。
+    @State private var noticesHeight: CGFloat = 0
     @State private var slowSaveID: SessionID?
 
     private var savingID: SessionID? {
@@ -234,8 +236,10 @@ private struct DocumentSessionContentView: View {
                     .allowsHitTesting(false)
                 }
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticesHeight = $0 }
             .padding(.horizontal, 12)
             .padding(.top, topSafeArea + chromeTopInset + 6)
+            .preference(key: PageCardInset.self, value: noticesHeight > 0 ? noticesHeight + 8 : 0)
             .animation(.snappy(duration: 0.24), value: session.hasExternalConflict)
             .animation(.snappy(duration: 0.24), value: session.detachment)
             .animation(.snappy(duration: 0.24), value: session.isFrozen)
@@ -717,6 +721,12 @@ struct ICloudRecoveryBannerView: View {
             .disabled(model.shared.isReloadingFrozenICloud)
         }
     }
+}
+
+/// 文稿页自己的提示卡片和「正在保存…」占了多高（连下面的空隙），报给外壳：轻提示排在它们下面。这一页不在了，自己变回 0。
+nonisolated struct PageCardInset: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 /// 文稿页顶部的提示卡片：标题、说明、操作按钮。`onClose` 给了就在右上角放关闭按钮。

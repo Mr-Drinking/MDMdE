@@ -341,8 +341,8 @@ extension WindowModel {
         switch store.stage(ofPath: path) {
         case .complete, .absent: return false
         case .waiting: showToast("正在连接iCloud，请稍候…")
-        case .unavailable where isInICloud: showToast("iCloud不可用，无法打开“\(name)”。")
-        case .unavailable, .incomplete: showToast("暂时无法访问“\(name)”所在的文件夹。")
+        case .unavailable where isInICloud: showToast("iCloud不可用，无法打开“\(name)”")
+        case .unavailable, .incomplete: showToast("暂时无法访问“\(name)”所在的文件夹")
         }
         return true
     }
@@ -350,8 +350,8 @@ extension WindowModel {
     static func missingMessage(for path: String) -> String {
         let name = WorkspacePath.name(of: path)
         return WorkspacePath.isICloudContainerPath(path)
-            ? "找不到“\(name)”。它可能尚未从iCloud同步，或已被删除。"
-            : "找不到“\(name)”。它可能已被移动或删除。"
+            ? "找不到“\(name)”，可能尚未从iCloud同步，或已被删除"
+            : "找不到“\(name)”，可能已被移动或删除"
     }
 
     /// 打开指定文稿并定位到 1 基行号（供全文搜索命中条目跳转使用）。
@@ -379,7 +379,7 @@ extension WindowModel {
     func openBlockingDocument(_ id: SessionID) {
         let usesCurrentTab = currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
         guard let target = sessions.session(id: id), !target.isClosed else {
-            showToast("挡住操作的文稿已经关闭。")
+            showToast("挡住操作的文稿已关闭")
             return
         }
         defer { closeTabOverview() }
@@ -447,7 +447,7 @@ extension WindowModel {
         // 询问里的按钮要在iCloud里新建或改开文稿：弹出时签发许可，换号以后按钮不改用新账号的位置。
         if request.targetsICloud {
             guard let permit = try? store.iCloudImportPermit() else {
-                showToast("iCloud不可用，无法打开链接。")
+                showToast("iCloud不可用，无法打开链接")
                 return
             }
             request.cloudPermit = permit
@@ -466,7 +466,7 @@ extension WindowModel {
                   !Task.isCancelled, let tab = tabs.first(where: { $0.id == tabID }), existingSession(for: tab) === session
             else { return }
             guard let line = analysis.line(of: fragment) else {
-                return showToast("“\(WorkspacePath.name(of: path))”里没有标题“\(fragment.removingPercentEncoding ?? fragment)”。")
+                return showToast("“\(WorkspacePath.name(of: path))”里没有标题“\(fragment.removingPercentEncoding ?? fragment)”")
             }
             jumpToHeading(line: line, inDocument: path, tabID: tabID)
         }
@@ -478,12 +478,12 @@ extension WindowModel {
         if request.targetsICloud {
             guard let permit = request.cloudPermit, permit.isCurrent,
                   store.canUseICloudImportGeneration(permit.generation) else {
-                showToast("iCloud不可用，无法打开链接。")
+                showToast("iCloud不可用，无法打开链接")
                 return
             }
         }
         guard let path = (request.caseMismatchPath ?? request.suggestedPath).flatMap({ store.listedPath($0, since: request.names) }) else {
-            showToast("找不到“\(request.shownLink)”。它可能已被移动或删除。")
+            showToast("找不到“\(request.shownLink)”，可能已被移动或删除")
             return
         }
         if request.caseMismatchPath != nil {
@@ -525,7 +525,7 @@ extension WindowModel {
               !sessions.isBusy(destination.path),
               destination.cloudGeneration.map({ store.isCurrentICloudImportGeneration($0) }) ?? true,
               ImportDiskIdentity(at: destination.url) == destination.identity else {
-            showToast("目标文稿已更改或移动，请重新打开。")
+            showToast("目标文稿已更改或移动，请重新打开")
             return false
         }
         return true
@@ -544,7 +544,7 @@ extension WindowModel {
         var destination: NavigationDestination?
         if let path, let id, sessions.session(id: id)?.needsAttentionBeforeLeaving == true {
             guard let url = store.diskURL(for: path), let identity = ImportDiskIdentity(at: url) else {
-                showToast("无法确认目标文稿的位置，请重新打开。")
+                showToast("无法确认目标文稿的位置，请重新打开")
                 return
             }
             destination = NavigationDestination(
@@ -682,7 +682,7 @@ extension WindowModel {
               session.detachment == .deletedRemotely
         else { return }
         guard let newPath = movedLocationPath(for: session) else {
-            showToast("新位置的文件已不存在。")
+            showToast("找不到新位置的文稿，可能已被移动或删除")
             return
         }
         // 已有标签页开着新位置就直接切换过去，避免重复开两份。先找同一种页，没有的话仅预览的也算。
@@ -709,7 +709,7 @@ extension WindowModel {
                   !fresh.backing.isWriteLockedPermanently, sessions.existingSession(for: newPath) === fresh,
                   !WorkspacePath.isICloudContainerPath(newPath) || store.canUseICloudImportGeneration(generation),
                   movedLocationPath(for: session) == newPath else {
-                showToast("无法打开新位置的文稿。")
+                showToast("无法打开新位置的文稿")
                 return
             }
             if let existing = opened(like: tab) {
@@ -979,7 +979,7 @@ extension WindowModel {
             return false
         }
         await store.rescan(touching: [.local])
-        showToast("已将“\(name)”保存到“\(destination.name)”。")
+        showToast("已将“\(name)”保存到“\(destination.name)”")
         return true
     }
 

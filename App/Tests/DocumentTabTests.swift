@@ -184,7 +184,7 @@ final class DocumentTabTests: SwipeTestCase {
         win.toastMessage = nil
         let stayed = try await follow("README.md#没有的")
         try await waitUntil { win.toastMessage != nil }
-        XCTAssertEqual(win.toastMessage, "“README.md”里没有标题“没有的”。")
+        XCTAssertEqual(win.toastMessage, "“README.md”里没有标题“没有的”")
         XCTAssertEqual(caretLine(stayed), 4, "停在原处")
         // 看着预览点的：打开的也是预览，记下的位置是那个标题
         win.selectTab(win.tabs[0].id, animated: false)

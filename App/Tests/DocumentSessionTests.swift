@@ -277,7 +277,7 @@ final class DocumentSessionTests: XCTestCase {
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
         let saved = await editor.onSaveAttachment?(try staged(Data([1, 2, 3]), "png"), nil, .image)
         XCTAssertNil(saved)
-        XCTAssertEqual(toasts, ["无法将附件保存到文件夹，请检查写入权限和可用空间。"])
+        XCTAssertEqual(toasts, ["无法将附件保存到文件夹，请检查磁盘空间或权限后重试"])
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appending(path: "assets").path))
         _ = await session.closeDocument()
     }
@@ -292,7 +292,7 @@ final class DocumentSessionTests: XCTestCase {
         let editor = session.editorController(for: UUID(), preferences: EditorPreferences())
         let saved = await editor.onSaveAttachment?(try staged(Data([0x89, 0x50, 0x4E, 0x47]), "png"), "pic.png", .image)
         XCTAssertNil(saved)
-        XCTAssertEqual(toasts.last, "无法创建附件文件夹“assets”，同目录下已有同名文件。")
+        XCTAssertEqual(toasts.last, "无法创建附件文件夹“assets”，同目录下已有同名文件")
         _ = await session.closeDocument()
     }
 
@@ -392,7 +392,7 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertTrue(session.hasExternalConflict, "没有写成，还在冲突里")
         XCTAssertEqual(session.currentText, "本机未保存的改动。")
         XCTAssertTrue(toasts.messages.contains { $0.contains("刚刚又") }, "\(toasts.messages)")
-        XCTAssertFalse(toasts.messages.contains { $0.contains("文件权限") }, "不是权限问题，不能复用写入失败的提示")
+        XCTAssertFalse(toasts.messages.contains { $0.contains("磁盘空间或权限") }, "不是权限问题，不能复用写入失败的提示")
         await session.discardAndCloseDocument()
     }
 
@@ -1837,7 +1837,7 @@ extension DocumentSessionTests {
         XCTAssertTrue(session.hasExternalConflict)
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "外部二\n")
         XCTAssertTrue(
-            toasts.contains("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。"),
+            toasts.contains("磁盘上的文稿刚刚又有更改，未覆盖，请重新选择要保留的版本"),
             "保留我的版本撞上外部更新时应给轻提示，实际：\(toasts)"
         )
         await session.discardAndCloseDocument()

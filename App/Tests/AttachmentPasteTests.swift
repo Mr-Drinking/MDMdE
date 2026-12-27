@@ -242,7 +242,7 @@ final class AttachmentPasteTests: XCTestCase {
         app.session.hasExternalConflict = true
         held.signal()
         try await waitUntil { app.win.toastMessage != nil }
-        XCTAssertEqual(app.win.toastMessage, "文稿暂时无法编辑，未粘贴图片。")
+        XCTAssertEqual(app.win.toastMessage, "文稿暂时无法编辑，未粘贴图片")
         XCTAssertEqual(app.attachments, [])
         XCTAssertEqual(app.session.currentText, Self.body)
         try await waitUntil { !app.session.hasPendingAttachments }
@@ -266,7 +266,7 @@ final class AttachmentPasteTests: XCTestCase {
         }
         app.paste()
         try await waitUntil { app.win.toastMessage != nil }
-        XCTAssertEqual(app.win.toastMessage, "图片已存入附件文件夹，但无法插入文稿。")
+        XCTAssertEqual(app.win.toastMessage, "图片已存入附件文件夹，但无法插入文稿")
         XCTAssertEqual(app.attachments.count, 1)
         XCTAssertEqual(app.session.currentText, Self.body)
         XCTAssertFalse(app.session.hasPendingAttachments)
@@ -301,7 +301,7 @@ final class AttachmentPasteTests: XCTestCase {
         app.paste()
         app.session.hasExternalConflict = true
         try await waitUntil { app.win.toastMessage != nil }
-        XCTAssertEqual(app.win.toastMessage, "文稿暂时无法编辑，未粘贴图片。")
+        XCTAssertEqual(app.win.toastMessage, "文稿暂时无法编辑，未粘贴图片")
         XCTAssertEqual(app.attachments, [])
         XCTAssertEqual(app.session.currentText, Self.body)
         app.session.hasExternalConflict = false
@@ -321,7 +321,7 @@ final class AttachmentPasteTests: XCTestCase {
         app.win.toastMessage = nil
         item.finishReading()
         try await waitUntil { app.win.toastMessage != nil }
-        XCTAssertEqual(app.win.toastMessage, "文稿暂时无法编辑，未粘贴图片。")
+        XCTAssertEqual(app.win.toastMessage, "文稿暂时无法编辑，未粘贴图片")
         XCTAssertEqual(app.attachments, [])
         XCTAssertTrue(item.hasNoResult)
         XCTAssertEqual(try String(contentsOf: renamed, encoding: .utf8), Self.body + "\n")
@@ -339,7 +339,7 @@ final class AttachmentPasteTests: XCTestCase {
         try FileManager.default.moveItem(at: app.folder, to: app.root.appending(path: "挪走"))
         held.signal()
         try await waitUntil { app.win.toastMessage != nil }
-        XCTAssertEqual(app.win.toastMessage, "无法将附件保存到文件夹，请检查写入权限和可用空间。")
+        XCTAssertEqual(app.win.toastMessage, "无法将附件保存到文件夹，请检查磁盘空间或权限后重试")
         XCTAssertFalse(FileManager.default.fileExists(atPath: app.folder.path), "原址又冒出了文件夹")
         XCTAssertEqual(app.session.currentText, Self.body)
         await app.session.discardAndCloseDocument()

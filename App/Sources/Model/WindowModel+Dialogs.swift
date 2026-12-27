@@ -210,9 +210,9 @@ extension WindowModel {
             switch await session.convertToUTF8AndEdit(from: encoding, showing: request.shownText) {
             case .converted: break
             // 关了、断开了、进了冲突的，有别的提示
-            case .outdated: if session.canChooseEncoding { showToast("文稿刚刚有变化，没有转换。请核对文字后重试。") }
-            case .unreadable: showToast("无法读取原文件，请稍后重试。")
-            case .copyFailed: showToast("无法另存原件，没有转换。请检查磁盘空间或权限后重试。")
+            case .outdated: if session.canChooseEncoding { showToast("文稿刚刚有更改，未转换，请核对文字后重试") }
+            case .unreadable: showToast("无法读取原文件，请稍后重试")
+            case .copyFailed: showToast("无法另存原文件，未转换，请检查磁盘空间或权限后重试")
             }
         }
     }
@@ -257,7 +257,7 @@ extension WindowModel {
     /// 横幅换成了冲突、原文件不可用的，就不是空间和权限的事，不说。
     func retrySaving(_ id: SessionID, for noticeID: UUID) async {
         guard let session = sessions.session(id: id), await !session.flushSaveIfNeeded(), notice?.id == noticeID else { return }
-        showToast("仍然无法保存，请检查磁盘空间或权限。")
+        showToast("仍然无法保存，请检查磁盘空间或权限后重试")
     }
 
     /// 弹窗弹在哪个场景。共享表单开着的时候先等着，界面还没搭起来时没有。
@@ -331,7 +331,7 @@ extension WindowModel {
             if keepsUnsavedClose, !destinationIsGone, case .unsavedClose = dialog { return false }
             return dialog.asksAbout(isAffected)
         }
-        if destinationIsGone { showToast("目标文稿已更改或移动，请重新打开。") }
+        if destinationIsGone { showToast("目标文稿已更改或移动，请重新打开") }
     }
 
     func rewriteDialogs(_ rewritten: (String) -> String?) {

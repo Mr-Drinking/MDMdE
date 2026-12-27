@@ -266,7 +266,7 @@ extension WindowModel {
 
     private static func missingDocumentsNotice(_ names: [String]) -> String? {
         guard !names.isEmpty else { return nil }
-        return "上次打开的文稿已移动或删除：\(Set(names).sorted().prefix(2).joined(separator: "、"))。"
+        return "找不到上次打开的\(Set(names).sorted().prefix(2).map { "“\($0)”" }.joined())，可能已被移动或删除"
     }
 
     // MARK: 存取上次的标签页

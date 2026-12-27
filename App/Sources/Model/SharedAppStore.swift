@@ -836,8 +836,8 @@ final class SharedAppStore {
         let names = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0).map { WorkspacePath.name(of: $0.logicalPath) } }
         guard let first = names.first, let win = activeWindowForIncomingURL() else { return }
         win.showToast(names.count == 1
-            ? "暂时无法从iCloud载入“\(first)”，请稍后重试。"
-            : "暂时无法从iCloud载入\(names.count)篇文稿，请稍后重试。")
+            ? "暂时无法从iCloud载入“\(first)”，请稍后重试"
+            : "暂时无法从iCloud载入\(names.count)篇文稿，请稍后重试")
     }
 
     /// 冻结期间到的同步状态没有套上，解冻后补一次。同步服务里存的总是这次连接的最新一份。

@@ -17,7 +17,7 @@ final class WorkspaceScreen {
     let swipe = PageSwipe()
     /// 点进一页、按按钮退回来的过场
     let push = PagePush()
-    /// 顶栏此刻占多高，往下翻时会收矮。轻提示排在它下面。不参与观察：滚动时它逐帧在变
+    /// 顶栏此刻占多高，往下翻时会收矮。滚动条从它下面开始。不参与观察：滚动时它逐帧在变
     @ObservationIgnored var topChromeHeight: CGFloat = 0
     /// 滚动条的上端离页面顶边多远：贴着顶栏此刻的下沿，有横幅时在横幅下面。同样逐帧在变（`WindowModel.moveScrollIndicators`）
     @ObservationIgnored var indicatorTop: CGFloat = 0

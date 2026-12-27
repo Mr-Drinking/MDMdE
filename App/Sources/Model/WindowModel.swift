@@ -668,7 +668,7 @@ final class WindowModel {
         case .connectingICloud:
             showToast("正在连接iCloud，请稍候…")
         case .iCloudUnavailable:
-            showToast("iCloud不可用，无法打开“\(name)”。")
+            showToast("iCloud不可用，无法打开“\(name)”")
         case .missing:
             showToast(Self.missingMessage(for: path))
         }
@@ -868,7 +868,7 @@ extension WindowModel {
         _ path: String, sourceView: UIView? = nil, documentURL: (() -> URL?)? = nil
     ) {
         guard !isPresentingShareSheet else {
-            if !isShareSheetOnScreen { showToast("上一次共享还在准备，请稍候。") }
+            if !isShareSheetOnScreen { showToast("正在准备上一次共享，请稍候…") }
             return
         }
         guard !hasAnyModalPresented else { return }

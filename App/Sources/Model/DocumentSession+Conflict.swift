@@ -25,7 +25,7 @@ extension DocumentSession {
     }
 
     private func reloadDisk() async {
-        guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
+        guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试") else { return }
         let decoded = decode(diskResult.data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let localUnsavedData = unsavedLocalDataForBackup
@@ -35,7 +35,7 @@ extension DocumentSession {
             extraDiskData: nil,
             extraLocalData: localUnsavedData
         ) else {
-            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
+            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试")
             return
         }
         guard isStillResolvable else { return }
@@ -56,18 +56,18 @@ extension DocumentSession {
     private func keepLocal() async {
         // 轮到时才查：排在前面的那次处理可能刚载入了只读的版本
         guard !encoding.isReadOnly else {
-            notifyShowToast("以只读方式打开的文稿无法覆盖原文件，请先“重新载入”或选择其他版本。")
+            notifyShowToast("以只读方式打开的文稿无法覆盖原文件，请轻点“重新载入”或选择其他版本")
             return
         }
         let localText = latestTextSnapshot()
-        guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试。") else { return }
+        guard let diskResult = await readForResolving(orToast: "无法读取磁盘上的版本，请稍后重试") else { return }
         let snapshotVersions = document.unresolvedConflictVersions()
         guard await saveConflictBackups(
             for: copySources(snapshotVersions),
             excludingContents: ConflictContent(editorText: localText),
             extraDiskData: diskResult.data
         ) else {
-            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
+            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试")
             return
         }
         guard isStillResolvable else { return }
@@ -80,11 +80,11 @@ extension DocumentSession {
             onFilesChanged()
         case .diskChanged:
             refreshConflictState()
-            notifyShowToast("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。")
+            notifyShowToast("磁盘上的文稿刚刚又有更改，未覆盖，请重新选择要保留的版本")
         case .failed:
             refreshConflictState()
             // 还在冲突里，存不进的横幅这时不出（冲突横幅占着），这里要说一声
-            if isStillResolvable { notifyShowToast("无法写入原文件，请检查磁盘空间或权限后重试。") }
+            if isStillResolvable { notifyShowToast("无法写入原文件，请检查磁盘空间或权限后重试") }
         }
     }
 
@@ -107,14 +107,14 @@ extension DocumentSession {
     }
 
     private func chooseVersion(at versionURL: URL, replaceItem: @escaping @Sendable (URL) throws -> Void) async {
-        guard let data = await readForResolving(versionURL, orToast: "无法读取所选冲突版本，请稍后重试。")?.data else { return }
+        guard let data = await readForResolving(versionURL, orToast: "无法读取所选版本，请稍后重试")?.data else { return }
         let chosenDecoded = decode(data)
         let snapshotVersions = document.unresolvedConflictVersions()
         let otherVersions = snapshotVersions.filter { $0.url.standardizedFileURL != versionURL.standardizedFileURL }
         let diskResult = await coordinatedReadDataWithModDate()
         guard isStillResolvable else { return }
         if diskResult == nil, files.fileExists(at: document.fileURL) {
-            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
+            notifyShowToast("无法读取磁盘上的版本，请稍后重试")
             return
         }
         let localUnsavedData = unsavedLocalDataForBackup
@@ -125,7 +125,7 @@ extension DocumentSession {
             extraDiskData: diskResult?.data,
             extraLocalData: localUnsavedData
         ) else {
-            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试。")
+            notifyShowToast("无法保存冲突副本，请检查磁盘空间或权限后重试")
             return
         }
 
@@ -167,13 +167,13 @@ extension DocumentSession {
             writtenModDate = modDate
         case .diskChanged:
             // 不是权限问题，不复用写入失败的提示。冲突副本已经留了，磁盘上的新版本没动，留在冲突里让用户重新选
-            notifyShowToast("磁盘上的文稿刚刚又被改过，没有覆盖，请重新选择要保留的版本。")
+            notifyShowToast("磁盘上的文稿刚刚又有更改，未覆盖，请重新选择要保留的版本")
             return
         case .unreadable:
-            notifyShowToast("无法读取磁盘上的版本，请稍后重试。")
+            notifyShowToast("无法读取磁盘上的版本，请稍后重试")
             return
         case .failed:
-            notifyShowToast("无法写入所选版本，请检查文件权限后重试。")
+            notifyShowToast("无法写入所选版本，请检查磁盘空间或权限后重试")
             return
         }
 

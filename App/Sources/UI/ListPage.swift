@@ -64,8 +64,7 @@ final class ListPageController: UIHostingController<AnyView> {
 
     /// 系统的列表底下是它。还没生成时为 nil。
     var list: UICollectionView? {
-        func find(in view: UIView) -> UICollectionView? { view as? UICollectionView ?? view.subviews.lazy.compactMap(find).first }
-        if knownList?.window == nil { knownList = find(in: view) }
+        if knownList?.window == nil { knownList = view.firstInTree { $0 as? UICollectionView } }
         return knownList
     }
 

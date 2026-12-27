@@ -170,10 +170,7 @@ final class WindowDialogPresentationTests: XCTestCase {
     func testTheControlBarCannotStretchThePanel() async throws {
         try await launch()
         let panel = try XCTUnwrap(chain.last)
-        func probe(in view: UIView) -> UIView? {
-            view is ContainerCornerRadiusReader.ProbeView ? view : view.subviews.lazy.compactMap(probe).first
-        }
-        let content = try XCTUnwrap(probe(in: panel.view))
+        let content = try XCTUnwrap(panel.view.firstInTree { $0 as? ContainerCornerRadiusReader.ProbeView })
         // 不真弹键盘，直接加安全区：没盖住，盖住一截，整块盖住
         for covered in [0, 30, 60, 250] as [CGFloat] {
             panel.additionalSafeAreaInsets.bottom = covered

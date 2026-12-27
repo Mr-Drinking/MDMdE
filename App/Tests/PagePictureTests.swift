@@ -371,7 +371,8 @@ final class PagePictureTests: SwipeTestCase {
         try await waitUntil { text.window != nil && app.push.ride == nil }
         XCTAssertEqual(app.swipe.cover, 1, "预览还没排好")
         XCTAssertTrue(text.becomeFirstResponder())
-        try await waitUntil("撤掉", timeout: 1) { !app.swipe.isActive }
+        XCTAssertEqual(app.swipe.cover, 0, "当场就撤")
+        try await waitUntil("撤掉") { !app.swipe.isActive }
         text.resignFirstResponder()
     }
 
@@ -478,11 +479,8 @@ final class PagePictureTests: SwipeTestCase {
 
     /// 盖着真页面的那一张，不在屏幕上为 nil。
     private func picture(in app: App) -> UIImageView? {
-        func find(_ view: UIView) -> UIImageView? {
-            if let image = view as? UIImageView, let shown = image.image, shown === app.swipe.covering?.shown.picture?.image { return image }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        return find(app.window)
+        guard let shown = app.swipe.covering?.shown.picture?.image else { return nil }
+        return app.window.firstInTree { view in (view as? UIImageView).flatMap { $0.image === shown ? $0 : nil } }
     }
 
     /// 换一页，等它画好、停稳。

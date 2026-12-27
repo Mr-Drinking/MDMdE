@@ -1295,10 +1295,7 @@ final class EditorInteractionTests: XCTestCase {
     func testBulletButtonGoesTwoLevelsDeepThenBack() throws {
         let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
         defer { close() }
-        func button(in view: UIView) -> UIButton? {
-            (view as? UIButton).flatMap { $0.accessibilityLabel == "项目符号列表" ? $0 : nil } ?? view.subviews.lazy.compactMap(button).first
-        }
-        let bullet = try XCTUnwrap(view.inputAccessoryView.flatMap(button))
+        let bullet = try XCTUnwrap(view.inputAccessoryView?.button("项目符号列表"))
         editor.loadDocumentText("甲\n乙丙", restoreCaret: 3)
         for expected in ["甲\n- 乙|丙", "甲\n  - 乙|丙", "甲\n乙|丙", "甲\n- 乙|丙"] {
             bullet.performPrimaryAction()
@@ -1316,12 +1313,9 @@ final class EditorInteractionTests: XCTestCase {
     func testGreyPredictionDoesNotTurnOffTheFormatBar() throws {
         let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
         defer { close() }
-        func button(_ label: String, in view: UIView) -> UIButton? {
-            (view as? UIButton).flatMap { $0.accessibilityLabel == label ? $0 : nil } ?? view.subviews.lazy.compactMap { button(label, in: $0) }.first
-        }
         let bar = try XCTUnwrap(view.inputAccessoryView)
         for (label, before, after, caret) in [("添加链接", "[very mu]()", "[very mu]()", 10), ("粗体", "very mu", "very mu****", 9), ("项目符号列表", "very mu", "- very mu", 9)] {
-            let button = try XCTUnwrap(button(label, in: bar)), typed = (before as NSString).range(of: "mu").upperBound
+            let button = try XCTUnwrap(bar.button(label)), typed = (before as NSString).range(of: "mu").upperBound
             editor.loadDocumentText(before, restoreCaret: typed)
             view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
             XCTAssertNotNil(view.markedTextRange, "前提：灰字在")
@@ -1331,7 +1325,7 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertEqual(view.primarySelectedRange, NSRange(location: caret, length: 0), label)
             XCTAssertNil(view.markedTextRange, label)
         }
-        let undo = try XCTUnwrap(button("撤销", in: bar))
+        let undo = try XCTUnwrap(bar.button("撤销"))
         editor.loadDocumentText("甲", restoreCaret: 1)
         view.insertText("very mu")
         view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
@@ -1356,7 +1350,7 @@ final class EditorInteractionTests: XCTestCase {
         editor.loadDocumentText("甲", restoreCaret: 1)
         for (letters, selected) in [("pin", NSRange(location: 3, length: 0)), ("今日は", NSRange(location: 0, length: 2))] {
             view.setMarkedText(letters, selectedRange: selected)
-            XCTAssertFalse(try XCTUnwrap(button("粗体", in: bar)).isEnabled, letters)
+            XCTAssertFalse(try XCTUnwrap(bar.button("粗体")).isEnabled, letters)
             view.toggleBoldface(nil)
             XCTAssertEqual(view.text, "甲" + letters, "⌘B也不动它")
             view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))

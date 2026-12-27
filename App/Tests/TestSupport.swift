@@ -72,6 +72,9 @@ extension UserDefaults {
 }
 
 extension UIView {
+    /// 里面头一个叫这个名字的按钮。
+    func button(_ label: String) -> UIButton? { firstInTree { view in (view as? UIButton).flatMap { $0.accessibilityLabel == label ? $0 : nil } } }
+
     /// 屏幕上此刻画着多少点查找气泡的那种黄。系统画的气泡问不到，只能看画面。
     var highlightedPoints: Int { countPoints { $0 > 200 && $1 > 170 && $2 < 90 } }
 

@@ -20,6 +20,8 @@
   要么按模型直接算出来，要么传闭包、用到时再取（`GFMPreviewWebView.initialLine`）。
 - `UIColor`的动态取色闭包要标`@Sendable`。App目标默认隔离为`MainActor`，不标就算主线程的；SwiftUI放动画时会在它自己的渲染线程上取色，运行时一核对隔离就当场闪退
   （`_swift_task_checkIsolatedSwift`，长按标签条的一格就会，iOS 27.3模拟器）。只在UIKit里用的也一样标（`EditorPreferences`，`testColorsResolveOffTheMainThread`）。
+- 在视图树里递归找东西，不要写`view.subviews.lazy.compactMap(find).first`：惰性的`compactMap`为了挑出头一个先算一遍，取它的值时又算一遍，套在递归里每深一层就多算一倍。
+  找得浅、找不到时都看不出来。地址栏里打着字转屏，要从窗口往里找第十八层的输入框，这样写翻了176万次，主线程卡一秒上下（iOS 27.3模拟器，调试构建；优化过的约七分之一）。用`UIView.firstInTree`。
 - 长字符串不要当SwiftUI视图的属性。外层每重算一次，SwiftUI就拿新旧两份属性逐个比，字符串用`==`；编辑器交出来的中文串走规范化的慢路，
   11万字比一遍上百毫秒（iOS 27.3模拟器）。顶栏胶囊缩放时每帧都重算，开着预览就一直掉帧。视图里只放版本号和取正文的闭包，用到时再取
   （`GFMPreviewWebView.markdown`）；版本号要在`body`里读，不然改了字不刷新。

@@ -673,10 +673,7 @@ final class EscapableTextField: UITextField {
             }
             onMoveToWindow?()
         } else if let old = windowLeftWithFocus {
-            func find(in view: UIView) -> EscapableTextField? {
-                view as? EscapableTextField ?? view.subviews.lazy.compactMap(find).first
-            }
-            if let next = find(in: old) { next.becomeFirstResponder() } else {
+            if let next = old.firstInTree({ $0 as? EscapableTextField }) { next.becomeFirstResponder() } else {
                 Self.windowAwaitingField = old
                 DispatchQueue.main.async { Self.windowAwaitingField = nil }
             }

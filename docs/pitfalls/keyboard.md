@@ -68,3 +68,5 @@
 - 系统的弹出框自己也躲键盘，连格式条一起算，要离16点。不带箭头、自己算位置的，离得比这近就会被它往上挪，压住正在写的那一行
   （iOS 27.3模拟器，`EditorViewController.completionSurroundings`）。iPad上只剩格式条、底下还叠着系统的快捷栏时，它躲得更远，多44点，弹出途中还会变。
   所以弹出来以后要读它真的摆在哪（`frameOfPresentedViewInContainerView`，`present`刚调完时还是零，要到过渡协调器里读），压住了就照它留的再摆一次（`LinkCompletionModule.arrange`）。
+- 进程里头一次弹键盘，主线程要卡0.8到0.9秒，空白窗口里放一个`UITextView`也这样，之后再弹只要几十毫秒（iOS 27.3的iPhone、iPad模拟器，调试构建；真机**未验证**）。点进编辑区时起的动画会跟着晚。
+  用例里别拿「一秒以内」去等点进编辑区以后的事，量到的是系统的键盘；要查是不是当场做的，看状态当场变没变（`testTypingTakesThePictureAway`）。

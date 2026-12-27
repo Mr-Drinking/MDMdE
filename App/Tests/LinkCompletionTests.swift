@@ -145,10 +145,7 @@ final class LinkCompletionTests: XCTestCase {
     func testTheLinkButtonWalksThroughTheLink() async throws {
         let shown = try await show("见|。")
         defer { shown.close() }
-        func button(in view: UIView) -> UIButton? {
-            (view as? UIButton).flatMap { $0.accessibilityLabel == "添加链接" ? $0 : nil } ?? view.subviews.lazy.compactMap(button).first
-        }
-        let link = try XCTUnwrap(shown.view.inputAccessoryView.flatMap(button))
+        let link = try XCTUnwrap(shown.view.inputAccessoryView?.button("添加链接"))
         func tap() { link.performPrimaryAction() }
         tap()
         XCTAssertEqual(shown.text, "见[|]()。")

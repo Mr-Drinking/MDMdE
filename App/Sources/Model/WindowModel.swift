@@ -119,15 +119,15 @@ final class WindowModel {
     }
 
     func displayPath(of path: String) -> String {
-        store.displayPath(of: path)
+        WorkspacePath.displayPath(of: path)
     }
 
     func displayParent(of path: String) -> String {
-        store.displayParent(of: path)
+        WorkspacePath.displayParent(of: path)
     }
 
     func copyablePath(of path: String) -> String {
-        WorkspacePath.copyablePath(of: path, in: store.displayScope(for: path), style: copyPathStyle)
+        WorkspacePath.copyablePath(of: path, style: copyPathStyle)
     }
     var expanded: Set<String> {
         get { shared.expanded }

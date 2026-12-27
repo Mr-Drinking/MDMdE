@@ -494,7 +494,7 @@ final class LinkCompletionTests: XCTestCase {
 
     private func makeApp(_ env: FolderEnvironment, cloud: URL? = nil, gate: DownloadGate? = nil) -> (shared: SharedAppStore, window: WindowModel) {
         let store = WorkspaceStore(
-            defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud, localDevicePrefix: "iPhone",
+            defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud, localDeviceName: "iPhone",
             trashItem: { try FileManager.default.removeItem(at: $0) },
             downloadUbiquitousItem: { url, placeholder in
                 guard let gate else { throw CancellationError() }

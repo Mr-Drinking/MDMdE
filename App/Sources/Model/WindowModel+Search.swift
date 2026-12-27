@@ -25,7 +25,6 @@ extension WindowModel {
             workspaceNames: store.workspaces.map(\.name),
             documents: store.files,
             folders: store.folders,
-            workspaceScopes: store.workspaceDisplayScopes(),
             settings: settingsMap
         )
     }
@@ -37,8 +36,7 @@ extension WindowModel {
             defaultWorkspace: defaultWorkspace,
             workspaceNames: store.workspaces.map(\.name),
             documents: store.files,
-            folders: store.folders,
-            workspaceScopes: store.workspaceDisplayScopes()
+            folders: store.folders
         )
     }
 
@@ -47,7 +45,7 @@ extension WindowModel {
         let input = AddressInput(query)
         let files: [String]
         switch input.place {
-        case .files(let scope)?: files = store.allFilesSorted.filter { store.displayScope(for: $0) == scope }
+        case .files(let scope)?: files = store.allFilesSorted.filter { WorkspacePath.displayScope(of: $0) == scope }
         case .settings?: return []
         case nil:
             guard !input.path.isEmpty else { return [] }

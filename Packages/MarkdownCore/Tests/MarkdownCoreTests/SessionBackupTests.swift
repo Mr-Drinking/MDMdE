@@ -621,7 +621,7 @@ extension SessionBackupTests {
             BackupOrigin(url: url, fileID: "1", account: inICloud ? account : nil, generation: inICloud ? generation : nil)
         }
         let others: [(path: String, was: Bool, is: Bool, detached: Bool)] = [
-            ("Device:资料/备份.md", false, false, false), ("iCloud:备份.md", true, true, false), ("iCloud:备份.md", false, false, false),
+            ("External:资料/备份.md", false, false, false), ("iCloud:备份.md", true, true, false), ("iCloud:备份.md", false, false, false),
             ("备份.md", true, true, false), ("备份.md", true, false, false), ("备份.md", false, true, false),
             ("备份.md", false, false, true),
         ]

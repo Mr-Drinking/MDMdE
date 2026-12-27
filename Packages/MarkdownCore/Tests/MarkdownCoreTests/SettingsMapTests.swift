@@ -7,14 +7,19 @@ import XCTest
 
 /// 设置的层级、名字和路径（`Settings://附件/斟酌笔记`）。
 final class SettingsMapTests: XCTestCase {
-    private let local = AssetFolderTarget.folder(UUID()), cloud = AssetFolderTarget.folder(UUID()), device = AssetFolderTarget.folder(UUID())
+    private let local = AssetFolderTarget.folder(UUID()), cloud = AssetFolderTarget.folder(UUID()), external = AssetFolderTarget.folder(UUID())
+    private let namedLikeRoot = AssetFolderTarget.folder(UUID()), upper = AssetFolderTarget.folder(UUID()), lower = AssetFolderTarget.folder(UUID())
     private var map: SettingsMap {
         SettingsMap(
             folders: [
-                .init(target: .localRoot, name: "本地工作区根目录", section: "本地工作区"),
+                .init(target: .localRoot, name: "根目录", section: "本地工作区"),
                 .init(target: local, name: "斟酌笔记", section: "本地工作区"),
+                .init(target: upper, name: "Notes", section: "本地工作区"),
+                .init(target: .iCloudRoot, name: "根目录", section: "iCloud工作区"),
                 .init(target: cloud, name: "斟酌笔记", section: "iCloud工作区"),
-                .init(target: device, name: "资料", section: "我的iPhone"),
+                .init(target: lower, name: "notes", section: "iCloud工作区"),
+                .init(target: namedLikeRoot, name: "本地工作区根目录", section: "iCloud工作区"),
+                .init(target: external, name: "资料", section: "我的iPhone"),
             ],
             components: [
                 ("@braintree/sanitize-url@7.1.1", "@braintree/sanitize-url"), ("d3-array@2.12.1", "d3-array"), ("d3-array@3.2.4", "d3-array"),
@@ -28,10 +33,15 @@ final class SettingsMapTests: XCTestCase {
             (.main, "Settings://"),
             (.navigationButtons, "Settings://返回和前进按钮"),
             (.attachments, "Settings://附件"),
-            (.assetFolder(device), "Settings://附件/资料"),
-            // 本地、iCloud 各有一个同名的，写上在哪一节才分得开
+            (.assetFolder(external), "Settings://附件/资料"),
+            // 本地、iCloud 各有一个同名的，写上在哪一节才分得开；根目录总写上
             (.assetFolder(local), "Settings://附件/斟酌笔记（本地工作区）"),
             (.assetFolder(cloud), "Settings://附件/斟酌笔记（iCloud工作区）"),
+            (.assetFolder(.localRoot), "Settings://附件/本地工作区根目录"),
+            (.assetFolder(.iCloudRoot), "Settings://附件/iCloud工作区根目录"),
+            (.assetFolder(namedLikeRoot), "Settings://附件/本地工作区根目录（iCloud工作区）"),
+            (.assetFolder(upper), "Settings://附件/Notes（本地工作区）"),
+            (.assetFolder(lower), "Settings://附件/notes（iCloud工作区）"),
             (.legalText(.gpl), "Settings://关于斟酌/法律信息/GPL-3.0"),
             (.component("@braintree/sanitize-url@7.1.1"), "Settings://关于斟酌/法律信息/第三方组件/@braintree/sanitize-url"),
             (.component("d3-array@2.12.1"), "Settings://关于斟酌/法律信息/第三方组件/d3-array@2.12.1"),
@@ -83,8 +93,9 @@ final class SettingsMapTests: XCTestCase {
         XCTAssertEqual(map.search(""), map.all)
         XCTAssertEqual(map.search("gpl"), [.legalText(.gpl)])
         XCTAssertEqual(map.search("附件").prefix(1), [.attachments], "名字对得上的在前")
-        XCTAssertEqual(Set(map.search("附件")), [.attachments, .assetFolder(.localRoot), .assetFolder(local), .assetFolder(cloud), .assetFolder(device)])
-        XCTAssertEqual(map.search("附件/资料"), [.assetFolder(device)])
+        XCTAssertEqual(Set(map.search("附件")), Set([.attachments] + map.children(of: .attachments)))
+        XCTAssertEqual(map.children(of: .attachments).count, 8)
+        XCTAssertEqual(map.search("附件/资料"), [.assetFolder(external)])
         XCTAssertEqual(map.search("settings"), [], "开头不算在路径里")
     }
 }

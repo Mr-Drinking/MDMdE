@@ -119,7 +119,7 @@ final class ICloudSyncTests: XCTestCase {
             defaults: env.defaults,
             documentsDirectoryURL: env.localDocs,
             iCloudDocumentsDirectoryURL: env.iCloudDocs,
-            localDevicePrefix: "iPhone"
+            localDeviceName: "iPhone"
         )
 
         let localDiary = try XCTUnwrap(store.workspace(named: "日记"))
@@ -136,7 +136,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(localGit.isGitRepository)
 
         // iCloud 容器使用 `iCloud:` 内部作用域隔离，归属「iCloud工作区」，展示名不再追加「 2」；
-        // 根目录散文稿不再包进虚拟「斟酌（根目录）」文件夹，而是直接扁平列在对应分区下方
+        // 根目录散文稿直接扁平列在对应分区下方
         XCTAssertEqual(iCloudDiary.section, .iCloud)
         XCTAssertTrue(iCloudDiary.isICloud)
         XCTAssertEqual(iCloudDiary.origin, .iCloudDocumentsFolder)
@@ -145,29 +145,29 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(iCloudProject.displayName, "项目")
         XCTAssertEqual(store.rootLooseFiles(in: .iCloud), ["iCloud:草稿.md"])
         XCTAssertTrue(store.isRootLooseFile("iCloud:草稿.md"))
-        XCTAssertEqual(store.displayPath(of: "iCloud:草稿.md"), "iCloud://草稿.md")
-        XCTAssertEqual(store.displayParent(of: "iCloud:草稿.md"), "iCloud://")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "iCloud:草稿.md"), "iCloud://草稿.md")
+        XCTAssertEqual(WorkspacePath.displayParent(of: "iCloud:草稿.md"), "iCloud://")
 
-        // 挂载一个工作区外的本机 Git 文件夹：独立归属「我的iPhone」（内部作用域 Device:，写成 External://）
+        // 挂载一个工作区外的本机 Git 文件夹：独立归属「我的iPhone」（内部作用域 External:，写成 External://）
         let externalRepo = env.root.appending(path: "ExternalRepo", directoryHint: .isDirectory)
         try fm.createDirectory(at: externalRepo.appending(path: ".git", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("# External\n".utf8).write(to: externalRepo.appending(path: "GUIDE.md"))
         let mountedExternal = try await store.mountExternalFolder(url: externalRepo)
-        XCTAssertEqual(mountedExternal.section, .device)
-        XCTAssertTrue(WorkspacePath.isDeviceScopePath(mountedExternal.name))
+        XCTAssertEqual(mountedExternal.section, .external)
+        XCTAssertTrue(WorkspacePath.isExternalScopePath(mountedExternal.name))
         XCTAssertTrue(mountedExternal.isGitRepository)
 
         XCTAssertTrue(store.isFile("iCloud:日记/今天.md"))
         XCTAssertTrue(store.isFile("iCloud:草稿.md"))
 
         // 写全的路径：本地工作区为 Local://，iCloud工作区为 iCloud://，外部文件夹为 External://
-        XCTAssertEqual(store.displayPath(of: "日记"), "Local://日记")
-        XCTAssertEqual(store.displayPath(of: "代码/README.md"), "Local://代码/README.md")
-        XCTAssertEqual(store.displayPath(of: "iCloud:日记/今天.md"), "iCloud://日记/今天.md")
-        XCTAssertEqual(store.displayParent(of: "iCloud:日记/今天.md"), "iCloud://日记")
-        XCTAssertEqual(store.displayParent(of: "iCloud:日记"), "iCloud://")
-        XCTAssertEqual(store.displayPath(of: "\(mountedExternal.name)/GUIDE.md"), "External://ExternalRepo/GUIDE.md")
-        XCTAssertEqual(store.displayParent(of: mountedExternal.name), "External://")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "日记"), "Local://日记")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "代码/README.md"), "Local://代码/README.md")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "iCloud:日记/今天.md"), "iCloud://日记/今天.md")
+        XCTAssertEqual(WorkspacePath.displayParent(of: "iCloud:日记/今天.md"), "iCloud://日记")
+        XCTAssertEqual(WorkspacePath.displayParent(of: "iCloud:日记"), "iCloud://")
+        XCTAssertEqual(WorkspacePath.displayPath(of: "\(mountedExternal.name)/GUIDE.md"), "External://ExternalRepo/GUIDE.md")
+        XCTAssertEqual(WorkspacePath.displayParent(of: mountedExternal.name), "External://")
 
         // 拷贝路径设置：相对路径 vs 绝对路径；地址栏胶囊显示相对路径，点进去编辑显示绝对路径
         let shared = SharedAppStore(store: store, defaults: env.defaults)
@@ -192,7 +192,7 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertEqual(win.resolvePath(win.displayPath(of: path)), .document(path))
             XCTAssertEqual(win.resolvePath(WorkspacePath.stripScopePrefix(path)), .document(path))
         }
-        XCTAssertEqual(Set(win.searchFiles("iCloud://")), store.files.filter { store.displayScope(for: $0) == .iCloud })
+        XCTAssertEqual(Set(win.searchFiles("iCloud://")), store.files.filter(WorkspacePath.isICloudContainerPath))
         XCTAssertEqual(win.searchFiles("External://guide"), ["\(mountedExternal.name)/GUIDE.md"])
         XCTAssertEqual(win.searchFiles("Local://guide"), [])
         XCTAssertEqual(win.searchFiles("日记/今天"), ["iCloud:日记/今天.md"])

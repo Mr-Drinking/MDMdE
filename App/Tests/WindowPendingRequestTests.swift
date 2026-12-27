@@ -190,7 +190,7 @@ final class WindowPendingRequestTests: XCTestCase {
         try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
         first.mountFolder(url: replacement, replacingWorkspaceID: sources[0].id)
         let bNew = c
-        let cNew = "\(WorkspacePath.deviceLogicalRoot(forFolderName: "Notes 3"))/共同文件名.md"
+        let cNew = "\(WorkspacePath.externalLogicalRoot(forFolderName: "Notes 3"))/共同文件名.md"
         try await waitUntil { store.isFile(cNew) }
         try await waitUntil { cSession.logicalPath == cNew || bSession.isDetached }
         XCTAssertFalse(bSession.isDetached || cSession.isDetached)

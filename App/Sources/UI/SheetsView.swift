@@ -217,17 +217,17 @@ struct MovePickerSheet: View {
         candidateFolders.filter { model.store.isInICloudWorkspace($0) }
     }
 
-    private var deviceFolders: [String] {
+    private var externalFolders: [String] {
         candidateFolders.filter { folder in
             let root = WorkspacePath.workspace(of: folder)
-            return model.store.workspace(named: root)?.section == .device
+            return model.store.workspace(named: root)?.section == .external
         }
     }
 
     private var canMoveToLocalRoot: Bool {
         !request.paths.contains { moving in
             !WorkspacePath.isICloudContainerPath(moving)
-                && !WorkspacePath.isDeviceScopePath(moving)
+                && !WorkspacePath.isExternalScopePath(moving)
                 && WorkspacePath.parent(of: moving).isEmpty
         }
     }
@@ -294,9 +294,9 @@ struct MovePickerSheet: View {
                     }
                 }
 
-                if !deviceFolders.isEmpty {
-                    Section(WorkspaceSection.device.sectionTitle(localDeviceName: model.store.localDevicePrefix)) {
-                        ForEach(deviceFolders, id: \.self) { folder in
+                if !externalFolders.isEmpty {
+                    Section(WorkspaceSection.external.sectionTitle(localDeviceName: model.store.localDeviceName)) {
+                        ForEach(externalFolders, id: \.self) { folder in
                             folderRow(folder)
                         }
                     }

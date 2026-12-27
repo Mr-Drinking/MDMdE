@@ -132,7 +132,7 @@ extension WindowModel {
         dismissDialogs(about: matches)
         dismissDocumentDialogs(where: matches)
         // 整个外部文件夹移除了：没有要存的字的旧页也不留，它的名字马上可能归了后面的同名文件夹，留着就会变成那边的文稿
-        let isWholeExternalFolder = WorkspacePath.isDeviceScopePath(prefix) && WorkspacePath.workspace(of: prefix) == prefix
+        let isWholeExternalFolder = WorkspacePath.isExternalScopePath(prefix) && WorkspacePath.workspace(of: prefix) == prefix
         removeDocumentsFromTabs(keepingCleanOldPages: !isWholeExternalFolder, where: matches)
         recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: matches)
         if let sheet = activeSheet, sheetMatches(sheet, predicate: matches) { activeSheet = nil }
@@ -225,7 +225,7 @@ extension WindowModel {
             let keepsPage = existingSession(for: tabs[i]) != nil || tabs[i].documentPath.map(keepsCurrentPage) == true
             updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepsPage) { path in
                 guard isMissing(path) else { return false }
-                if WorkspacePath.isDeviceScopePath(path) { missingNames.append(WorkspacePath.name(of: path)) }
+                if WorkspacePath.isExternalScopePath(path) { missingNames.append(WorkspacePath.name(of: path)) }
                 return true
             }
             // 「前进」栈里还有文件夹
@@ -320,7 +320,7 @@ extension WindowModel {
         let notice: String?
     }
 
-    /// 读出上次存下的标签页：旧版本的路径换成现在的，找不到的文稿换成起始页，「最近关闭」里失效的去掉。
+    /// 读出上次存下的标签页：找不到的文稿换成起始页，「最近关闭」里失效的去掉。
     /// 只读偏好和工作区，不改窗口的状态；没存过、存下来的一个标签页都没有时返回 nil。
     static func savedTabs(in defaults: UserDefaults, store: WorkspaceStore) -> SavedTabs? {
         guard let data = defaults.data(forKey: Self.tabsKey),
@@ -331,8 +331,7 @@ extension WindowModel {
         var missingNames: [String] = []
         let rewritten = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
-            copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
-            // 「前进」栈只换写法，里面找不到的路径留着，到用的时候再看（`tapForward`）
+            // 「前进」栈里找不到的路径留着，到用的时候再看（`tapForward`）
             copy.replaceDocumentsWithStartPage { p in
                 if store.isFile(p) || store.mayStillExist(p) { return false }
                 missingNames.append(WorkspacePath.name(of: p))
@@ -354,10 +353,8 @@ extension WindowModel {
             var kept: [BrowserTab] = []
             // 从最早的记起。设置存下来都是第一级，几个并成一个；旧版本认不得的页读成起始页，不留
             for tab in closed.reversed() {
-                var copy = tab
-                copy.rewriteDocumentPaths { store.migrateLegacyLogicalPath($0) }
-                if let p = copy.documentPath, !store.isFile(p), !store.mayStillExist(p) { continue }
-                kept.recordClosed(copy)
+                if let p = tab.documentPath, !store.isFile(p), !store.mayStillExist(p) { continue }
+                kept.recordClosed(tab)
             }
             recentlyClosed = kept
         }

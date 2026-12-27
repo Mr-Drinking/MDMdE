@@ -6,12 +6,12 @@
 //   · 默认工作区放在 App 自己的文稿目录（Documents/斟酌笔记），在系统「文件」App 可直接看到；
 //   · 外部文件夹用安全书签原地挂载，工作区以外的单个文件导入默认新建位置；
 //   · 新建、改名、移动、拷贝和永久删除经 NSFileCoordinator；移入「最近删除」由系统自行协调；
-//   · 枚举与旧中文设置兼容迁移，且书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
+//   · 书签暂时失效时保留用户收藏/最近/标签页并引导重新授权。
 //
 // 这个文件放存储属性、生命周期，和所有会改这些状态的操作：扫描结果的套用、工作区列表的合成、外部文件夹的挂载与卸载、
 // 附件设置与根文件夹的身份、iCloud 容器状态与按需下载。其余按职责放在扩展里（修复重构计划 3D）：
 //   · WorkspaceStoreTypes.swift：分区、工作区记录、文件操作的结果和报给用户的错误；
-//   · WorkspaceStore+Queries.swift：按逻辑路径查地址、类型、子项，展示用的路径和名字；
+//   · WorkspaceStore+Queries.swift：按逻辑路径查地址、类型、子项，重新命名、拷贝替换时用的名字；
 //   · WorkspaceStore+ExternalFiles.swift：单文件导入与工作区内文件识别；
 //   · WorkspaceStore+ICloud.swift：专属 iCloud 容器的地址判断、首次初始化，同步状态的查询，批量下载；
 //   · WorkspaceStore+Scanning.swift：扫描磁盘（后台线程上跑的纯函数）；
@@ -126,14 +126,11 @@ final class WorkspaceStore {
     private static let localRootAssetKey = "root:local"
     private static let iCloudRootAssetKey = "root:iCloud"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
-    private static let legacyLooseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000002")!
-    private static let legacyICloudLooseFilesWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000004")!
     nonisolated static let defaultWorkspaceName = "斟酌笔记"
     nonisolated static let iCloudDefaultWorkspacePath = WorkspacePath.iCloudLogicalRoot(forFolderName: defaultWorkspaceName)
 
-    /// 本机路径展示前缀（iPhone 上为 `iPhone`，iPad 上为 `iPad`）。「我的iPhone」分区的标题、挂整个「我的iPhone」时
-    /// 那一行的名字也按它拼（`WorkspaceDisplayScope.sectionTitle`）。
-    let localDevicePrefix: String
+    /// 这台设备叫 `iPhone` 还是 `iPad`。「我的iPhone」分区的标题、挂整个「我的iPhone」时那一行的名字按它拼（`WorkspaceDisplayScope.sectionTitle`）。
+    let localDeviceName: String
 
     struct FrozenICloudTreeSnapshot {
         let workspaces: [WorkspaceRecord]
@@ -179,7 +176,7 @@ final class WorkspaceStore {
         documentsDirectoryURL: URL = .documentsDirectory,
         iCloudDocumentsDirectoryURL: URL? = nil,
         initialICloudState: ICloudAvailabilityState? = nil,
-        localDevicePrefix: String? = nil,
+        localDeviceName: String? = nil,
         trashItem: @escaping @Sendable (URL) throws -> Void = {
             try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
         },
@@ -190,8 +187,8 @@ final class WorkspaceStore {
         sessionFiles: any SessionFileSystem = CoordinatedSessionFiles(),
         securityScope: SecurityScopeSystem = .live
     ) {
-        let localDeviceName = localDevicePrefix ?? UIDevice.current.model
-        self.localDevicePrefix = localDeviceName
+        let localDeviceName = localDeviceName ?? UIDevice.current.model
+        self.localDeviceName = localDeviceName
         self.sessionFiles = sessionFiles
         self.trashItem = trashItem
         if let downloadUbiquitousItem {
@@ -212,7 +209,7 @@ final class WorkspaceStore {
         self.securityScope = securityScope
         let mounts = ExternalFolderMounts(defaults: defaults, system: securityScope, localDeviceName: localDeviceName)
         self.externalMounts = mounts
-        self.followedExternalNames = Self.savedExternalNames(in: defaults, rows: mounts.rows)
+        self.followedExternalNames = Self.savedExternalNames(in: defaults)
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
             self.iCloudState = initialICloudState
@@ -334,7 +331,7 @@ final class WorkspaceStore {
     /// 这条路径在哪一份里。
     func indexPart(of path: String) -> IndexPart {
         if WorkspacePath.isICloudContainerPath(path) { return .iCloud }
-        guard WorkspacePath.isDeviceScopePath(path) else { return .local }
+        guard WorkspacePath.isExternalScopePath(path) else { return .local }
         return workspace(named: WorkspacePath.workspace(of: path)).map { .external($0.id) } ?? .local
     }
 
@@ -406,7 +403,7 @@ final class WorkspaceStore {
             guard let request = externalMounts.openRequest(for: id) else { return nil }
             let old = externalParts[id]?.scan, system = securityScope
             // 和上次用同一个名字扫，好比较；换上的时候再跟着列表改
-            let name = old?.roots.first?.name ?? WorkspacePath.deviceLogicalRoot(forFolderName: request.displayName)
+            let name = old?.roots.first?.name ?? WorkspacePath.externalLogicalRoot(forFolderName: request.displayName)
             return {
                 let opened = ExternalFolderMounts.open(request, system: system)
                 let part = opened.folder.map { Self.scanExternal($0, named: name) } ?? ScannedPart()
@@ -518,7 +515,7 @@ final class WorkspaceStore {
         }
         var listed = zip(list.map(\.id), (localPart.roots + (iCloudPart?.roots ?? [])).map(\.place)).map { (id: $0, place: $1) }
 
-        // 外部文件夹使用独立的 `Device:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
+        // 外部文件夹使用独立的 `External:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
         hiddenExternalRows = [:]
         var unlistedParts: [IndexPart: Set<String>] = [.local: localPart.unlisted, .iCloud: iCloudPart?.unlisted ?? []].filter { !$0.value.isEmpty }
         var rows: [ExternalFolderNaming.Row] = []
@@ -542,13 +539,13 @@ final class WorkspaceStore {
         }
         let names = ExternalFolderNaming.listedNames(for: rows)
         for row in rows {
-            let name = WorkspacePath.deviceLogicalRoot(forFolderName: names[row.id] ?? row.displayName)
+            let name = WorkspacePath.externalLogicalRoot(forFolderName: names[row.id] ?? row.displayName)
             externalParts[row.id]?.scan.rename(to: name)
             let scan = externalParts[row.id]?.scan
             index.folders.insert(name)
             if let scan { index.merge(scan.index) }
             list.append(WorkspaceRecord(
-                id: row.id, name: name, section: .device, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                id: row.id, name: name, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
                 isGitRepository: scan?.roots.first?.hasGit ?? false,
                 externalStage: .folder(
@@ -711,13 +708,10 @@ final class WorkspaceStore {
         }
     }
 
-    /// 上次各外部文件夹在列表里叫什么。旧版本没记，按存下来的名字和先后排一遍，和它当时列出来的一样。
-    private static func savedExternalNames(in defaults: UserDefaults, rows: [(id: UUID, displayName: String)]) -> [UUID: String] {
-        if let saved = defaults.dictionary(forKey: followedExternalNamesKey) as? [String: String] {
-            return Dictionary(uniqueKeysWithValues: saved.compactMap { id, name in UUID(uuidString: id).map { ($0, name) } })
-        }
-        return ExternalFolderNaming.listedNames(for: rows.map { .init(id: $0.id, displayName: $0.displayName) })
-            .mapValues(WorkspacePath.deviceLogicalRoot)
+    /// 上次各外部文件夹在列表里叫什么。
+    private static func savedExternalNames(in defaults: UserDefaults) -> [UUID: String] {
+        let saved = defaults.dictionary(forKey: followedExternalNamesKey) as? [String: String] ?? [:]
+        return Dictionary(uniqueKeysWithValues: saved.compactMap { id, name in UUID(uuidString: id).map { ($0, name) } })
     }
 
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
@@ -812,15 +806,9 @@ final class WorkspaceStore {
         }
     }
 
-    /// 本地/iCloud 根目录散文件的附件设置（去掉虚拟「斟酌（根目录）」后独立配置并禁用保留名）。
+    /// 本地、iCloud 根目录下散着的文稿的附件设置。
     func rootLooseAssetFolderSetting(isICloud: Bool) -> AssetFolderSetting {
-        let key = isICloud ? Self.iCloudRootAssetKey : Self.localRootAssetKey
-        if let setting = assetFolderSettings[key] {
-            return setting
-        }
-        // 兼容迁移旧版 `斟酌（根目录）` 的附件设置
-        let legacyKey = "id:" + (isICloud ? Self.legacyICloudLooseFilesWorkspaceID : Self.legacyLooseFilesWorkspaceID).uuidString
-        return assetFolderSettings[legacyKey] ?? .standard
+        assetFolderSettings[isICloud ? Self.iCloudRootAssetKey : Self.localRootAssetKey] ?? .standard
     }
 
     func setRootLooseAssetFolderSetting(_ setting: AssetFolderSetting, isICloud: Bool) {

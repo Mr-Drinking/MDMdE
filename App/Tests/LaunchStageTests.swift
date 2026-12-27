@@ -22,7 +22,7 @@ final class LaunchStageTests: XCTestCase {
         let drive = try makeFolder(env, "外面/网盘", ["盘.md": "# 盘\n"])
         try await firstRun(env) { window in
             try await self.pick(drive, in: window)
-            window.openFile("Device:网盘/盘.md", inNewTab: true)
+            window.openFile("External:网盘/盘.md", inNewTab: true)
             window.closeTab(window.selectedID)
             try await self.waitUntil { window.recentlyClosed.count == 1 }
         }
@@ -30,10 +30,10 @@ final class LaunchStageTests: XCTestCase {
         let app = makeApp(env)
         app.window.reopenMostRecentlyClosedTab()
         XCTAssertNil(app.window.toastMessage)
-        XCTAssertEqual(app.window.currentDocument, "Device:网盘/盘.md", "先到这一页等着")
-        XCTAssertEqual(app.window.placeholder(for: "Device:网盘/盘.md"), .openingFolder)
+        XCTAssertEqual(app.window.currentDocument, "External:网盘/盘.md", "先到这一页等着")
+        XCTAssertEqual(app.window.placeholder(for: "External:网盘/盘.md"), .openingFolder)
         stuck.release()
-        try await waitUntil { app.window.documentSession(for: "Device:网盘/盘.md")?.isLoaded == true }
+        try await waitUntil { app.window.documentSession(for: "External:网盘/盘.md")?.isLoaded == true }
     }
 
     /// 「前进」记着的文稿在还没扫到的文件夹里：点了到那一页等着，不悄悄丢掉。
@@ -42,16 +42,16 @@ final class LaunchStageTests: XCTestCase {
         let drive = try makeFolder(env, "外面/网盘", ["盘.md": "# 盘\n"])
         try await firstRun(env) { window in
             try await self.pick(drive, in: window)
-            window.tabs[0].pathForwardStack = ["Device:网盘/盘.md"]
+            window.tabs[0].pathForwardStack = ["External:网盘/盘.md"]
         }
         let stuck = try await StuckFolder(drive)
         let app = makeApp(env)
         app.shared.navBehavior = .parentPath
-        XCTAssertEqual(app.window.currentTab.pathForwardStack, ["Device:网盘/盘.md"])
+        XCTAssertEqual(app.window.currentTab.pathForwardStack, ["External:网盘/盘.md"])
         app.window.tapForward(usesSidebar: false)
-        XCTAssertEqual(app.window.currentDocument, "Device:网盘/盘.md")
+        XCTAssertEqual(app.window.currentDocument, "External:网盘/盘.md")
         stuck.release()
-        try await waitUntil { app.window.documentSession(for: "Device:网盘/盘.md")?.isLoaded == true }
+        try await waitUntil { app.window.documentSession(for: "External:网盘/盘.md")?.isLoaded == true }
     }
 
     /// 重新打开 App，当前页所在的外部文件夹还没扫到就打开「链接与引用」面板：等着，扫到以后两节都有结果。
@@ -62,9 +62,9 @@ final class LaunchStageTests: XCTestCase {
         for index in 0..<600 { try Data("说到了盘，没有链接。\n".utf8).write(to: drive.appending(path: "\(index).md")) }
         try await firstRun(env) { window in
             try await self.pick(drive, in: window)
-            window.openFile("Device:网盘/盘.md", inNewTab: true)
+            window.openFile("External:网盘/盘.md", inNewTab: true)
         }
-        let stuck = try await StuckFolder(drive), app = makeApp(env), path = "Device:网盘/盘.md", panel = LinksPanel()
+        let stuck = try await StuckFolder(drive), app = makeApp(env), path = "External:网盘/盘.md", panel = LinksPanel()
         XCTAssertEqual(app.window.placeholder(for: path), .openingFolder)
         let tasks = [
             Task { await panel.checkLinks(in: path, tab: app.window.selectedID, window: app.window) }, Task { await panel.findReferences(to: path, in: app.shared) },
@@ -77,7 +77,7 @@ final class LaunchStageTests: XCTestCase {
         stuck.release()
         try await waitUntil {
             if !panel.isSearching, panel.references.links.isEmpty { saidNone = true }
-            return panel.references.links.map(\.path) == ["Device:网盘/引.md"] && !panel.isSearching
+            return panel.references.links.map(\.path) == ["External:网盘/引.md"] && !panel.isSearching
         }
         XCTAssertFalse(saidNone)
         try await waitUntil { if case .done(let report) = panel.check { report.broken.count == 1 } else { false } }
@@ -465,11 +465,11 @@ final class LaunchStageTests: XCTestCase {
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n", "没了.md": "", "关了.md": ""])
         try await firstRun(env) { window in
             try await self.pick(folder, in: window)
-            for name in ["没了.md", "稿.md", "关了.md"] { window.openFile("Device:资料/\(name)", inNewTab: true) }
-            window.toggleFavorite("Device:资料/稿.md")
+            for name in ["没了.md", "稿.md", "关了.md"] { window.openFile("External:资料/\(name)", inNewTab: true) }
+            window.toggleFavorite("External:资料/稿.md")
             window.closeTab(window.selectedID)
             try await self.waitUntil { window.recentlyClosed.count == 1 }
-            let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))
+            let session = try XCTUnwrap(window.documentSession(for: "External:资料/稿.md"))
             try await self.waitUntil { session.isLoaded }
             session.applyExternalBatchReplacement("没存的字")
             _ = await session.backUpNow()?.value
@@ -479,23 +479,23 @@ final class LaunchStageTests: XCTestCase {
         let app = makeApp(env)
         await app.store.rescanAllWorkspacesAsync()
         try await waitUntil { !app.shared.scanningBackups }
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/没了.md", "Device:资料/稿.md"])
-        XCTAssertEqual(app.window.recentlyClosed.compactMap(\.documentPath), ["Device:资料/关了.md"])
-        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath).count, 3)
-        XCTAssertEqual(app.shared.favorites, ["Device:资料/稿.md"])
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/没了.md", "External:资料/稿.md"])
+        XCTAssertEqual(app.window.recentlyClosed.compactMap(\.documentPath), ["External:资料/关了.md"])
+        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath).count, 3)
+        XCTAssertEqual(app.shared.favorites, ["External:资料/稿.md"])
         XCTAssertNil(app.window.toastMessage)
-        XCTAssertNil(app.window.documentSession(for: "Device:资料/稿.md"), "不知道原件怎么了，先不接回来，更不能成了只读页")
-        XCTAssertEqual(app.window.placeholder(for: "Device:资料/稿.md"), .unreadable)
-        XCTAssertEqual(tap(app.window) { $0.openFile("Device:资料/没了.md") }, "暂时无法访问“没了.md”所在的文件夹。")
-        XCTAssertFalse(app.window.favoriteStatus(of: "Device:资料/稿.md").isDimmed)
+        XCTAssertNil(app.window.documentSession(for: "External:资料/稿.md"), "不知道原件怎么了，先不接回来，更不能成了只读页")
+        XCTAssertEqual(app.window.placeholder(for: "External:资料/稿.md"), .unreadable)
+        XCTAssertEqual(tap(app.window) { $0.openFile("External:资料/没了.md") }, "暂时无法访问“没了.md”所在的文件夹。")
+        XCTAssertFalse(app.window.favoriteStatus(of: "External:资料/稿.md").isDimmed)
 
         try setListable(folder, true)
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"])
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/稿.md"])
         XCTAssertEqual(app.window.recentlyClosed, [])
-        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath), ["Device:资料/稿.md"])
-        let tab = try XCTUnwrap(app.window.tabs.first { $0.documentPath == "Device:资料/稿.md" })
-        try await waitUntil { app.window.documentSession(for: "Device:资料/稿.md", tabID: tab.id)?.isLoaded == true }
+        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath), ["External:资料/稿.md"])
+        let tab = try XCTUnwrap(app.window.tabs.first { $0.documentPath == "External:资料/稿.md" })
+        try await waitUntil { app.window.documentSession(for: "External:资料/稿.md", tabID: tab.id)?.isLoaded == true }
         let session = try XCTUnwrap(app.window.existingSession(for: tab))
         try await waitUntil { session.canEdit }
         XCTAssertEqual(session.currentText, "没存的字")
@@ -533,8 +533,8 @@ final class LaunchStageTests: XCTestCase {
         let inner = try makeFolder(env, "外面/资料/里面", ["稿.md": "# 稿\n"])
         let app = makeApp(env)
         try await pick(folder, in: app.window)
-        app.window.openFile("Device:资料/里面/稿.md")
-        let session = try XCTUnwrap(app.window.documentSession(for: "Device:资料/里面/稿.md"))
+        app.window.openFile("External:资料/里面/稿.md")
+        let session = try XCTUnwrap(app.window.documentSession(for: "External:资料/里面/稿.md"))
         try await waitUntil { session.isLoaded }
         try FileManager.default.setAttributes([.posixPermissions: 0o300], ofItemAtPath: inner.path)
         addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: inner.path) }
@@ -559,7 +559,7 @@ final class LaunchStageTests: XCTestCase {
         let gate = CloudGate(env.container, isOpen: false)
         let app = makeApp(env, cloud: gate)
         try await pick(drive, in: app.window)
-        for name in ["稿.md", "关了.md"] { app.window.openFile("Device:盘/\(name)", inNewTab: true) }
+        for name in ["稿.md", "关了.md"] { app.window.openFile("External:盘/\(name)", inNewTab: true) }
         app.window.closeTab(app.window.selectedID)
         try await waitUntil { app.window.recentlyClosed.count == 1 }
         env.unplug(drive)
@@ -567,11 +567,11 @@ final class LaunchStageTests: XCTestCase {
         gate.open()
         try await waitUntil { app.store.isFile("iCloud:云稿.md") }
         try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath).count, 2)
+        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath).count, 2)
         XCTAssertEqual(app.window.recentlyClosed.count, 1)
         env.plug(drive)
         await app.store.rescan(touching: Set(app.store.indexParts))
-        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath).count, 2)
+        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath).count, 2)
     }
 
     /// 盘上的文件夹先是列不出，接着盘拔了，地址上什么都没有：同样不当成空的，记录都留着；插回来、列得出了照常打开。
@@ -580,20 +580,20 @@ final class LaunchStageTests: XCTestCase {
         let drive = try makeFolder(env, "外面/盘", ["稿.md": "# 稿\n"])
         try await firstRun(env) { window in
             try await self.pick(drive, in: window)
-            window.openFile("Device:盘/稿.md")
+            window.openFile("External:盘/稿.md")
         }
         try setListable(drive, false)
         let app = makeApp(env)
         await app.store.rescanAllWorkspacesAsync()
         env.unplug(drive)
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.store.stage(ofPath: "Device:盘/稿.md"), .incomplete)
-        XCTAssertEqual(app.window.currentDocument, "Device:盘/稿.md")
-        XCTAssertTrue(app.shared.recent.contains("Device:盘/稿.md"))
+        XCTAssertEqual(app.store.stage(ofPath: "External:盘/稿.md"), .incomplete)
+        XCTAssertEqual(app.window.currentDocument, "External:盘/稿.md")
+        XCTAssertTrue(app.shared.recent.contains("External:盘/稿.md"))
         env.plug(drive)
         try setListable(drive, true)
         await app.store.rescanAllWorkspacesAsync()
-        try await waitUntil { app.window.documentSession(for: "Device:盘/稿.md")?.isLoaded == true }
+        try await waitUntil { app.window.documentSession(for: "External:盘/稿.md")?.isLoaded == true }
     }
 
     /// 启动时盘没插着，那一行等重新授权，记录都留着。插上以后自己接回来，这时才看哪些真的没有了，不用重启。
@@ -602,7 +602,7 @@ final class LaunchStageTests: XCTestCase {
         let drive = try makeFolder(env, "外面/盘", ["稿.md": "# 稿\n", "没了.md": "", "关了.md": ""])
         try await firstRun(env) { window in
             try await self.pick(drive, in: window)
-            for name in ["没了.md", "稿.md", "关了.md"] { window.openFile("Device:盘/\(name)", inNewTab: true) }
+            for name in ["没了.md", "稿.md", "关了.md"] { window.openFile("External:盘/\(name)", inNewTab: true) }
             window.closeTab(window.selectedID)
             try await self.waitUntil { window.recentlyClosed.count == 1 }
         }
@@ -610,16 +610,16 @@ final class LaunchStageTests: XCTestCase {
         env.unplug(drive)
         let app = makeApp(env)
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.store.workspace(named: "Device:盘")?.bookmarkNeedsReauth, true)
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:盘/没了.md", "Device:盘/稿.md"])
+        XCTAssertEqual(app.store.workspace(named: "External:盘")?.bookmarkNeedsReauth, true)
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:盘/没了.md", "External:盘/稿.md"])
         XCTAssertEqual(app.window.recentlyClosed.count, 1)
         env.plug(drive)
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:盘/稿.md"])
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:盘/稿.md"])
         XCTAssertEqual(app.window.toastMessage, "上次打开的文稿已移动或删除：没了.md。")
         XCTAssertEqual(app.window.recentlyClosed, [])
-        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath), ["Device:盘/稿.md"])
-        try await waitUntil { app.window.documentSession(for: "Device:盘/稿.md")?.isLoaded == true }
+        XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath), ["External:盘/稿.md"])
+        try await waitUntil { app.window.documentSession(for: "External:盘/稿.md")?.isLoaded == true }
     }
 
     /// 那一行等重新授权，用户重新选了一个文件夹，却不是原来那个：里面没有不能说明原来的没了，记录都留着；
@@ -629,7 +629,7 @@ final class LaunchStageTests: XCTestCase {
         let papers = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n", "关了.md": ""]), other = try makeFolder(env, "别处/资料", ["别的.md": ""])
         try await firstRun(env) { window in
             try await self.pick(papers, in: window)
-            for name in ["稿.md", "关了.md"] { window.openFile("Device:资料/\(name)", inNewTab: true) }
+            for name in ["稿.md", "关了.md"] { window.openFile("External:资料/\(name)", inNewTab: true) }
             window.closeTab(window.selectedID)
             try await self.waitUntil { window.recentlyClosed.count == 1 }
         }
@@ -640,14 +640,14 @@ final class LaunchStageTests: XCTestCase {
             let row = try XCTUnwrap(app.store.workspaces.first(where: \.isExternalBookmark))
             app.window.revealTarget = nil
             app.window.mountFolder(url: folder, replacingWorkspaceID: row.id)
-            try await waitUntil { app.store.isFile("Device:资料/\(name)") && app.window.revealTarget != nil }
+            try await waitUntil { app.store.isFile("External:资料/\(name)") && app.window.revealTarget != nil }
             await app.store.rescanAllWorkspacesAsync()
-            XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"], name)
+            XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/稿.md"], name)
             XCTAssertEqual(app.window.recentlyClosed.count, 1, name)
-            XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isDeviceScopePath).count, 2, name)
+            XCTAssertEqual(app.shared.recent.filter(WorkspacePath.isExternalScopePath).count, 2, name)
             XCTAssertNil(app.window.toastMessage)
         }
-        try await waitUntil { app.window.documentSession(for: "Device:资料/稿.md")?.isLoaded == true }
+        try await waitUntil { app.window.documentSession(for: "External:资料/稿.md")?.isLoaded == true }
     }
 
     /// 原件在外面删了，没存的字还在备份里，窗口却还没显示、备份还没接回来：扫描先完，那一页也不换成起始页，不说已移动或删除，
@@ -657,20 +657,20 @@ final class LaunchStageTests: XCTestCase {
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"])
         try await firstRun(env) { window in
             try await self.pick(folder, in: window)
-            window.openFile("Device:资料/稿.md")
-            let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))
+            window.openFile("External:资料/稿.md")
+            let session = try XCTUnwrap(window.documentSession(for: "External:资料/稿.md"))
             try await self.waitUntil { session.isLoaded }
             session.applyExternalBatchReplacement("没存的字")
             _ = await session.backUpNow()?.value
         }
         try FileManager.default.removeItem(at: folder.appending(path: "稿.md"))
         let app = LaunchedApp(env, waitsForPresentation: true)
-        let tab = try XCTUnwrap(app.window.tabs.first { $0.documentPath == "Device:资料/稿.md" })
+        let tab = try XCTUnwrap(app.window.tabs.first { $0.documentPath == "External:资料/稿.md" })
         await app.store.rescanAllWorkspacesAsync()
         try await waitUntil { !app.shared.scanningBackups }
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"])
-        XCTAssertTrue(app.shared.recent.contains("Device:资料/稿.md"))
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/稿.md"])
+        XCTAssertTrue(app.shared.recent.contains("External:资料/稿.md"))
         XCTAssertNil(app.window.toastMessage)
         app.window.presentRecoveredDrafts()
         XCTAssertEqual(app.window.tabs.map(\.id), [tab.id])
@@ -684,7 +684,7 @@ final class LaunchStageTests: XCTestCase {
     func testWaitingBackupFollowsItsFolderToANewName() async throws {
         let env = try makeEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
-        let path = "Device:资料 2/稿.md"
+        let path = "External:资料 2/稿.md"
         try await firstRun(env) { window in
             for folder in [one, two] { try await self.pick(folder, in: window) }
             window.openFile(path)
@@ -697,15 +697,15 @@ final class LaunchStageTests: XCTestCase {
         let app = makeApp(env)
         await app.store.rescanAllWorkspacesAsync()
         try await waitUntil { !app.shared.scanningBackups }
-        app.window.removeWorkspace(named: "Device:资料")
-        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.name) == ["Device:资料"] }
-        XCTAssertEqual(app.shared.waitingBackups.map(\.logicalPath), ["Device:资料/稿.md"])
+        app.window.removeWorkspace(named: "External:资料")
+        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.name) == ["External:资料"] }
+        XCTAssertEqual(app.shared.waitingBackups.map(\.logicalPath), ["External:资料/稿.md"])
         await app.shared.sessions.backups?.drain()
         let onDisk = await app.shared.sessions.backups?.list()
-        XCTAssertEqual(onDisk?.map(\.logicalPath), ["Device:资料/稿.md"], "没等到就退出的，下次启动还认得")
+        XCTAssertEqual(onDisk?.map(\.logicalPath), ["External:资料/稿.md"], "没等到就退出的，下次启动还认得")
         try setListable(two, true)
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"], "接回原来那一页，不另开")
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/稿.md"], "接回原来那一页，不另开")
         let session = try XCTUnwrap(app.window.existingSession(for: app.window.currentTab))
         try await waitUntil { session.isLoaded && session.canEdit }
         XCTAssertEqual(session.currentText, "没存的字")
@@ -722,7 +722,7 @@ final class LaunchStageTests: XCTestCase {
         let folder = try makeFolder(env, "外面/资料", ["稿.md": "", "没了.md": ""])
         try await firstRun(env) { window in
             try await self.pick(folder, in: window)
-            for name in ["没了.md", "稿.md"] { window.openFile("Device:资料/\(name)", inNewTab: true) }
+            for name in ["没了.md", "稿.md"] { window.openFile("External:资料/\(name)", inNewTab: true) }
         }
         try FileManager.default.removeItem(at: folder.appending(path: "没了.md"))
         let backups = env.root.appending(path: "Backups")
@@ -735,9 +735,9 @@ final class LaunchStageTests: XCTestCase {
         let app = makeApp(env)
         await app.store.rescanAllWorkspacesAsync()
         XCTAssertTrue(app.shared.scanningBackups, "备份先列完了，这条用例什么也没测")
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/没了.md", "Device:资料/稿.md"])
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/没了.md", "External:资料/稿.md"])
         try await waitUntil(timeout: 20) { !app.shared.scanningBackups }
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["Device:资料/稿.md"])
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External:资料/稿.md"])
     }
 
     // MARK: - 辅助
@@ -864,7 +864,7 @@ struct LaunchedApp {
     init(_ env: LaunchEnvironment, cloud: CloudGate? = nil, waitsForPresentation: Bool = false) {
         store = WorkspaceStore(
             defaults: env.defaults, documentsDirectoryURL: env.documents, initialICloudState: cloud == nil ? nil : .loading,
-            localDevicePrefix: "iPhone", trashItem: { try FileManager.default.removeItem(at: $0) },
+            localDeviceName: "iPhone", trashItem: { try FileManager.default.removeItem(at: $0) },
             evictICloudDirectory: { _ in }, securityScope: env.ledger.system
         )
         sync = cloud.map { cloud in

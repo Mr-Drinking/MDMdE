@@ -370,7 +370,7 @@ final class MarkdownDocument: UIDocument {
 
     /// 原件还在却不让写（锁定、只读）。这时不交给 UIDocument 去存：iOS 26 起它会把只读的原件「导入」App 的 Documents
     /// 根目录、改存那一份（`UIDocument.didMoveToWritableLocationNotification`；系统日志「document is readonly and will be
-    /// imported now」），改动从此写进 App 里的拷贝，原件不变，文件面板的「斟酌（根目录）」里还多出一篇同名文稿。
+    /// imported now」），改动从此写进 App 里的拷贝，原件不变，文件面板的「本地工作区」里还多出一篇同名文稿。
     /// 原件被锁定时拷贝做到一半失败，只留下一份锁定的旧稿（0.2.3 验收，iOS 27.2 模拟器）。
     nonisolated private static func isReadOnlyOriginal(_ url: URL) -> Bool {
         let path = url.path(percentEncoded: false)

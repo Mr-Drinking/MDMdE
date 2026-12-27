@@ -57,7 +57,7 @@ public enum RescanScope: Equatable, Sendable {
     public func contains(_ path: String) -> Bool {
         switch self {
         case .everything: true
-        case .local: !WorkspacePath.isICloudContainerPath(path) && !WorkspacePath.isDeviceScopePath(path)
+        case .local: !WorkspacePath.isICloudContainerPath(path) && !WorkspacePath.isExternalScopePath(path)
         case .iCloud: WorkspacePath.isICloudContainerPath(path)
         case .externalFolder(let name): PathIdentity.matches(path, prefix: name, caseSensitive: true)
         }

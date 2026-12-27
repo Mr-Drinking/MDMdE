@@ -49,7 +49,7 @@ nonisolated struct OpenFolder: Sendable {
 final class ExternalFolderMounts {
     private struct SavedBookmark: Codable {
         let id: UUID
-        /// 列表里这一行的名字，也是逻辑路径 `Device:<名字>/…` 的第一段（去重前的）。只在挂上、重新选的时候写。
+        /// 列表里这一行的名字，也是逻辑路径 `External:<名字>/…` 的第一段（去重前的）。只在挂上、重新选的时候写。
         var displayName: String
         var bookmarkData: Data
     }
@@ -103,7 +103,7 @@ final class ExternalFolderMounts {
 
     private let defaults: UserDefaults
     private let system: SecurityScopeSystem
-    /// 本机是 `iPhone` 还是 `iPad`（`WorkspaceStore.localDevicePrefix`），取名字用。
+    /// 本机是 `iPhone` 还是 `iPad`（`WorkspaceStore.localDeviceName`），取名字用。
     private let localDeviceName: String
 
     /// 存进偏好的书签，一个文件夹一份，按挂载的先后排。

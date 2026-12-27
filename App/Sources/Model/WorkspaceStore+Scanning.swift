@@ -103,7 +103,7 @@ extension WorkspaceStore {
         // 与其他根文件夹一样跳过符号链接，避免把本地救稿写到链接指向的云盘
         let values = try? builtIn.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         if values?.isDirectory == true, values?.isSymbolicLink != true { folders.insert(builtIn, at: 0) }
-        // 三个分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `Device:`），互不撞名也不漂移
+        // 三个分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `External:`），互不撞名也不漂移
         var used = reservedRootFolderNames.union(folders.first == builtIn ? [defaultWorkspaceName] : [])
         var part = scan(folders.map { url in
             (url, url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used))

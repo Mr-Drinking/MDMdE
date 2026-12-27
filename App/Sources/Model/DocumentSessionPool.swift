@@ -21,21 +21,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
         func save(_ snapshots: [String: SavedViewportSnapshot]) {
             if let data = try? JSONEncoder().encode(snapshots) { defaults.set(data, forKey: key) }
         }
-        var snapshots: [String: SavedViewportSnapshot] = [:]
-        if let data = defaults.data(forKey: key),
-           let decoded = try? JSONDecoder().decode([String: SavedViewportSnapshot].self, from: data) {
-            snapshots = decoded
-            if let store {
-                for (path, value) in decoded {
-                    let migrated = store.migrateLegacyLogicalPath(path)
-                    guard migrated != path else { continue }
-                    snapshots.removeValue(forKey: path)
-                    // 新旧记录并存时保留已经按新路径保存的光标位置。
-                    if !migrated.isEmpty, snapshots[migrated] == nil { snapshots[migrated] = value }
-                }
-                if snapshots != decoded { save(snapshots) }
-            }
-        }
+        let snapshots = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([String: SavedViewportSnapshot].self, from: $0) } ?? [:]
         super.init(
             workspace: store,
             files: store?.sessionFiles ?? CoordinatedSessionFiles(),

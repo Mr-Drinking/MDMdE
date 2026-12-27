@@ -124,7 +124,7 @@ private final class World {
         names = [:]
         list.roots = [:]
         for folder in folders where folder.isMounted {
-            let base = "Device:" + (folder.listed as NSString).lastPathComponent
+            let base = "External:" + (folder.listed as NSString).lastPathComponent
             var name = base, suffix = 2
             while used.contains(name) { name = "\(base) \(suffix)"; suffix += 1 }
             used.insert(name)

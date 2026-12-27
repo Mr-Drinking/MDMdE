@@ -244,7 +244,7 @@ public enum ICloudPollingErrorFilter {
 public struct ICloudRootMapping: Equatable, Hashable, Sendable {
     /// 本机文件树里分配的顶层逻辑名称（与本机同名文件夹冲突时可能带序号，如 `笔记 2`）。
     public let workspaceName: String
-    /// 容器 `Documents/` 下的真实顶级目录名（如 `笔记`）；容器根目录散文件虚拟组为 `nil`。
+    /// 容器 `Documents/` 下的真实顶级目录名（如 `笔记`）。
     public let relativeRoot: String
 
     public init(workspaceName: String, relativeRoot: String) {

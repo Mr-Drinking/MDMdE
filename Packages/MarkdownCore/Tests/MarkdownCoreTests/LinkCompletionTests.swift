@@ -92,7 +92,7 @@ final class LinkCompletionTests: XCTestCase {
             ("../../", "库/文/稿.md", nil), ("a?b/", "库/文/稿.md", nil), ("库:/", "库/文/稿.md", nil),
             ("", "散.md", ""), ("./", "散.md", ""), ("/", "散.md", ""), ("库/", "散.md", "库"), ("../", "散.md", nil),
             ("", "iCloud:散.md", "iCloud:"), ("库/", "iCloud:散.md", "iCloud:库"), ("./", "iCloud:库/稿.md", "iCloud:库"),
-            ("", "Device:资料/稿.md", "Device:资料"), ("../", "Device:资料/稿.md", nil),
+            ("", "External:资料/稿.md", "External:资料"), ("../", "External:资料/稿.md", nil),
         ] as [(String, String, String?)] {
             XCTAssertEqual(LinkCompletion.folder(writtenAs: written, in: document), folder, "\(document) 里写 \(written)")
         }
@@ -189,14 +189,14 @@ final class LinkCompletionTests: XCTestCase {
 
     func testReachableDocuments() {
         let files: Set<String> = [
-            "库/稿.md", "库/深/b.markdown", "库/图.png", "库/a:b.md", "库 2/c.md", "散.md", "散 2.md", "iCloud:库/d.md", "iCloud:散.md", "Device:库/e.md",
+            "库/稿.md", "库/深/b.markdown", "库/图.png", "库/a:b.md", "库 2/c.md", "散.md", "散 2.md", "iCloud:库/d.md", "iCloud:散.md", "External:库/e.md",
             "库/node_modules/包/README.md",
         ]
         func reachable(_ document: String) -> Set<String> { Set(LinkCompletion.reachableDocuments(from: document, in: files)) }
         XCTAssertEqual(reachable("库/稿.md"), ["库/深/b.markdown"])
         XCTAssertEqual(reachable("散.md"), ["散 2.md", "库/稿.md", "库/深/b.markdown", "库 2/c.md"])
         XCTAssertEqual(reachable("iCloud:散.md"), ["iCloud:库/d.md"])
-        XCTAssertEqual(reachable("Device:库/e.md"), [])
+        XCTAssertEqual(reachable("External:库/e.md"), [])
     }
 
     /// 写出来的相对路径，解析回来还是那个文件。
@@ -205,7 +205,7 @@ final class LinkCompletionTests: XCTestCase {
         let names = ["甲", "a b", "c%20d", "#e", "图", "..f", "g(1)"]
         func path(_ root: String) -> String { ([root] + (0...Int.random(in: 0...3, using: &random)).map { _ in names.randomElement(using: &random)! }).joined(separator: "/") }
         for _ in 0..<2_000 {
-            for (document, target) in [(path("库"), path("库")), ("散.md", path("库")), ("iCloud:散.md", path("iCloud:库")), (path("Device:库"), path("Device:库"))]
+            for (document, target) in [(path("库"), path("库")), ("散.md", path("库")), ("iCloud:散.md", path("iCloud:库")), (path("External:库"), path("External:库"))]
             where document != target {
                 guard let written = LinkAddress.relativePath(from: document, to: target) else {
                     XCTAssertTrue(document.hasPrefix(target + "/"), "\(document) → \(target)：只有往上到自己所在的文件夹写不出名字")

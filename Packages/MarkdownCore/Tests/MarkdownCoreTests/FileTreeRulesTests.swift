@@ -13,7 +13,7 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertEqual(CreateItemDestination.iCloudDocumentsRoot.logicalPath(for: name), "iCloud:稿 2.md")
         XCTAssertEqual(CreateItemDestination.builtIn("斟酌笔记").logicalPath(for: name), "斟酌笔记/稿 2.md")
         XCTAssertEqual(CreateItemDestination.iCloudBuiltIn("斟酌笔记").logicalPath(for: name), "iCloud:斟酌笔记/稿 2.md")
-        for folder in ["项目/草稿", "Device:项目/草稿", "iCloud:项目/草稿"] {
+        for folder in ["项目/草稿", "External:项目/草稿", "iCloud:项目/草稿"] {
             XCTAssertEqual(CreateItemDestination.folder(folder).logicalPath(for: name), "\(folder)/稿 2.md")
         }
     }

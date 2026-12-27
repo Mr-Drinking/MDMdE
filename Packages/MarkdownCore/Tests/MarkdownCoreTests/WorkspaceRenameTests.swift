@@ -68,14 +68,14 @@ final class WorkspaceRenameTests: XCTestCase {
     // MARK: - 没移动过的文稿
 
     func testOpenDocumentKeepsSavingUnderTheNewName() async throws {
-        let w = World(["Device:资料": "/外/一", "Device:资料 2": "/外/二"])
-        let doc = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料": "/外/一", "External:资料 2": "/外/二"])
+        let doc = try await w.open("External:资料 2/稿.md")
         doc.applyExternalBatchReplacement("没存的字\n")
-        w.mounts.roots["Device:资料"] = nil
-        w.rename(["Device:资料 2": "Device:资料"])
-        XCTAssertEqual(doc.logicalPath, "Device:资料/稿.md")
-        XCTAssertTrue(w.pool.existingSession(for: "Device:资料/稿.md") === doc)
-        XCTAssertNil(w.pool.existingSession(for: "Device:资料 2/稿.md"))
+        w.mounts.roots["External:资料"] = nil
+        w.rename(["External:资料 2": "External:资料"])
+        XCTAssertEqual(doc.logicalPath, "External:资料/稿.md")
+        XCTAssertTrue(w.pool.existingSession(for: "External:资料/稿.md") === doc)
+        XCTAssertNil(w.pool.existingSession(for: "External:资料 2/稿.md"))
         let saved = await doc.flushSaveIfNeeded()
         XCTAssertTrue(saved)
         XCTAssertEqual(w.files.text(at: URL(fileURLWithPath: "/外/二/稿.md")), "没存的字\n")
@@ -83,15 +83,15 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 顺移的那一小会儿列表里查不到旧名字，正好在核对原件（别处刚原子替换过）的会停住。换好名字马上接着核对，不等下一次巡检。
     func testCheckPausedByTheRenameContinuesRightAfter() async throws {
-        let w = World(["Device:资料 2": "/外/二"])
-        let doc = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料 2": "/外/二"])
+        let doc = try await w.open("External:资料 2/稿.md")
         let url = doc.fileURL
-        w.mounts.roots = ["Device:资料": "/外/二"]
+        w.mounts.roots = ["External:资料": "/外/二"]
         try w.files.deleteExternally(at: url)
         w.files.install("别处存的\n", at: url)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval, "旧名字查不到，先停着")
-        w.pool.migrateActiveSessions(using: ["Device:资料 2": "Device:资料"])
+        w.pool.migrateActiveSessions(using: ["External:资料 2": "External:资料"])
         w.pool.retryRemovalChecks()
         XCTAssertFalse(doc.isCheckingExternalRemoval)
         XCTAssertFalse(doc.backing.isWriteBlocked)
@@ -102,15 +102,15 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 盘拔着的时候，前面的同名文件夹移除、名字顺移。页面照常留着核对，盘插回来接着存，不能当成原件没了。
     func testRenamingWhileTheDiskIsUnpluggedKeepsThePageAttached() async throws {
-        let w = World(["Device:资料": "/本机/资料", "Device:资料 2": "/外接盘/资料"])
-        let doc = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料": "/本机/资料", "External:资料 2": "/外接盘/资料"])
+        let doc = try await w.open("External:资料 2/稿.md")
         doc.applyExternalBatchReplacement("没存的字\n")
         w.mounts.unplugged = ["/外接盘/资料"]
         doc.scheduleExternalAbsenceVerification()
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval)
-        w.mounts.roots["Device:资料"] = nil
-        w.rename(["Device:资料 2": "Device:资料"])
+        w.mounts.roots["External:资料"] = nil
+        w.rename(["External:资料 2": "External:资料"])
         await w.clock.advance(by: 110)
         XCTAssertFalse(doc.isDetached)
         XCTAssertTrue(doc.canEdit)
@@ -123,11 +123,11 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 换名时索引里没有这一篇，也没收到删除通知：核对一次，真没了的才断开。
     func testDocumentMissingFromTheIndexIsCheckedAfterRenaming() async throws {
-        let w = World(["Device:资料 2": "/外/二"])
-        let doc = try await w.open("Device:资料 2/稿.md")
-        _ = try await w.open("Device:资料 2/别的.md")
+        let w = World(["External:资料 2": "/外/二"])
+        let doc = try await w.open("External:资料 2/稿.md")
+        _ = try await w.open("External:资料 2/别的.md")
         w.files.removeSilently(at: doc.fileURL)
-        w.rename(["Device:资料 2": "Device:资料"])
+        w.rename(["External:资料 2": "External:资料"])
         XCTAssertFalse(doc.isDetached)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isDetached)
@@ -135,13 +135,13 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 新名字下面已经有别的会话连着同一个原件：只留一份能写的，后来的断开，字还在。
     func testNameAlreadyTakenKeepsOneWriter() async throws {
-        let w = World(["Device:资料 2": "/外/二"])
-        let old = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料 2": "/外/二"])
+        let old = try await w.open("External:资料 2/稿.md")
         old.applyExternalBatchReplacement("没存的字\n")
-        w.mounts.roots = ["Device:资料": "/外/二"]
-        let fresh = try await w.open("Device:资料/稿.md")
-        w.pool.migrateActiveSessions(using: ["Device:资料 2": "Device:资料"])
-        XCTAssertTrue(w.pool.existingSession(for: "Device:资料/稿.md") === fresh)
+        w.mounts.roots = ["External:资料": "/外/二"]
+        let fresh = try await w.open("External:资料/稿.md")
+        w.pool.migrateActiveSessions(using: ["External:资料 2": "External:资料"])
+        XCTAssertTrue(w.pool.existingSession(for: "External:资料/稿.md") === fresh)
         XCTAssertTrue(old.isDetached)
         let isSaved = await old.flushSaveIfNeeded()
         XCTAssertFalse(isSaved)
@@ -151,9 +151,9 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 前一个文件夹里有一篇已经选了放弃、系统文稿还没关完，仍占着旧名字。后一个顶上来，它里面好好的页不该断开。
     func testClosedSessionStillHoldingTheNameDoesNotCutOffTheNextFolder() async throws {
-        let w = World(["Device:资料": "/外/一/资料", "Device:资料 2": "/外/二/资料"])
-        let first = try await w.open("Device:资料/稿.md", text: "一的稿\n")
-        let second = try await w.open("Device:资料 2/稿.md", text: "二的稿\n")
+        let w = World(["External:资料": "/外/一/资料", "External:资料 2": "/外/二/资料"])
+        let first = try await w.open("External:资料/稿.md", text: "一的稿\n")
+        let second = try await w.open("External:资料 2/稿.md", text: "二的稿\n")
         first.applyExternalBatchReplacement("一没存的字\n")
         w.files.holdCoordination()
         let save = Task { _ = await first.flushSaveIfNeeded() }
@@ -161,10 +161,10 @@ final class WorkspaceRenameTests: XCTestCase {
         XCTAssertEqual(w.files.heldCount, 1)
         XCTAssertTrue(w.pool.discardNow(id: first.id, revision: first.mutationRevision, text: first.currentText) {})
         XCTAssertTrue(first.isClosed)
-        w.mounts.roots["Device:资料"] = "/外/一/资料新"
-        w.rename(["Device:资料": "Device:资料新", "Device:资料 2": "Device:资料"])
+        w.mounts.roots["External:资料"] = "/外/一/资料新"
+        w.rename(["External:资料": "External:资料新", "External:资料 2": "External:资料"])
         XCTAssertFalse(second.isDetached)
-        XCTAssertTrue(w.pool.existingSession(for: "Device:资料/稿.md") === second)
+        XCTAssertTrue(w.pool.existingSession(for: "External:资料/稿.md") === second)
         w.files.releaseCoordination()
         await save.value
         for _ in 0..<50 { await Task.yield() }
@@ -174,28 +174,28 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 冲突还没处理就换了名：还在冲突里，照样两边都能选。
     func testConflictSurvivesRenaming() async throws {
-        let w = World(["Device:资料 2": "/外/二"])
-        let doc = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料 2": "/外/二"])
+        let doc = try await w.open("External:资料 2/稿.md")
         doc.applyExternalBatchReplacement("本机\n")
         w.files.writeExternally("别处\n", at: doc.fileURL)
         await w.clock.advance(by: 10)
         for _ in 0..<50 where !doc.hasExternalConflict { await Task.yield() }
         XCTAssertTrue(doc.hasExternalConflict)
-        w.rename(["Device:资料 2": "Device:资料"])
+        w.rename(["External:资料 2": "External:资料"])
         XCTAssertTrue(doc.hasExternalConflict)
         XCTAssertTrue(doc.canStartConflictResolution)
-        XCTAssertTrue(w.pool.existingSession(for: "Device:资料/稿.md") === doc)
+        XCTAssertTrue(w.pool.existingSession(for: "External:资料/稿.md") === doc)
     }
 
     /// 重开后恢复没存的稿，原件还没打开完就换了名：恢复完以后，备份里也是新名字。
     func testRecoveryInProgressWritesTheNewNameToItsBackup() async throws {
         let disk = MemoryBackups(), backups = SessionBackups(storage: disk)
-        let w = World(["Device:资料 2": "/外/二"], backups: backups)
+        let w = World(["External:资料 2": "/外/二"], backups: backups)
         w.pool.backupOrigin = { _, url in BackupOrigin(url: url, fileID: url.path) }
         let url = URL(fileURLWithPath: "/外/二/稿.md")
         w.files.install("别处改过的\n", at: url)
         let draft = SessionBackup(
-            id: UUID(), revision: 3, text: "没存的字\n", logicalPath: "Device:资料 2/稿.md",
+            id: UUID(), revision: 3, text: "没存的字\n", logicalPath: "External:资料 2/稿.md",
             origin: BackupOrigin(url: url, fileID: url.path), fingerprint: SessionBackup.digest(Data("原文\n".utf8)),
             legacyEncoding: nil, detached: false, tabIDs: []
         )
@@ -207,35 +207,35 @@ final class WorkspaceRenameTests: XCTestCase {
             )
         })
         for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
-        w.rename(["Device:资料 2": "Device:资料"])
+        w.rename(["External:资料 2": "External:资料"])
         w.files.releaseCoordination()
         await doc.waitForOpening()
         XCTAssertEqual(doc.currentText, "没存的字\n")
         XCTAssertTrue(doc.hasExternalConflict)
         await backups.drain()
-        XCTAssertEqual(disk.drafts[draft.id]?.logicalPath, "Device:资料/稿.md")
+        XCTAssertEqual(disk.drafts[draft.id]?.logicalPath, "External:资料/稿.md")
     }
 
     /// 移除、改名要先等里面的稿存完。等的时候名字顺移，「资料 2」成了另一个文件夹：不能做到它头上。
     func testOperationDoesNotLandOnTheFolderThatTookTheName() async throws {
-        let w = World(["Device:资料": "/外/一/资料", "Device:资料 2": "/外/二/资料", "Device:资料 3": "/外/三/资料"])
-        let doc = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料": "/外/一/资料", "External:资料 2": "/外/二/资料", "External:资料 3": "/外/三/资料"])
+        let doc = try await w.open("External:资料 2/稿.md")
         w.files.install("三的稿\n", at: URL(fileURLWithPath: "/外/三/资料/稿.md"))
         doc.applyExternalBatchReplacement("二没存的字\n")
         w.files.holdCoordination()
         let operation = Task { () -> Result<Void, any Error> in
             do {
-                try await w.pool.withClosedDocuments(at: ["Device:资料 2"]) { XCTFail("做到了\(w.mounts.roots["Device:资料 2"] ?? "")") }
+                try await w.pool.withClosedDocuments(at: ["External:资料 2"]) { XCTFail("做到了\(w.mounts.roots["External:资料 2"] ?? "")") }
                 return .success(())
             } catch { return .failure(error) }
         }
         for _ in 0..<50 where w.files.heldCount == 0 { await Task.yield() }
-        w.rename(["Device:资料": "Device:资料新", "Device:资料 2": "Device:资料", "Device:资料 3": "Device:资料 2"])
+        w.rename(["External:资料": "External:资料新", "External:资料 2": "External:资料", "External:资料 3": "External:资料 2"])
         w.files.releaseCoordination()
         guard case .failure(FileOperationBlocked.changed) = await operation.value else { return XCTFail("该报位置变了") }
         XCTAssertEqual(w.files.text(at: URL(fileURLWithPath: "/外/二/资料/稿.md")), "二没存的字\n", "稿照样存进自己的文件夹")
         // 按新名字再来一次，照常能做
-        let isDone = try await w.pool.withClosedDocuments(at: ["Device:资料"]) { true }
+        let isDone = try await w.pool.withClosedDocuments(at: ["External:资料"]) { true }
         XCTAssertTrue(isDone)
     }
 
@@ -244,20 +244,20 @@ final class WorkspaceRenameTests: XCTestCase {
     /// 文件夹在外面改了名：原址不可访问，核对没有结论。重选以后马上断开，给出新位置，不留一份锁着又没有横幅的页；
     /// 从列表打开的是新的一份，能写。
     func testMovedDocumentIsDetachedAtOnceAndLeavesThePathFree() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let old = try await w.open("Device:资料/稿.md")
+        let w = World(["External:资料": "/外/资料"])
+        let old = try await w.open("External:资料/稿.md")
         old.applyExternalBatchReplacement("没存的字\n")
         try await w.moveFolder("/外/资料", to: "/外/资料新")
         await w.clock.advance(by: 110)
         XCTAssertTrue(old.isPendingExternalMoveDetach, "原址不可访问，还没有结论")
-        w.mounts.roots["Device:资料"] = "/外/资料新"
-        w.rename(["Device:资料": "Device:资料新"])
+        w.mounts.roots["External:资料"] = "/外/资料新"
+        w.rename(["External:资料": "External:资料新"])
         XCTAssertTrue(old.isDetached)
         XCTAssertEqual(old.movedToURL, URL(fileURLWithPath: "/外/资料新/稿.md"))
-        XCTAssertEqual(old.logicalPath, "Device:资料新/稿.md")
+        XCTAssertEqual(old.logicalPath, "External:资料新/稿.md")
         XCTAssertEqual(old.currentText, "没存的字\n")
-        XCTAssertNil(w.pool.existingSession(for: "Device:资料新/稿.md"), "旧页不占新名字")
-        let fresh = try await w.open("Device:资料新/稿.md")
+        XCTAssertNil(w.pool.existingSession(for: "External:资料新/稿.md"), "旧页不占新名字")
+        let fresh = try await w.open("External:资料新/稿.md")
         XCTAssertFalse(fresh === old)
         XCTAssertTrue(fresh.canEdit)
         XCTAssertEqual(fresh.currentText, "原文\n")
@@ -265,13 +265,13 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 移动通知还排着队，没处理就换名了：照样认得出已经移走。
     func testMoveStillInTheQueueIsNoticedBeforeRenaming() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let old = try await w.open("Device:资料/稿.md")
+        let w = World(["External:资料": "/外/资料"])
+        let old = try await w.open("External:资料/稿.md")
         w.files.deliveryDelays = [[5000]]
         try await w.moveFolder("/外/资料", to: "/外/资料新")
         XCTAssertFalse(old.isPendingExternalMoveDetach)
-        w.mounts.roots["Device:资料"] = "/外/资料新"
-        w.rename(["Device:资料": "Device:资料新"])
+        w.mounts.roots["External:资料"] = "/外/资料新"
+        w.rename(["External:资料": "External:资料新"])
         XCTAssertTrue(old.isDetached)
         XCTAssertEqual(old.movedToURL, URL(fileURLWithPath: "/外/资料新/稿.md"))
         await w.clock.advance(by: 6000)
@@ -280,26 +280,26 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 系统已经锁了写盘、移动通知还没落定，正好换名：不占新名字，不然从列表打开的也写不了。
     func testLockedSessionDoesNotTakeTheNewName() async throws {
-        let w = World(["Device:资料 2": "/外/二"])
-        let doc = try await w.open("Device:资料 2/稿.md")
+        let w = World(["External:资料 2": "/外/二"])
+        let doc = try await w.open("External:资料 2/稿.md")
         doc.backing.lockWritesPermanently()
-        w.rename(["Device:资料 2": "Device:资料"])
+        w.rename(["External:资料 2": "External:资料"])
         XCTAssertTrue(doc.isDetached)
-        XCTAssertNil(w.pool.existingSession(for: "Device:资料/稿.md"))
+        XCTAssertNil(w.pool.existingSession(for: "External:资料/稿.md"))
     }
 
     /// 还没收到移动通知，换名时地址已经对不上：旧会话不登记到新名字下面，从列表打开的是能写的新一份。
     func testMoveNotNoticedYetDoesNotTakeTheNewName() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let old = try await w.open("Device:资料/稿.md")
+        let w = World(["External:资料": "/外/资料"])
+        let old = try await w.open("External:资料/稿.md")
         old.applyExternalBatchReplacement("没存的字\n")
         w.files.removeSilently(at: old.fileURL)
         w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料新/稿.md"))
-        w.mounts.roots["Device:资料"] = "/外/资料新"
-        w.rename(["Device:资料": "Device:资料新"])
+        w.mounts.roots["External:资料"] = "/外/资料新"
+        w.rename(["External:资料": "External:资料新"])
         XCTAssertTrue(old.isDetached)
         XCTAssertEqual(old.currentText, "没存的字\n")
-        let fresh = try await w.open("Device:资料新/稿.md")
+        let fresh = try await w.open("External:资料新/稿.md")
         XCTAssertFalse(fresh === old)
         XCTAssertTrue(fresh.canEdit)
     }
@@ -307,14 +307,14 @@ final class WorkspaceRenameTests: XCTestCase {
     /// 上面那种，移动通知晚到：说的正是新名字下面的那个地方，就补上新位置；说的是别处（后来占用旧名的另一个文件移走了），不补。
     func testLateMoveNoticeAddsTheNewLocation() async throws {
         for place in ["/外/资料新/稿.md", "/外/别处/稿.md"] {
-            let w = World(["Device:资料": "/外/资料"])
-            let old = try await w.open("Device:资料/稿.md")
+            let w = World(["External:资料": "/外/资料"])
+            let old = try await w.open("External:资料/稿.md")
             old.applyExternalBatchReplacement("没存的字\n")
             let before = old.fileURL, target = URL(fileURLWithPath: place)
             w.files.removeSilently(at: before)
             w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料新/稿.md"))
-            w.mounts.roots["Device:资料"] = "/外/资料新"
-            w.rename(["Device:资料": "Device:资料新"])
+            w.mounts.roots["External:资料"] = "/外/资料新"
+            w.rename(["External:资料": "External:资料新"])
             XCTAssertTrue(old.isDetached)
             XCTAssertNil(old.movedToURL)
             for observer in w.files.moveObservers { observer(before, target) }
@@ -328,13 +328,13 @@ final class WorkspaceRenameTests: XCTestCase {
     /// 没打开成功过的页（打不开的、还停在打开上的）里面什么都没有：地址变了就放掉，再取是新的一份，打得开。
     func testPageThatNeverOpenedStartsOver() async throws {
         for isStuck in [false, true] {
-            let w = World(["Device:资料": "/外/资料"])
+            let w = World(["External:资料": "/外/资料"])
             let before = URL(fileURLWithPath: "/外/资料/稿.md")
             if isStuck {
                 w.files.install("原文\n", at: before)
                 w.files.holdCoordination()
             }
-            let old = try w.obtain("Device:资料/稿.md")
+            let old = try w.obtain("External:资料/稿.md")
             if isStuck {
                 for _ in 0..<100 where w.files.heldCount == 0 { await Task.yield() }
                 XCTAssertEqual(w.files.heldCount, 1)
@@ -344,10 +344,10 @@ final class WorkspaceRenameTests: XCTestCase {
                 XCTAssertNotNil(old.loadError)
             }
             w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料新/稿.md"))
-            w.mounts.roots["Device:资料"] = "/外/资料新"
-            w.rename(["Device:资料": "Device:资料新"])
+            w.mounts.roots["External:资料"] = "/外/资料新"
+            w.rename(["External:资料": "External:资料新"])
             XCTAssertNil(w.pool.session(id: old.id))
-            let fresh = try w.obtain("Device:资料新/稿.md")
+            let fresh = try w.obtain("External:资料新/稿.md")
             XCTAssertFalse(fresh === old)
             w.files.releaseCoordination()
             await fresh.waitForOpening()
@@ -358,27 +358,27 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 只换名字、地址没变的，没打开成功的页留着原来的会话，文件回来以后重试照样打得开。
     func testFailedPageKeepsItsSessionWhenOnlyTheNameChanges() async throws {
-        let w = World(["Device:资料 2": "/外/二"])
-        let doc = try w.obtain("Device:资料 2/稿.md")
+        let w = World(["External:资料 2": "/外/二"])
+        let doc = try w.obtain("External:资料 2/稿.md")
         await doc.waitForOpening()
         XCTAssertNotNil(doc.loadError)
-        w.rename(["Device:资料 2": "Device:资料"])
+        w.rename(["External:资料 2": "External:资料"])
         XCTAssertTrue(w.pool.session(id: doc.id) === doc)
         w.files.install("原文\n", at: doc.fileURL)
         await doc.retryOpening()?.value
         XCTAssertTrue(doc.isLoaded)
-        XCTAssertEqual(doc.logicalPath, "Device:资料/稿.md")
+        XCTAssertEqual(doc.logicalPath, "External:资料/稿.md")
     }
 
     /// 移除文件夹时里面有一页还停在打开上：没有要存的，不等它。
     func testFolderCanBeRemovedWhileAPageIsStillOpening() async throws {
-        let w = World(["Device:资料": "/外/资料"])
+        let w = World(["External:资料": "/外/资料"])
         w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料/稿.md"))
         w.files.holdCoordination()
-        let doc = try w.obtain("Device:资料/稿.md")
+        let doc = try w.obtain("External:资料/稿.md")
         for _ in 0..<100 where w.files.heldCount == 0 { await Task.yield() }
         var isRemoved = false
-        let removing = Task { try await w.pool.withClosedDocuments(at: ["Device:资料"]) { isRemoved = true } }
+        let removing = Task { try await w.pool.withClosedDocuments(at: ["External:资料"]) { isRemoved = true } }
         for _ in 0..<300 where !isRemoved { await Task.yield() }
         XCTAssertTrue(isRemoved)
         XCTAssertTrue(doc.isClosed)
@@ -390,50 +390,50 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 移走以后又删掉了：断开，但没有新位置可开。
     func testMovedThenDeletedOffersNoNewLocation() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let old = try await w.open("Device:资料/稿.md")
+        let w = World(["External:资料": "/外/资料"])
+        let old = try await w.open("External:资料/稿.md")
         try await w.moveFolder("/外/资料", to: "/外/资料新")
         await w.clock.advance(by: 10)
         try w.files.deleteExternally(at: URL(fileURLWithPath: "/外/资料新/稿.md"))
         await w.clock.advance(by: 110)
         w.files.install("还有一篇\n", at: URL(fileURLWithPath: "/外/资料新/别的.md"))
-        w.mounts.roots["Device:资料"] = "/外/资料新"
-        w.rename(["Device:资料": "Device:资料新"])
+        w.mounts.roots["External:资料"] = "/外/资料新"
+        w.rename(["External:资料": "External:资料新"])
         XCTAssertTrue(old.isDetached)
         XCTAssertNil(old.movedToURL)
     }
 
     /// 两个同名文件夹，前一个改名重选，后一个顶上它的名字。前一个的旧页跟着自己的文件夹走，不能变成后一个的文稿，也不挡它。
     func testOldPageStaysWithItsOwnFolderWhenAnotherTakesTheName() async throws {
-        let w = World(["Device:资料": "/外/一/资料", "Device:资料 2": "/外/二/资料"])
-        let first = try await w.open("Device:资料/稿.md", text: "一的稿\n")
-        let second = try await w.open("Device:资料 2/稿.md", text: "二的稿\n")
+        let w = World(["External:资料": "/外/一/资料", "External:资料 2": "/外/二/资料"])
+        let first = try await w.open("External:资料/稿.md", text: "一的稿\n")
+        let second = try await w.open("External:资料 2/稿.md", text: "二的稿\n")
         first.applyExternalBatchReplacement("一没存的字\n")
         try await w.moveFolder("/外/一/资料", to: "/外/一/资料新")
         await w.clock.advance(by: 110)
-        w.mounts.roots["Device:资料"] = "/外/一/资料新"
-        w.rename(["Device:资料": "Device:资料新", "Device:资料 2": "Device:资料"])
-        XCTAssertEqual(first.logicalPath, "Device:资料新/稿.md")
+        w.mounts.roots["External:资料"] = "/外/一/资料新"
+        w.rename(["External:资料": "External:资料新", "External:资料 2": "External:资料"])
+        XCTAssertEqual(first.logicalPath, "External:资料新/稿.md")
         XCTAssertTrue(first.isDetached)
-        XCTAssertTrue(w.pool.existingSession(for: "Device:资料/稿.md") === second)
+        XCTAssertTrue(w.pool.existingSession(for: "External:资料/稿.md") === second)
         XCTAssertTrue(second.canEdit)
         // 「资料」现在是后一个：改名、移除它，只看它自己的文稿
-        let closed = try await w.pool.withClosedDocuments(at: ["Device:资料"]) { second.isClosed }
+        let closed = try await w.pool.withClosedDocuments(at: ["External:资料"]) { second.isClosed }
         XCTAssertTrue(closed)
         XCTAssertEqual(first.currentText, "一没存的字\n")
     }
 
     /// 早就断开的旧页也跟着换名字，断开的原因和正文不变。
     func testAlreadyDetachedPageFollowsTheName() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let old = try await w.open("Device:资料/稿.md")
-        _ = try await w.open("Device:资料/别的.md")
+        let w = World(["External:资料": "/外/资料"])
+        let old = try await w.open("External:资料/稿.md")
+        _ = try await w.open("External:资料/别的.md")
         old.applyExternalBatchReplacement("没存的字\n")
         try await w.files.move(from: old.fileURL, to: URL(fileURLWithPath: "/外/资料/子/稿.md"))
         await w.clock.advance(by: 110)
         XCTAssertTrue(old.isDetached)
-        w.rename(["Device:资料": "Device:文集"])
-        XCTAssertEqual(old.logicalPath, "Device:文集/稿.md")
+        w.rename(["External:资料": "External:文集"])
+        XCTAssertEqual(old.logicalPath, "External:文集/稿.md")
         XCTAssertEqual(old.movedToURL, URL(fileURLWithPath: "/外/资料/子/稿.md"))
         XCTAssertEqual(old.currentText, "没存的字\n")
     }
@@ -443,22 +443,22 @@ final class WorkspaceRenameTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
         let backups = SessionBackups(storage: BackupDirectory(folder))
-        let w = World(["Device:资料": "/外/资料"], backups: backups)
+        let w = World(["External:资料": "/外/资料"], backups: backups)
         let origin = URL(fileURLWithPath: "/外/资料/稿.md")
         w.fileIDs[origin] = "原来的"
         w.pool.backupOrigin = { [unowned w] _, url in BackupOrigin(url: url, fileID: w.fileIDs[url]) }
-        let old = try await w.open("Device:资料/稿.md")
+        let old = try await w.open("External:资料/稿.md")
         old.applyExternalBatchReplacement("没存的字\n")
         try await w.moveFolder("/外/资料", to: "/外/资料新")
         await w.clock.advance(by: 110)
         w.files.install("别人的\n", at: origin)
         w.fileIDs[origin] = "别人的"
-        w.mounts.roots["Device:资料"] = "/外/资料新"
-        w.rename(["Device:资料": "Device:资料新"])
+        w.mounts.roots["External:资料"] = "/外/资料新"
+        w.rename(["External:资料": "External:资料新"])
         _ = await old.backUpNow()?.value
         let found = await backups.list()
         let draft = try XCTUnwrap(found.first { $0.id == old.id })
-        XCTAssertEqual(draft.logicalPath, "Device:资料新/稿.md")
+        XCTAssertEqual(draft.logicalPath, "External:资料新/稿.md")
         XCTAssertEqual(draft.text, "没存的字\n")
         XCTAssertEqual(draft.origin.url, origin)
         XCTAssertEqual(draft.origin.fileID, "原来的")
@@ -469,17 +469,17 @@ final class WorkspaceRenameTests: XCTestCase {
 
     /// 文件夹在外面改了名、没有重选，动别的文件夹时顺带接了回来，名字还是原来的。里面移走的页马上断开、给出新位置，不等巡检。
     func testMovedDocumentIsSettledWhenItsFolderComesBackUnderTheSameName() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let old = try await w.open("Device:资料/稿.md")
+        let w = World(["External:资料": "/外/资料"])
+        let old = try await w.open("External:资料/稿.md")
         try await w.moveFolder("/外/资料", to: "/外/资料新")
         await w.clock.advance(by: 110)
         w.pool.retryRemovalChecks()
         XCTAssertFalse(old.isDetached, "还访问不到，没有结论")
-        w.mounts.roots["Device:资料"] = "/外/资料新"
+        w.mounts.roots["External:资料"] = "/外/资料新"
         w.pool.retryRemovalChecks()
         XCTAssertTrue(old.isDetached)
         XCTAssertEqual(old.movedToURL, URL(fileURLWithPath: "/外/资料新/稿.md"))
-        XCTAssertEqual(old.logicalPath, "Device:资料/稿.md")
+        XCTAssertEqual(old.logicalPath, "External:资料/稿.md")
     }
 
     // MARK: - 文件夹不在了
@@ -487,12 +487,12 @@ final class WorkspaceRenameTests: XCTestCase {
     /// 文件夹整个不见了（拔了盘、在别处删了），核对没有结论。没有要存的字的关得掉，没载入成的也算；
     /// 有的留着：核对期间才打的、正在冲突里的都算。
     func testOnlyPagesWithNothingToSaveCanBeClosedWhileTheFolderIsGone() async throws {
-        let w = World(["Device:资料": "/外/资料"])
-        let clean = try await w.open("Device:资料/净.md"), dirty = try await w.open("Device:资料/稿.md")
-        let late = try await w.open("Device:资料/晚.md"), conflicted = try await w.open("Device:资料/冲突.md")
+        let w = World(["External:资料": "/外/资料"])
+        let clean = try await w.open("External:资料/净.md"), dirty = try await w.open("External:资料/稿.md")
+        let late = try await w.open("External:资料/晚.md"), conflicted = try await w.open("External:资料/冲突.md")
         w.files.install("原文\n", at: URL(fileURLWithPath: "/外/资料/坏.md"))
         w.files.readFailure = .permissionDenied
-        let failed = try w.obtain("Device:资料/坏.md")
+        let failed = try w.obtain("External:资料/坏.md")
         await failed.waitForOpening()
         w.files.readFailure = nil
         XCTAssertFalse(failed.isLoaded)
@@ -532,7 +532,7 @@ final class WorkspaceRenameTests: XCTestCase {
             func names() -> [String: String] {
                 var used: Set<String> = [], result: [String: String] = [:]
                 for index in folders.indices where folders[index].isMounted {
-                    let base = "Device:" + (folders[index].listed as NSString).lastPathComponent
+                    let base = "External:" + (folders[index].listed as NSString).lastPathComponent
                     var name = base, suffix = 2
                     while used.contains(name) { name = "\(base) \(suffix)"; suffix += 1 }
                     used.insert(name)

@@ -386,48 +386,6 @@ final class WindowModelTests: XCTestCase {
         XCTAssertNil(legacy.recentlyClosed)
     }
 
-    func testLegacyExternalCopiesMigrateTogetherAndMissingReferencesStayOnlyInFavorites() throws {
-        let env = try makeEnvironment()
-        let existing = "外部文稿/旧稿.md"
-        let legacy = "Device:" + existing
-        let missing = "Device:外部文稿/丢失.md"
-        let file = env.documents.appending(path: existing)
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("旧稿正文".utf8).write(to: file)
-        // 上一版还保存着可以解析的单文件书签，升级时也不能重新打开工作区外的原件。
-        let outside = env.documents.deletingLastPathComponent().appending(path: "丢失.md")
-        try Data("外部原件".utf8).write(to: outside)
-        let bookmark = try outside.bookmarkData(options: .minimalBookmark)
-        let oldRecord = [missing: ["lastKnownPath": outside.path, "bookmarkData": bookmark.base64EncodedString()]]
-        env.defaults.set(try JSONEncoder().encode(oldRecord), forKey: "mdmde_standaloneFileBookmarks_v1")
-        let tab = BrowserTab(page: .document(legacy))
-        let gone = BrowserTab(page: .document(missing))
-        try save(SavedTabsMirror(tabs: [tab, gone], selectedID: tab.id, recentlyClosed: [tab, gone]), in: env)
-        env.defaults.set([legacy, missing, existing], forKey: "mdmde_favorites_v1")
-        env.defaults.set([legacy, missing], forKey: "mdmde_recentDocuments_v1")
-        let viewport = SavedViewportSnapshot(caretOffset: 2, scrollY: 42)
-        let key = "mdmde_viewportSnapshots_v1"
-        env.defaults.set(try JSONEncoder().encode([legacy: viewport]), forKey: key)
-
-        let app = launch(env, primary: true)
-        XCTAssertEqual(app.win.currentDocument, existing)
-        XCTAssertEqual(app.win.tabs.last?.currentPage, .startPage)
-        XCTAssertEqual(app.win.recentlyClosed.compactMap(\.documentPath), [existing])
-        XCTAssertEqual(app.shared.favorites, [existing, missing])
-        XCTAssertEqual(app.win.favoriteStatus(of: missing), .missing)
-        XCTAssertNil(app.store.url(for: missing))
-        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "外部原件")
-        XCTAssertEqual(app.shared.recent, [existing])
-        XCTAssertEqual(app.store.displayPath(of: existing), "Local://外部文稿/旧稿.md")
-        XCTAssertTrue(app.win.canAddItems(in: "外部文稿"))
-        XCTAssertNotNil(app.store.assetFolderSetting(forDocument: existing))
-        let data = try XCTUnwrap(env.defaults.data(forKey: key))
-        XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: data), [existing: viewport])
-        XCTAssertEqual(try Data(contentsOf: file), Data("旧稿正文".utf8))
-        XCTAssertNil(env.defaults.object(forKey: "mdmde_favorites_v1"), "旧的收藏路径数组转成条目以后删掉（R1）")
-        XCTAssertEqual(env.defaults.stringArray(forKey: "mdmde_recentDocuments_v1"), [existing])
-    }
-
     func testColdInboxAndOpenURLImportOnceIntoPreferredCloudRoot() async throws {
         let env = try makeEnvironment()
         env.defaults.set(DefaultCreateLocation.iCloud.rawValue, forKey: "mdmde_defaultCreateLocation_v1")
@@ -844,6 +802,30 @@ final class WindowModelTests: XCTestCase {
         XCTAssertFalse(win.submitAddress("Settings://没有这一级", usesSidebar: false))
     }
 
+    /// 「附件」照文件面板分节：每一节只列自己的，散着文稿的先列根目录，行里只写名字。自己成一页、写进路径时前面没有小标题，名字里写明在哪一节。
+    func testAttachmentFoldersAreListedLikeTheFilePanel() async throws {
+        let env = try makeEnvironment()
+        let (store, _, win) = try launchWithICloud(env)
+        _ = try await store.createFolder(at: .iCloudDocumentsRoot, named: folder)
+        let outside = env.documents.deletingLastPathComponent().appending(path: "外面/资料", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        _ = try await store.mountExternalFolder(url: outside)
+        func names() -> [[String]] { WorkspaceSection.allCases.map { win.settingsFolders(in: $0).map(\.name) } }
+        XCTAssertEqual(names(), [[folder], [folder], ["资料"]])
+
+        for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] { _ = try await store.createDocument(at: destination, named: "散稿") }
+        XCTAssertEqual(names(), [["根目录", folder], ["根目录", folder], ["资料"]])
+        let listed = WorkspaceSection.allCases.flatMap(win.settingsFolders)
+        XCTAssertEqual(
+            listed.map(\.section), ["本地工作区", "本地工作区", "iCloud工作区", "iCloud工作区", "我的\(store.localDeviceName)"]
+        )
+        XCTAssertEqual(
+            listed.map { win.title(of: .assetFolder($0.target)) },
+            ["本地工作区根目录", "\(folder)（本地工作区）", "iCloud工作区根目录", "\(folder)（iCloud工作区）", "资料"]
+        )
+        XCTAssertEqual(win.settingsMap.children(of: .attachments), listed.map { .assetFolder($0.target) }, "搜出来的先后和页面上一样")
+    }
+
     /// 根文件夹改名，它那一级跟着改名；移除了，记录里的换成「附件」。
     func testAssetFolderPageFollowsItsFolder() async throws {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
@@ -1164,42 +1146,42 @@ final class WindowModelTests: XCTestCase {
         try await waitUntil { win.currentDocument != nil || win.pendingErrorAlert != nil }
         XCTAssertEqual(win.currentDocument, path)
         XCTAssertTrue(store.isFile(path))
-        XCTAssertTrue(store.workspaces(in: .device).isEmpty)
+        XCTAssertTrue(store.workspaces(in: .external).isEmpty)
         XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "外部原件")
     }
 
-    /// 旧根目录路径恢复时换成现在的写法，缺失的单文件引用按找不到处理。
-    func testRestoreMigratesLegacyPathsInHistoryForwardStackAndRecentlyClosed() async throws {
+    /// 存着的路径是什么就是什么，不猜它指着别处：最外层有个叫「斟酌（根目录）」的文件夹，根目录又有同名的一篇，开着的、最近打开、展开的、看到哪儿，都还是夹里那一篇。
+    /// 找不到的文稿换成起始页；「前进」栈里的留着，到用的时候再看；「最近关闭」里停在找不到的文稿上的整条去掉。
+    func testRestoreTakesSavedPathsAsTheyAre() async throws {
         let env = try makeEnvironment()
         let seed = launch(env, primary: false)
-        let loose = try await seed.store.createDocument(at: .appDocumentsRoot, named: "散文稿")
-        let inFolder = try await seed.store.createDocument(in: folder, named: "甲")
-        XCTAssertEqual(loose, "散文稿.md")
-        let legacyLoose = "斟酌（根目录）/散文稿.md"
-        let legacyExternal = "Device:外部文稿/不在了.md"
+        let named = try await seed.store.createFolder(at: .appDocumentsRoot, named: "斟酌（根目录）")
+        let inside = try await seed.store.createDocument(in: named, named: "甲"), loose = try await seed.store.createDocument(at: .appDocumentsRoot, named: "甲")
+        XCTAssertEqual([inside, loose], ["斟酌（根目录）/甲.md", "甲.md"])
+        let missing = "External:外部文稿/不在了.md"
 
         let tab = BrowserTab(
-            historyEntries: [
-                entry(.document(legacyLoose), .preview),
-                entry(.document(legacyExternal), .split),
-                entry(.document(inFolder), .split),
-            ],
+            historyEntries: [entry(.document(loose), .preview), entry(.document(missing), .split), entry(.document(inside), .split)],
             historyIndex: 2,
-            pathForwardStack: [legacyLoose, legacyExternal, inFolder]
+            pathForwardStack: [inside, missing, loose]
         )
-        let closedLoose = BrowserTab(
-            historyEntries: [entry(.document(legacyExternal)), entry(.document(legacyLoose), .preview)],
-            historyIndex: 1,
-            pathForwardStack: [legacyExternal]
+        let closed = BrowserTab(
+            historyEntries: [entry(.document(missing)), entry(.document(inside), .preview)], historyIndex: 1, pathForwardStack: [missing]
         )
-        let closedGone = BrowserTab(page: .document(legacyExternal))
-        try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closedLoose, closedGone]), in: env)
+        try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closed, BrowserTab(page: .document(missing))]), in: env)
+        env.defaults.set([inside, missing, loose], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([named], forKey: "mdmde_expandedFolders_v1")
+        let snapshots = [inside: SavedViewportSnapshot(caretOffset: 2, scrollY: 42)]
+        env.defaults.set(try JSONEncoder().encode(snapshots), forKey: "mdmde_viewportSnapshots_v1")
 
         let restored = launch(env, primary: true)
-        let expectedTab = replacing(tab, entries: [entry(.document(loose), .preview), entry(.startPage), entry(.document(inFolder), .split)], forward: [loose, legacyExternal, inFolder])
-        XCTAssertEqual(restored.win.tabs, [expectedTab], "记录里的路径换成现在的写法，找不到的文稿换成起始页；「前进」栈只换写法")
-        let expectedClosed = replacing(closedLoose, entries: [entry(.document(legacyExternal)), entry(.document(loose), .preview)], forward: [legacyExternal])
-        XCTAssertEqual(restored.win.recentlyClosed, [expectedClosed], "「最近关闭」里的记录只换写法，停在找不到的文稿上的整条去掉")
+        let expected = replacing(tab, entries: [entry(.document(loose), .preview), entry(.startPage), entry(.document(inside), .split)])
+        XCTAssertEqual(restored.win.tabs, [expected])
+        XCTAssertEqual(restored.win.recentlyClosed, [closed])
+        XCTAssertEqual(restored.shared.recent, [inside, loose])
+        XCTAssertEqual(restored.shared.expanded, [named])
+        let kept = try XCTUnwrap(env.defaults.data(forKey: "mdmde_viewportSnapshots_v1"))
+        XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: kept), snapshots)
         let toast = try XCTUnwrap(restored.win.toastMessage)
         XCTAssertTrue(toast.contains("不在了.md"), toast)
     }

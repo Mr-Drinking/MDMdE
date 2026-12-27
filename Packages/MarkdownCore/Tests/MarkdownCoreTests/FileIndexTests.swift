@@ -19,18 +19,18 @@ final class FileIndexTests: XCTestCase {
 
     /// 改了名和重新扫一遍一样；名字是它开头的别的文件夹不受影响。
     func testRenamingARootMatchesAFreshScan() {
-        XCTAssertEqual(index("Device:资料 2", at: "/二").renamed(from: "Device:资料 2", to: "Device:资料"), index("Device:资料", at: "/二"))
-        let other = index("Device:资料 2", at: "/二")
-        XCTAssertEqual(other.renamed(from: "Device:资料", to: "Device:新"), other)
-        XCTAssertEqual(other.renamed(from: "Device:资料 2", to: "Device:资料 2"), other)
+        XCTAssertEqual(index("External:资料 2", at: "/二").renamed(from: "External:资料 2", to: "External:资料"), index("External:资料", at: "/二"))
+        let other = index("External:资料 2", at: "/二")
+        XCTAssertEqual(other.renamed(from: "External:资料", to: "External:新"), other)
+        XCTAssertEqual(other.renamed(from: "External:资料 2", to: "External:资料 2"), other)
     }
 
     func testMergingKeepsEveryPart() {
         var merged = index("斟酌笔记", at: "/本机")
-        merged.merge(index("Device:资料", at: "/外面"))
+        merged.merge(index("External:资料", at: "/外面"))
         XCTAssertEqual(merged.files.count, 4)
-        XCTAssertEqual(merged.childPaths["Device:资料/夹"], ["Device:资料/夹/里面.md"])
+        XCTAssertEqual(merged.childPaths["External:资料/夹"], ["External:资料/夹/里面.md"])
         XCTAssertEqual(merged.urls["斟酌笔记/稿.md"]?.path, "/本机/稿.md")
-        XCTAssertEqual(merged.urls["Device:资料/稿.md"]?.path, "/外面/稿.md")
+        XCTAssertEqual(merged.urls["External:资料/稿.md"]?.path, "/外面/稿.md")
     }
 }

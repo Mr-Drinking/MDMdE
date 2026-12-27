@@ -192,12 +192,12 @@ final class LinkCheckTests: XCTestCase {
 
     func testCandidatesAreTheDocumentsThatCanReachIt() {
         let files: Set<String> = [
-            "库/a.md", "库/深/b.markdown", "库/图.png", "库 2/c.md", "散.md", "iCloud:库/d.md", "iCloud:散.md", "Device:库/e.md", "Device:库/深/f.md",
+            "库/a.md", "库/深/b.markdown", "库/图.png", "库 2/c.md", "散.md", "iCloud:库/d.md", "iCloud:散.md", "External:库/e.md", "External:库/深/f.md",
         ]
         XCTAssertEqual(Set(Backlinks.candidates(for: "库/a.md", in: files)), ["库/深/b.markdown", "散.md"])
         XCTAssertEqual(Set(Backlinks.candidates(for: "库/图.png", in: files)), ["库/a.md", "库/深/b.markdown", "散.md"])
         XCTAssertEqual(Set(Backlinks.candidates(for: "iCloud:库/d.md", in: files)), ["iCloud:散.md"])
-        XCTAssertEqual(Set(Backlinks.candidates(for: "Device:库/e.md", in: files)), ["Device:库/深/f.md"])
+        XCTAssertEqual(Set(Backlinks.candidates(for: "External:库/e.md", in: files)), ["External:库/深/f.md"])
         // 散文件只有同一分区的散文件指得到
         XCTAssertEqual(Set(Backlinks.candidates(for: "散.md", in: files)), [])
         for target in files {

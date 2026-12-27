@@ -355,9 +355,9 @@ final class AuditRegressionTests: XCTestCase {
     }
 
     func testWorkspaceLinkRejectsPercentEncodedScopeEscapeAndColonSegments() {
-        // 本地根目录散文稿不得凭 %3A 跨作用域逃逸到 iCloud: / Device:
+        // 本地根目录散文稿不得凭 %3A 跨作用域逃逸到 iCloud: / External:
         XCTAssertNil(WorkspacePath.resolveLink("iCloud%3A日记/秘密.md", from: "草稿.md"))
-        XCTAssertNil(WorkspacePath.resolveLink("Device%3A外部/a.md", from: "草稿.md"))
+        XCTAssertNil(WorkspacePath.resolveLink("External%3A外部/a.md", from: "草稿.md"))
         XCTAssertNil(WorkspacePath.resolveLink("iCloud%3Afoo.md", from: "斟酌笔记/a.md"))
 
         // 文件夹不区分大小写判重：已存在 Archive.v1 时不得建议新建 archive.v1，说出真名

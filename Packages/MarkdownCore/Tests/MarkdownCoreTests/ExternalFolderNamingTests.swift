@@ -36,11 +36,11 @@ final class ExternalFolderNamingTests: XCTestCase {
         for device in ["iPhone", "iPad"] {
             XCTAssertEqual(
                 name(nil, "File Provider Storage", on: device),
-                WorkspaceDisplayScope.device.sectionTitle(localDeviceName: device)
+                WorkspaceDisplayScope.external.sectionTitle(localDeviceName: device)
             )
         }
-        XCTAssertEqual(WorkspaceDisplayScope.device.sectionTitle(localDeviceName: "iPhone"), "我的iPhone")
-        XCTAssertEqual(WorkspaceDisplayScope.device.sectionTitle(localDeviceName: "iPad"), "我的iPad")
+        XCTAssertEqual(WorkspaceDisplayScope.external.sectionTitle(localDeviceName: "iPhone"), "我的iPhone")
+        XCTAssertEqual(WorkspaceDisplayScope.external.sectionTitle(localDeviceName: "iPad"), "我的iPad")
         XCTAssertEqual(WorkspaceDisplayScope.workspace.sectionTitle(localDeviceName: "iPhone"), "本地工作区")
         XCTAssertEqual(WorkspaceDisplayScope.iCloud.sectionTitle(localDeviceName: "iPad"), "iCloud工作区")
     }
@@ -71,29 +71,27 @@ final class ExternalFolderNamingTests: XCTestCase {
 
     // MARK: 地址栏：根文件夹也叫「我的iPhone」
 
-    /// 文件面板里叫「我的iPhone」的那一行，逻辑路径是 `Device:我的iPhone/…`，写成`External://我的iPhone/…`。
+    /// 文件面板里叫「我的iPhone」的那一行，逻辑路径是 `External:我的iPhone/…`，写成`External://我的iPhone/…`。
     /// 「我的iPhone」就是根文件夹的名字，写不写开头都不会当成分区去掉，别的文件夹里有同名文稿也不会认错。
     func testAddressOfTheRootNamedLikeTheDeviceRoundTrips() {
         for device in ["iPhone", "iPad"] {
-            let rootName = WorkspaceDisplayScope.device.sectionTitle(localDeviceName: device)
-            let root = WorkspacePath.deviceLogicalRoot(forFolderName: rootName)
+            let rootName = WorkspaceDisplayScope.external.sectionTitle(localDeviceName: device)
+            let root = WorkspacePath.externalLogicalRoot(forFolderName: rootName)
             let doc = "\(root)/a.md"
             let nested = "\(root)/\(rootName)/a.md"
             // 「资料」排在前面，也有一篇 a.md
-            let workspaceNames = ["斟酌笔记", "Device:资料", root]
-            let documents: Set<String> = ["斟酌笔记/a.md", "Device:资料/a.md", doc, "\(root)/b.md", nested]
-            let folders: Set<String> = ["斟酌笔记", "Device:资料", root, "\(root)/\(rootName)"]
-            let scopes: [String: WorkspaceDisplayScope] = ["斟酌笔记": .workspace, "Device:资料": .device, root: .device]
+            let workspaceNames = ["斟酌笔记", "External:资料", root]
+            let documents: Set<String> = ["斟酌笔记/a.md", "External:资料/a.md", doc, "\(root)/b.md", nested]
+            let folders: Set<String> = ["斟酌笔记", "External:资料", root, "\(root)/\(rootName)"]
             func resolve(_ raw: String, from current: String? = nil) -> PathResolution {
                 PathResolver.resolve(
-                    raw, currentDocument: current, lastOpenedFolder: nil, workspaceNames: workspaceNames,
-                    documents: documents, folders: folders, workspaceScopes: scopes
+                    raw, currentDocument: current, lastOpenedFolder: nil, workspaceNames: workspaceNames, documents: documents, folders: folders
                 )
             }
 
-            XCTAssertEqual(WorkspacePath.displayPath(of: doc, in: .device), "External://\(rootName)/a.md")
+            XCTAssertEqual(WorkspacePath.displayPath(of: doc), "External://\(rootName)/a.md")
             for head in ["External://", ""] {
-                for current in [nil, "斟酌笔记/a.md", "Device:资料/a.md"] {
+                for current in [nil, "斟酌笔记/a.md", "External:资料/a.md"] {
                     XCTAssertEqual(resolve("\(head)\(rootName)/a.md", from: current), .document(doc), "\(head)，从\(current ?? "起始页")")
                     XCTAssertEqual(resolve("\(head)\(rootName)/a", from: current), .document(doc))
                     XCTAssertEqual(resolve("\(head)\(rootName)", from: current), .folder(root))
@@ -104,7 +102,7 @@ final class ExternalFolderNamingTests: XCTestCase {
             XCTAssertEqual(
                 PathResolver.suggestedNewDocumentPath(
                     from: "External://\(rootName)/新稿.md", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: workspaceNames,
-                    documents: documents, folders: folders, workspaceScopes: scopes
+                    documents: documents, folders: folders
                 ),
                 "\(root)/新稿.md"
             )

@@ -14,7 +14,7 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
     /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，路径写 `iCloud://`）。
     case iCloud
     /// 工作区外的本机文件夹（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库，路径写 `External://`）。
-    case device
+    case external
 
     var id: Self { self }
 
@@ -29,16 +29,7 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
         switch self {
         case .workspace: return .workspace
         case .iCloud: return .iCloud
-        case .device: return .device
-        }
-    }
-
-    init?(fromStored raw: String) {
-        switch raw {
-        case "workspace", "工作区", "本地工作区", "local", "本机": self = .workspace
-        case "iCloud", "iCloud工作区": self = .iCloud
-        case "device", "外部", "我的iPhone", "我的iPad": self = .device
-        default: return nil
+        case .external: return .external
         }
     }
 }
@@ -135,9 +126,8 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     /// 先照上次的名字列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
     var externalStage: DataStage = .complete
 
-    /// 界面展示名称：自动剥除内部 `iCloud:` / `Device:` 作用域前缀。
+    /// 界面展示名称：自动剥除内部 `iCloud:` / `External:` 作用域前缀。
     var displayName: String { WorkspacePath.name(of: name) }
-    var displayScope: WorkspaceDisplayScope { section.displayScope }
     var isICloud: Bool { section == .iCloud }
     var isBuiltIn: Bool { origin == .builtIn }
     var isExternalBookmark: Bool { origin == .externalBookmark }

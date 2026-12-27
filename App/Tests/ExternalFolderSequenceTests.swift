@@ -82,7 +82,7 @@ private final class FolderRun {
 
     private func open() {
         store = WorkspaceStore(
-            defaults: defaults, documentsDirectoryURL: documents, localDevicePrefix: "iPhone",
+            defaults: defaults, documentsDirectoryURL: documents, localDeviceName: "iPhone",
             trashItem: { try FileManager.default.removeItem(at: $0) }, securityScope: ledger.system
         )
         shared = SharedAppStore(store: store, defaults: defaults, backupDirectory: root.appending(path: "Backups", directoryHint: .isDirectory))

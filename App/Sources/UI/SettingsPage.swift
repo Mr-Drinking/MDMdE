@@ -436,7 +436,7 @@ extension CopyPathStyle {
 
     fileprivate var example: String {
         let path = "斟酌笔记/写作/大纲.md"
-        return WorkspacePath.copyablePath(of: path, in: .workspace, style: self)
+        return WorkspacePath.copyablePath(of: path, style: self)
     }
 }
 
@@ -501,7 +501,7 @@ private struct AttachmentSettings: View {
 
     var body: some View {
         @Bindable var model = model
-        let folders = model.settingsFolders
+        let sections = WorkspaceSection.allCases.filter { !model.settingsFolders(in: $0).isEmpty }
 
         Section {
             Picker("图片格式", selection: $model.imagePasteFormat) {
@@ -516,13 +516,14 @@ private struct AttachmentSettings: View {
         } footer: {
             Text("粘贴或拖进文稿的图片按所选格式保存；动图、多帧图片和SVG保留原图。")
         }
-        if !folders.isEmpty {
+        // 存放在哪里，照文件面板分节（作者定）
+        ForEach(sections) { section in
             Section {
-                ForEach(folders, id: \.target) { AssetFolderRow(folder: $0) }
+                ForEach(model.settingsFolders(in: section), id: \.target) { AssetFolderRow(folder: $0) }
             } header: {
-                SettingsHeading("存放位置")
+                SettingsHeading(section.sectionTitle(localDeviceName: model.store.localDeviceName))
             } footer: {
-                Text("按根文件夹各自设置。")
+                if section == sections.last { Text("附件的存放位置按根文件夹各自设置。") }
             }
         }
     }
@@ -536,7 +537,7 @@ private struct AssetFolderRow: View {
         let place = SettingsPlace.assetFolder(folder.target)
         let setting = model.store.assetFolderSetting(for: folder.target) ?? .standard
         SettingsLink(place: place, value: "\(setting.placement.displayTitle) · \(setting.folderName)") {
-            Label { Text(model.title(of: place)) } icon: { icon.foregroundStyle(Color.accentColor) }
+            Label { Text(folder.name) } icon: { icon.foregroundStyle(Color.accentColor) }
         }
         .accessibilityLabel("\(folder.name)，\(folder.section)，\(setting.placement.displayTitle)，\(setting.folderName)")
     }
@@ -577,9 +578,6 @@ private struct AssetFolderSettings: View {
 
     private var setting: AssetFolderSetting { model.store.assetFolderSetting(for: target) ?? .standard }
 
-    /// 根目录下的附件文件夹不能用系统的保留名。
-    private var isRoot: Bool { if case .folder = target { false } else { true } }
-
     private func change(_ edit: (inout AssetFolderSetting) -> Void) {
         guard var updated = model.store.assetFolderSetting(for: target) else { return }
         edit(&updated)
@@ -607,7 +605,7 @@ private struct AssetFolderSettings: View {
                 .submitLabel(.done)
                 // 边打边存，只存合规的
                 .onChange(of: folderName) { _, name in
-                    guard let valid = AssetFolderRules.validatedFolderName(name, forbiddingReservedRootNames: isRoot),
+                    guard let valid = AssetFolderRules.validatedFolderName(name, forbiddingReservedRootNames: target.isRoot),
                           valid != setting.folderName else { return }
                     change { $0.folderName = valid }
                 }
@@ -618,8 +616,9 @@ private struct AssetFolderSettings: View {
         } header: {
             SettingsHeading("文件夹名")
         } footer: {
-            if AssetFolderRules.validatedFolderName(folderName, forbiddingReservedRootNames: isRoot) == nil {
-                Text(isRoot
+            // 根目录下的不能用系统的保留名
+            if AssetFolderRules.validatedFolderName(folderName, forbiddingReservedRootNames: target.isRoot) == nil {
+                Text(target.isRoot
                     ? "文件夹名不能是空的，不能带“/”或“:”，不能以“.”开头，也不能使用系统保留名“Inbox”。"
                     : "文件夹名不能是空的，不能带“/”或“:”，也不能以“.”开头。")
                     .foregroundStyle(.red)

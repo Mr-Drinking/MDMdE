@@ -83,6 +83,22 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: defaultName))), setting)
     }
 
+    /// 散在根目录下的文稿，附件放在哪里本地、iCloud 各设各的，和里面的文件夹互不相干，下次启动读得回来。
+    func testRootLooseAssetSettingsAreKeptApart() async throws {
+        let env = try makeEnvironment()
+        let store = makeStore(env)
+        let folder = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
+        let local = AssetFolderSetting(placement: .topmost, folderName: "本机图片"), cloud = AssetFolderSetting(placement: .nearest, folderName: "云端图片")
+        store.setAssetFolderSetting(local, for: .localRoot)
+        XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud:散稿.md"), .standard, "没设过的是默认的")
+        store.setAssetFolderSetting(cloud, for: .iCloudRoot)
+        for store in [store, makeStore(env)] {
+            XCTAssertEqual(store.assetFolderSetting(forDocument: "散稿.md"), local)
+            XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud:散稿.md"), cloud)
+            XCTAssertEqual(store.assetFolderSetting(forDocument: "\(folder)/稿.md"), .standard)
+        }
+    }
+
     func testDeletingRootFolderForgetsItsIDAndAssetSetting() async throws {
         let env = try makeEnvironment()
         // 移不进「最近删除」：先走「没删成」，再走永久删除
@@ -134,7 +150,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let relaunched = makeStore(env)
         XCTAssertTrue(relaunched.isFile(renamed))
         XCTAssertFalse(relaunched.isFile(picked))
-        XCTAssertTrue(relaunched.workspaces(in: .device).isEmpty)
+        XCTAssertTrue(relaunched.workspaces(in: .external).isEmpty)
         XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "# 原稿.md\n")
     }
 
@@ -566,50 +582,38 @@ final class WorkspaceStoreStateTests: XCTestCase {
 
 extension WorkspaceStoreStateTests {
     /// 复制了还没确认打开就被结束，App又更新过，数据容器换了地址：收件箱里还是同一份交付，不再复制一份。
-    /// 旧版的标记按绝对地址存，也认得。同一个名字换成另一份交付，照常导入。
+    /// 同一个名字换成另一份交付，照常导入。
     func testUnconfirmedInboxCopyIsRememberedAfterTheContainerMoves() async throws {
-        let markersKey = "mdmde_unconfirmedInboxCopies_v1"
-        for savedByOldVersion in [false, true] {
-            var env = try makeEnvironment()
-            let store = makeStore(env)
-            let source = env.documents.appending(path: "Inbox/交付.md")
-            try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data("正文".utf8).write(to: source)
-            guard case .copy(let pending) = try await store.prepareIncomingFile(url: source) else { return XCTFail("应当复制进来") }
-            // 副本后来改过，内容和交付不一样了：再导入一次就会多出一份
-            try Data("副本里接着写的字".utf8).write(to: pending.diskItem.url)
-            if savedByOldVersion {
-                let saved = try XCTUnwrap(env.defaults.data(forKey: markersKey))
-                let markers = try XCTUnwrap(JSONSerialization.jsonObject(with: saved) as? [String: Any])
-                XCTAssertEqual(markers.count, 1)
-                let old = Dictionary(uniqueKeysWithValues: markers.values.map { (WorkspaceStore.incomingPathKey(source), $0) })
-                env.defaults.set(try JSONSerialization.data(withJSONObject: old), forKey: markersKey)
-            }
+        var env = try makeEnvironment()
+        let store = makeStore(env)
+        let source = env.documents.appending(path: "Inbox/交付.md")
+        try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("正文".utf8).write(to: source)
+        guard case .copy(let pending) = try await store.prepareIncomingFile(url: source) else { return XCTFail("应当复制进来") }
+        // 副本后来改过，内容和交付不一样了：再导入一次就会多出一份
+        try Data("副本里接着写的字".utf8).write(to: pending.diskItem.url)
 
-            let container = env.root.appending(path: "换过地址的容器", directoryHint: .isDirectory)
-            try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-            let documents = container.appending(path: "Documents", directoryHint: .isDirectory)
-            try FileManager.default.moveItem(at: env.documents, to: documents)
-            env = Environment(root: env.root, documents: documents, iCloudDocuments: env.iCloudDocuments, defaults: env.defaults)
-            let relaunched = makeStore(env)
-            func copies() throws -> [String] {
-                try FileManager.default.contentsOfDirectory(atPath: relaunched.builtInRootURL.path).filter { $0.hasPrefix("交付") }.sorted()
-            }
-            let delivery = try XCTUnwrap(relaunched.leftoverInboxCopies().first)
-            do {
-                let path = try await relaunched.receiveIncomingFile(url: delivery)
-                XCTFail("同一份交付又复制了一份：\(path)")
-            } catch FileImportIssue.copiedButNotOpened(let name) {
-                XCTAssertEqual(name, "交付.md")
-            }
-            XCTAssertEqual(try copies(), ["交付.md"], "旧版的标记：\(savedByOldVersion)")
-
-            try Data("另一份正文".utf8).write(to: delivery, options: .atomic)
-            let another = try await relaunched.receiveIncomingFile(url: delivery)
-            XCTAssertEqual(relaunched.readTextFromDisk(at: another), "另一份正文")
-            XCTAssertFalse(FileManager.default.fileExists(atPath: delivery.path))
-            XCTAssertNil(env.defaults.data(forKey: markersKey), "确认打开以后标记清掉")
+        let container = env.root.appending(path: "换过地址的容器", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        let documents = container.appending(path: "Documents", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: env.documents, to: documents)
+        env = Environment(root: env.root, documents: documents, iCloudDocuments: env.iCloudDocuments, defaults: env.defaults)
+        let relaunched = makeStore(env)
+        let delivery = try XCTUnwrap(relaunched.leftoverInboxCopies().first)
+        do {
+            let path = try await relaunched.receiveIncomingFile(url: delivery)
+            XCTFail("同一份交付又复制了一份：\(path)")
+        } catch FileImportIssue.copiedButNotOpened(let name) {
+            XCTAssertEqual(name, "交付.md")
         }
+        let copies = try FileManager.default.contentsOfDirectory(atPath: relaunched.builtInRootURL.path).filter { $0.hasPrefix("交付") }
+        XCTAssertEqual(copies, ["交付.md"])
+
+        try Data("另一份正文".utf8).write(to: delivery, options: .atomic)
+        let another = try await relaunched.receiveIncomingFile(url: delivery)
+        XCTAssertEqual(relaunched.readTextFromDisk(at: another), "另一份正文")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: delivery.path))
+        XCTAssertNil(env.defaults.data(forKey: "mdmde_unconfirmedInboxCopies_v1"), "确认打开以后标记清掉")
     }
 
     /// 故意还原时间戳，保证同样大小的原地改写只能靠正文区分。

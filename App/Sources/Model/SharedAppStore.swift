@@ -388,20 +388,9 @@ final class SharedAppStore {
         self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
             ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? false)
 
-        let rawExpanded = defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName]
-        expanded = Set(rawExpanded.map(resolvedStore.migrateLegacyLogicalPath).filter { !$0.isEmpty })
+        expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
 
-        // 迁移旧版分区折叠键（例如 loc:本机 / loc:local -> loc:workspace；移除已合并的 loc:git）
-        let rawCollapsed = defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? []
-        collapsedSections = Set(rawCollapsed.compactMap { entry -> String? in
-            guard entry.hasPrefix("loc:") else { return entry }
-            let raw = String(entry.dropFirst(4))
-            if raw == "git" || raw == "Git仓库" { return nil }
-            if let section = WorkspaceSection(fromStored: raw) {
-                return "loc:\(section.rawValue)"
-            }
-            return entry
-        })
+        collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
 
         previewMode = defaults.string(forKey: Self.previewModeKey).map(PreviewMode.init(fromStored:)) ?? .auto
         navBehavior = defaults.string(forKey: Self.navBehaviorKey).map(NavButtonBehavior.init(fromStored:)) ?? .parentPath
@@ -429,14 +418,7 @@ final class SharedAppStore {
 
         favoriteEntries = Self.loadFavoriteEntries(defaults: defaults, store: resolvedStore)
         // 没齐的那几份里的先留着，齐了再对（`dropMissingRecords`）
-        let migratedRecent = (defaults.stringArray(forKey: Self.recentKey) ?? [])
-            .map(resolvedStore.migrateLegacyLogicalPath)
-            .filter { !$0.isEmpty }
-        var seenRecent: Set<String> = []
-        recent = migratedRecent.filter { path in
-            guard seenRecent.insert(path).inserted else { return false }
-            return resolvedStore.isFile(path) || resolvedStore.mayStillExist(path)
-        }
+        recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { resolvedStore.isFile($0) || resolvedStore.mayStillExist($0) }
 
         if recent.isEmpty {
             let welcome = "\(WorkspaceStore.defaultWorkspaceName)/欢迎使用斟酌.md"
@@ -1486,8 +1468,8 @@ final class SharedAppStore {
             let legacyFolders = defaults.stringArray(forKey: legacyFavoriteFoldersKey)
             guard legacyPaths != nil || legacyFolders != nil else { return [] }
             let converted = FavoriteEntries.convertingLegacy(
-                paths: (legacyPaths ?? []).map(store.migrateLegacyLogicalPath),
-                folders: Set((legacyFolders ?? []).map(store.migrateLegacyLogicalPath)),
+                paths: legacyPaths ?? [],
+                folders: Set(legacyFolders ?? []),
                 roots: store.iCloudRootMappings(),
                 now: Date().timeIntervalSince1970,
                 indexedIsFolder: { path in store.isFolder(path) ? true : store.isFile(path) ? false : nil }

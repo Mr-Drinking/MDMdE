@@ -55,7 +55,7 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
             XCTAssertEqual(listed.map { FavoriteLocation.forLogicalPath($0.path, roots: mapping) }, remote.map(FavoriteLocation.iCloud))
         }
         XCTAssertEqual(FavoriteLocation.forLogicalPath("本地/草稿.md", roots: roots), .workspace("本地/草稿.md"))
-        XCTAssertEqual(FavoriteLocation.forLogicalPath("Device:外部/丙.md", roots: roots), .workspace("Device:外部/丙.md"))
+        XCTAssertEqual(FavoriteLocation.forLogicalPath("External:外部/丙.md", roots: roots), .workspace("External:外部/丙.md"))
 
         let numbered = [ICloudRootMapping(workspaceName: "iCloud:笔记 2", relativeRoot: "笔记")]
         XCTAssertEqual(FavoriteLocation.forLogicalPath("iCloud:笔记 2/甲.md", roots: numbered), .iCloud("笔记/甲.md"))
@@ -67,14 +67,14 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
     func testEntriesDroppedFromTheCloudRecordLeaveTheList() {
         let entries = cloudEntries(["笔记/甲.md", "未同步/乙.md", "笔记/丁.md"])
             + [FavoriteEntry(location: .workspace("本地/草稿.md"), isFolder: false, addedAt: 50),
-               FavoriteEntry(location: .workspace("Device:外部/丙.md"), isFolder: false, addedAt: 40)]
+               FavoriteEntry(location: .workspace("External:外部/丙.md"), isFolder: false, addedAt: 40)]
         let local = FavoriteEntries.syncRecords(entries)
         let remote = local.filter { $0.value.path != "未同步/乙.md" }
         let result = ThreeWayMerge.merge(local: local, remote: remote, baseline: local)
         let merged = FavoriteEntries.applying(result.local, to: entries)
         XCTAssertEqual(
             FavoriteEntries.displayList(merged, roots: roots, showsICloud: true).map(\.path),
-            ["iCloud:笔记/甲.md", "iCloud:笔记/丁.md", "本地/草稿.md", "Device:外部/丙.md"]
+            ["iCloud:笔记/甲.md", "iCloud:笔记/丁.md", "本地/草稿.md", "External:外部/丙.md"]
         )
     }
 
@@ -102,7 +102,7 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:未同步/子/乙.md", roots: []), "未同步/子/乙.md")
         XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "iCloud:未同步", roots: []), "未同步")
         XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "本地/草稿.md", roots: []))
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "Device:外部/丙.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "External:外部/丙.md", roots: []))
         XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "未同步/../乙.md", roots: []))
         XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "未同步/a:b.md", roots: []))
         XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "/", roots: []))
@@ -147,7 +147,7 @@ final class ICloudFavoriteChangesWhileUnavailableTests: XCTestCase {
         ]
         let before = FavoriteEntries.syncRecords(entries)
         let after = FavoriteEntries.syncRecords(FavoriteEntries.removing(.workspace("本地/草稿.md"), from: entries)
-            + [FavoriteEntry(location: .workspace("Device:外部/丙.md"), isFolder: false, addedAt: 3)])
+            + [FavoriteEntry(location: .workspace("External:外部/丙.md"), isFolder: false, addedAt: 3)])
         XCTAssertEqual(before, after)
         XCTAssertEqual(ThreeWayMerge.merge(local: after, remote: before, baseline: before).remote, [:])
     }

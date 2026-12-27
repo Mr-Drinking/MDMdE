@@ -61,7 +61,7 @@ private final class LaunchRun {
             .local: env.documents.appending(path: "斟酌笔记"), .cloud: env.cloudDocuments,
             .papers: try env.makeFolder("外面/资料", [:]), .drive: try env.makeFolder("外面/盘", [:]),
         ]
-        for (part, prefix) in [(Part.local, "斟酌笔记/"), (.cloud, "iCloud:"), (.papers, "Device:资料/"), (.drive, "Device:盘/")] {
+        for (part, prefix) in [(Part.local, "斟酌笔记/"), (.cloud, "iCloud:"), (.papers, "External:资料/"), (.drive, "External:盘/")] {
             // 连同「本机.md」一共十二篇：最近项目只留十二条，再多就是挤掉的
             for name in part == .local ? ["甲.md", "乙.md"] : ["甲.md", "乙.md", "丙.md"] {
                 let url = folders[part]!.appending(path: name)

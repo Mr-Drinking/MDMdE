@@ -199,7 +199,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: welcome.path))
     }
 
-    func testRootCreationAndRenameCoexistCleanlyWithDeviceScopedExternalWorkspace() async throws {
+    func testRootCreationAndRenameCoexistCleanlyWithExternalWorkspace() async throws {
         let model = try makeWindow()
         let store = model.store
         let root = store.documentsDirectoryURL
@@ -209,7 +209,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let original = external.appending(path: "笔记.md")
         try Data("外部原件\n".utf8).write(to: original)
         let mounted = try await store.mountExternalFolder(url: external)
-        XCTAssertEqual(mounted.name, WorkspacePath.deviceLogicalRoot(forFolderName: "项目"))
+        XCTAssertEqual(mounted.name, WorkspacePath.externalLogicalRoot(forFolderName: "项目"))
         let path = mounted.name + "/笔记.md"
         let session = try await loadedSession(path, in: model)
 
@@ -217,7 +217,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let destination = try XCTUnwrap(model.createItemRequest?.destination)
         XCTAssertEqual(destination, .appDocumentsRoot)
 
-        // 本机根目录新建同名「项目」使用独立作用域，既不覆盖也不顶掉外部挂载的 Device:项目
+        // 本机根目录新建同名「项目」使用独立作用域，既不覆盖也不顶掉外部挂载的 External:项目
         let localSameName = try await store.createFolder(at: destination, named: "项目")
         XCTAssertEqual(localSameName, "项目")
         XCTAssertEqual(store.workspace(named: mounted.name)?.id, mounted.id)
@@ -240,7 +240,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let external = store.documentsDirectoryURL.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: local, to: external)
         let mounted = try await store.mountExternalFolder(url: external)
-        XCTAssertEqual(mounted.name, WorkspacePath.deviceLogicalRoot(forFolderName: name))
+        XCTAssertEqual(mounted.name, WorkspacePath.externalLogicalRoot(forFolderName: name))
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
         model.requestCreateFromFileTreeToolbar(.file)
         let destination = try XCTUnwrap(model.createItemRequest?.destination)
@@ -402,6 +402,20 @@ final class WorkspaceStoreTests: XCTestCase {
         let restored = try await store.rename(path: moved, to: "外部文稿")
         XCTAssertEqual(restored, root)
         XCTAssertTrue(store.isFile(doc))
+    }
+
+    /// 最外层的文件夹叫什么都是普通文件夹：按路径新建的建在它里面，不建到外面的根目录，也不去打开那里同名的一篇。
+    func testCreatingByPathStaysInsideTheNamedFolder() async throws {
+        let model = try makeWindow(), store = model.store
+        let named = try await store.createFolder(at: .appDocumentsRoot, named: "斟酌（根目录）")
+        let loose = try await store.createDocument(at: .appDocumentsRoot, named: "新稿")
+        let path = try XCTUnwrap(model.suggestedNewDocumentPath(from: "\(named)/新稿"))
+        XCTAssertEqual(path, "斟酌（根目录）/新稿.md")
+        XCTAssertEqual(store.nearestFolderRow(of: path), .item(named))
+        let created = try await store.createDocumentAtFullLogicalPath(path)
+        XCTAssertEqual(created, path)
+        XCTAssertEqual(store.url(for: created)?.deletingLastPathComponent().lastPathComponent, named)
+        XCTAssertEqual(Set(store.files.filter { WorkspacePath.name(of: $0) == loose }), [loose, path])
     }
 
     func testShareDismissalIsIdempotentAndHandlesLostPresenter() {

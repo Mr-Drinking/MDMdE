@@ -64,7 +64,7 @@ public struct SessionBackup: Codable, Sendable {
     /// 地址换成这条路径现在的。文件标识不换，同一个位置成了另一个文件的照旧进冲突。
     /// 外部文件夹、iCloud里的不换，地址对不上就是换了地方。
     public func relocated(to address: URL?) -> SessionBackup {
-        guard let address, !WorkspacePath.isDeviceScopePath(logicalPath), !WorkspacePath.isICloudContainerPath(logicalPath),
+        guard let address, !WorkspacePath.isExternalScopePath(logicalPath), !WorkspacePath.isICloudContainerPath(logicalPath),
               origin.account == nil, origin.generation == nil else { return self }
         var copy = self
         copy.origin = BackupOrigin(url: address, fileID: origin.fileID)

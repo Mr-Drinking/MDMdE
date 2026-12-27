@@ -4,7 +4,7 @@
 
 import Foundation
 
-/// 扫描出来的文件索引：有哪些文件夹和文件、各在哪儿、每个文件夹里依次是什么。键都是逻辑路径（`斟酌笔记/稿.md`、`Device:资料/稿.md`）。
+/// 扫描出来的文件索引：有哪些文件夹和文件、各在哪儿、每个文件夹里依次是什么。键都是逻辑路径（`斟酌笔记/稿.md`、`External:资料/稿.md`）。
 /// 每一份各扫各的（`ScanScheduler`），列表和索引换上的时候再合成一份。
 public struct FileIndex: Equatable, Sendable {
     public var folders: Set<String> = []

@@ -155,17 +155,15 @@ extension WorkspaceStore {
     func createDocumentAtFullLogicalPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil) async throws -> String {
         let names = folderNames()
         let touched: Set<IndexPart> = [indexPart(of: fullPath)]
-        let normalizedFull = WorkspacePath.migratingLegacyLooseRootPath(fullPath)
-        guard !normalizedFull.isEmpty else { throw CocoaError(.fileWriteInvalidFileName) }
-        let isICloud = WorkspacePath.isICloudContainerPath(normalizedFull)
+        let isICloud = WorkspacePath.isICloudContainerPath(fullPath)
         let permit = isICloud ? try (cloudPermit ?? iCloudImportPermit()) : nil
         if let permit, !permit.isCurrent || !canUseICloudImportGeneration(permit.generation) {
             throw FileImportIssue.iCloudUnavailable
         }
 
         // 支持直接建在本地或 iCloud 根目录的单段平铺散文件（如 `草稿.md`、`iCloud:草稿.md`）
-        if !normalizedFull.contains("/") {
-            let rawFileName = WorkspacePath.stripScopePrefix(normalizedFull)
+        if !fullPath.contains("/") {
+            let rawFileName = WorkspacePath.stripScopePrefix(fullPath)
             let fileName = FileNameCollisionRules.normalizedNFC(rawFileName)
             guard FileTreeCreateRules.isValidAppRootFolderName(fileName, reservedNames: Self.reservedRootFolderNames) else {
                 throw CocoaError(.fileWriteInvalidFileName)
@@ -190,11 +188,11 @@ extension WorkspaceStore {
             return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: fileName) : fileName
         }
 
-        let wsName = WorkspacePath.workspace(of: normalizedFull)
+        let wsName = WorkspacePath.workspace(of: fullPath)
         guard let wsRoot = urlByLogicalPath[wsName] else {
             throw CocoaError(.fileNoSuchFile)
         }
-        let rel = WorkspacePath.relative(normalizedFull)
+        let rel = WorkspacePath.relative(fullPath)
         let parts = rel.components(separatedBy: "/").map(FileNameCollisionRules.normalizedNFC)
         guard !parts.isEmpty,
               parts.allSatisfy(FileTreeCreateRules.isValidItemName)

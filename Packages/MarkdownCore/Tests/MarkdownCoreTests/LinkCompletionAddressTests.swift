@@ -55,7 +55,7 @@ final class LinkCompletionAddressTests: XCTestCase {
         let bodyResult = await analyzer.analysis(of: body), bodyAnalysis = try XCTUnwrap(bodyResult)
         for (document, path) in [
             ("库/文 (1)/深/稿.md", "库/文 (1)/a#b.md"), ("库/稿.md", "库/100% 对/深/a.md"), ("散.md", "库/深/a b.md"), ("iCloud:散.md", "iCloud:库/a.md"),
-            ("Device:资 料/甲/稿.md", "Device:资 料/乙/a.md"),
+            ("External:资 料/甲/稿.md", "External:资 料/乙/a.md"),
         ] {
             for index in targets.indices {
                 let text = try choose({ LinkCompletion.items(for: targets, in: path, at: $0, from: document)[index] }, in: "[甲](##|光标|)")

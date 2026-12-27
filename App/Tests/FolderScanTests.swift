@@ -22,7 +22,7 @@ final class FolderScanTests: XCTestCase {
         let loose = try makeFolder(env, "别处", ["外来.md": "# 外来\n"]).appending(path: "外来.md")
         for folder in [drive, other] { _ = try await store.mountExternalFolder(url: folder) }
         let stuck = try await StuckFolder(drive)
-        let folder = "Device:资料"
+        let folder = "External:资料"
         try await finishes("新建文稿") { _ = try await store.createDocument(at: .appDocumentsRoot, named: "新稿") }
         try await finishes("新建文件夹") { _ = try await store.createFolder(at: .folder(folder), named: "夹") }
         try await finishes("改名") { _ = try await store.rename(path: "\(folder)/稿.md", to: "改名.md") }
@@ -33,18 +33,18 @@ final class FolderScanTests: XCTestCase {
         try await finishes("打开外来的文稿") { _ = try await store.receiveIncomingFile(url: loose) }
         try await finishes("打开别的文件夹") { _ = try await store.mountExternalFolder(url: later) }
         XCTAssertEqual(Set(store.files.filter { $0.hasPrefix(folder) }), ["\(folder)/改名.md", "\(folder)/夹/新稿.md"])
-        window.removeWorkspace(named: "Device:后来的")
-        try await waitUntil { names(store) == ["Device:网盘", folder] }
+        window.removeWorkspace(named: "External:后来的")
+        try await waitUntil { names(store) == ["External:网盘", folder] }
         // 回前台：别处的变化看得到
         try Data().write(to: other.appending(path: "外面放的.md"))
         window.handleSceneDidBecomeActive()
         try await waitUntil { store.isFile("\(folder)/外面放的.md") }
-        XCTAssertTrue(store.isFile("Device:网盘/盘.md"), "卡住的那个停在原来的样子")
+        XCTAssertTrue(store.isFile("External:网盘/盘.md"), "卡住的那个停在原来的样子")
 
         stuck.release()
         try Data().write(to: drive.appending(path: "盘里新的.md"))
         await store.rescanAllWorkspacesAsync()
-        XCTAssertTrue(store.isFile("Device:网盘/盘里新的.md"))
+        XCTAssertTrue(store.isFile("External:网盘/盘里新的.md"))
         XCTAssertEqual(env.ledger.violations, [])
     }
 
@@ -67,13 +67,13 @@ final class FolderScanTests: XCTestCase {
                 XCTAssertTrue(store.unmountExternalWorkspace(id))
             }
             try await finishes("原来等着的") { await waiting.value }
-            let expected = replaces ? ["Device:资料"] : []
+            let expected = replaces ? ["External:资料"] : []
             XCTAssertEqual(names(store), expected)
             stuck.release()
             await store.rescanAllWorkspacesAsync()
             try await waitUntil { env.ledger.activeFolders == (replaces ? ["资料": 1] : [:]) }
             XCTAssertEqual(names(store), expected)
-            XCTAssertEqual(store.files.filter(WorkspacePath.isDeviceScopePath), replaces ? ["Device:资料/稿.md"] : [])
+            XCTAssertEqual(store.files.filter(WorkspacePath.isExternalScopePath), replaces ? ["External:资料/稿.md"] : [])
             XCTAssertEqual(env.ledger.violations, [])
         }
     }
@@ -86,8 +86,8 @@ final class FolderScanTests: XCTestCase {
             let drive = try makeFolder(env, "外面/网盘", ["盘.md": "# 盘\n"])
             try await pick(drive, in: window)
             var lock = isOpen ? nil : try await holdCopyDirectory(drive)
-            window.openFile("Device:网盘/盘.md")
-            let session = try XCTUnwrap(window.documentSession(for: "Device:网盘/盘.md"))
+            window.openFile("External:网盘/盘.md")
+            let session = try XCTUnwrap(window.documentSession(for: "External:网盘/盘.md"))
             if isOpen {
                 try await waitUntil { session.isLoaded }
                 lock = try await holdDocument(session)
@@ -95,7 +95,7 @@ final class FolderScanTests: XCTestCase {
             }
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertEqual(session.isLoaded, isOpen)
-            window.removeWorkspace(named: "Device:网盘")
+            window.removeWorkspace(named: "External:网盘")
             try await waitUntil { names(store).isEmpty }
             XCTAssertNil(window.pendingErrorAlert)
             XCTAssertTrue(session.isClosed)
@@ -137,7 +137,7 @@ final class FolderScanTests: XCTestCase {
         try Data().write(to: folder.appending(path: "新.md"))
         await store.rescanAllWorkspacesAsync()
         XCTAssertEqual(store.indexRevision, revision + 1)
-        XCTAssertTrue(store.isFile("Device:资料/新.md"))
+        XCTAssertTrue(store.isFile("External:资料/新.md"))
     }
 
     // MARK: - 启动
@@ -150,7 +150,7 @@ final class FolderScanTests: XCTestCase {
         do {
             let (_, window) = makeApp(env, isPrimary: true)
             for folder in [drive, other] { try await pick(folder, in: window) }
-            for path in ["Device:资料/稿.md", "Device:网盘/盘.md"] {
+            for path in ["External:资料/稿.md", "External:网盘/盘.md"] {
                 window.openFile(path, inNewTab: true)
                 window.toggleFavorite(path)
             }
@@ -161,26 +161,26 @@ final class FolderScanTests: XCTestCase {
         let start = ContinuousClock.now
         let (store, window) = makeApp(env, isPrimary: true)
         XCTAssertLessThan(start.duration(to: .now), .milliseconds(500), "启动被一个文件夹卡住")
-        XCTAssertEqual(names(store), ["Device:网盘", "Device:资料"])
+        XCTAssertEqual(names(store), ["External:网盘", "External:资料"])
         XCTAssertTrue(store.workspaces.filter(\.isExternalBookmark).allSatisfy { $0.externalStage == .waiting })
         func check(_ when: String) {
-            let expected: Set = ["Device:资料/稿.md", "Device:网盘/盘.md"]
+            let expected: Set = ["External:资料/稿.md", "External:网盘/盘.md"]
             XCTAssertEqual(Set(window.tabs.compactMap(\.documentPath)), expected, when)
             XCTAssertEqual(Set(window.favorites), expected, when)
-            XCTAssertEqual(Set(window.recent.filter(WorkspacePath.isDeviceScopePath)), expected, when)
+            XCTAssertEqual(Set(window.recent.filter(WorkspacePath.isExternalScopePath)), expected, when)
             XCTAssertFalse(window.favorites.contains { window.favoriteStatus(of: $0).isDimmed }, "\(when)：先闪一下灰")
             XCTAssertNil(window.toastMessage, when)
         }
         check("刚启动")
-        try await waitUntil { store.isFile("Device:资料/稿.md") }
+        try await waitUntil { store.isFile("External:资料/稿.md") }
         check("资料扫到了")
-        XCTAssertNotNil(window.documentSession(for: "Device:资料/稿.md"))
-        XCTAssertNil(window.documentSession(for: "Device:网盘/盘.md"))
-        XCTAssertEqual(store.stage(ofPath: "Device:网盘/盘.md"), .waiting)
+        XCTAssertNotNil(window.documentSession(for: "External:资料/稿.md"))
+        XCTAssertNil(window.documentSession(for: "External:网盘/盘.md"))
+        XCTAssertEqual(store.stage(ofPath: "External:网盘/盘.md"), .waiting)
         stuck.release()
-        try await waitUntil { store.isFile("Device:网盘/盘.md") }
+        try await waitUntil { store.isFile("External:网盘/盘.md") }
         check("网盘扫到了")
-        let session = try XCTUnwrap(window.documentSession(for: "Device:网盘/盘.md"))
+        let session = try XCTUnwrap(window.documentSession(for: "External:网盘/盘.md"))
         try await waitUntil { session.isLoaded }
         XCTAssertEqual(session.currentText, "# 盘\n")
         XCTAssertEqual(env.ledger.violations, [])
@@ -193,7 +193,7 @@ final class FolderScanTests: XCTestCase {
         do {
             let (_, window) = makeApp(env, isPrimary: true)
             try await pick(folder, in: window)
-            for name in ["在.md", "没了.md", "关了.md"] { window.openFile("Device:资料/\(name)", inNewTab: true) }
+            for name in ["在.md", "没了.md", "关了.md"] { window.openFile("External:资料/\(name)", inNewTab: true) }
             window.closeTab(window.selectedID)
             try await waitUntil { window.recentlyClosed.count == 1 }
             window.handleSceneDidEnterBackground()
@@ -201,11 +201,11 @@ final class FolderScanTests: XCTestCase {
         try await waitUntil { env.ledger.activeFolders.isEmpty }
         for name in ["没了.md", "关了.md"] { try FileManager.default.removeItem(at: folder.appending(path: name)) }
         let (store, window) = makeApp(env, isPrimary: true)
-        XCTAssertTrue(window.tabs.contains { $0.documentPath == "Device:资料/没了.md" }, "还没扫到，不知道在不在")
+        XCTAssertTrue(window.tabs.contains { $0.documentPath == "External:资料/没了.md" }, "还没扫到，不知道在不在")
         XCTAssertEqual(window.recentlyClosed.count, 1)
-        try await waitUntil { store.isFile("Device:资料/在.md") }
-        XCTAssertEqual(window.tabs.compactMap(\.documentPath), ["Device:资料/在.md"])
-        XCTAssertEqual(window.recent.filter(WorkspacePath.isDeviceScopePath), ["Device:资料/在.md"])
+        try await waitUntil { store.isFile("External:资料/在.md") }
+        XCTAssertEqual(window.tabs.compactMap(\.documentPath), ["External:资料/在.md"])
+        XCTAssertEqual(window.recent.filter(WorkspacePath.isExternalScopePath), ["External:资料/在.md"])
         XCTAssertEqual(window.recentlyClosed, [])
         XCTAssertEqual(window.toastMessage, "上次打开的文稿已移动或删除：没了.md。")
     }
@@ -217,8 +217,8 @@ final class FolderScanTests: XCTestCase {
         do {
             let (_, window) = makeApp(env, isPrimary: true)
             try await pick(folder, in: window)
-            window.openFile("Device:资料/稿.md")
-            let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))
+            window.openFile("External:资料/稿.md")
+            let session = try XCTUnwrap(window.documentSession(for: "External:资料/稿.md"))
             try await waitUntil { session.isLoaded }
             session.applyExternalBatchReplacement("没存的字")
             _ = await session.backUpNow()?.value
@@ -228,11 +228,11 @@ final class FolderScanTests: XCTestCase {
         let stuck = try await StuckFolder(folder)
         let (_, window) = makeApp(env, isPrimary: true)
         try await waitUntil { !window.shared.scanningBackups }
-        XCTAssertTrue(window.shared.waitingForBackup(of: "Device:资料/稿.md"))
-        XCTAssertNil(window.documentSession(for: "Device:资料/稿.md"), "先不按没改过的打开")
+        XCTAssertTrue(window.shared.waitingForBackup(of: "External:资料/稿.md"))
+        XCTAssertNil(window.documentSession(for: "External:资料/稿.md"), "先不按没改过的打开")
         stuck.release()
-        try await waitUntil { window.documentSession(for: "Device:资料/稿.md")?.isLoaded == true }
-        let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))
+        try await waitUntil { window.documentSession(for: "External:资料/稿.md")?.isLoaded == true }
+        let session = try XCTUnwrap(window.documentSession(for: "External:资料/稿.md"))
         XCTAssertEqual(session.currentText, "没存的字")
         XCTAssertFalse(session.isDetached)
         try await waitUntil { session.canEdit }
@@ -256,7 +256,7 @@ final class FolderScanTests: XCTestCase {
         let store = makeStore(env)
         try await finishes("原地打开") {
             let path = try await store.receiveIncomingFile(url: folder.appending(path: "稿.md"))
-            XCTAssertEqual(path, "Device:资料/稿.md")
+            XCTAssertEqual(path, "External:资料/稿.md")
         }
         try await finishes("拷进来") {
             let path = try await store.receiveIncomingFile(url: loose)
@@ -274,35 +274,35 @@ final class FolderScanTests: XCTestCase {
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let (store, window) = makeApp(env)
         for folder in [one, two] { try await pick(folder, in: window) }
-        for path in ["Device:资料/稿.md", "Device:资料 2/稿.md"] { window.toggleFavorite(path) }
+        for path in ["External:资料/稿.md", "External:资料 2/稿.md"] { window.toggleFavorite(path) }
         let renamed = env.root.appending(path: "一/资料新", directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: one, to: renamed)
         let stuck = try await StuckFolder(renamed)
         window.mountFolder(url: renamed, replacingWorkspaceID: nil)
         try await waitUntil { env.savedNames.first == "资料新" }
-        XCTAssertEqual(names(store), ["Device:资料", "Device:资料 2"], "还在扫描")
+        XCTAssertEqual(names(store), ["External:资料", "External:资料 2"], "还在扫描")
         // 换上新名字的前一刻，存在偏好里的样子，当作 App 就停在这里
         let copy = MemoryDefaults(copying: env.defaults)
         stuck.release()
 
         let (next, later) = makeApp(env, defaults: copy)
-        XCTAssertEqual(names(next), ["Device:资料", "Device:资料 2"], "先照上次的名字列着")
+        XCTAssertEqual(names(next), ["External:资料", "External:资料 2"], "先照上次的名字列着")
         await next.rescanAllWorkspacesAsync()
-        XCTAssertEqual(names(next), ["Device:资料新", "Device:资料"])
-        XCTAssertEqual(Set(later.favorites), ["Device:资料新/稿.md", "Device:资料/稿.md"])
-        XCTAssertEqual(next.url(for: "Device:资料新/稿.md").flatMap { try? String(contentsOf: $0, encoding: .utf8) }, "# 一\n")
+        XCTAssertEqual(names(next), ["External:资料新", "External:资料"])
+        XCTAssertEqual(Set(later.favorites), ["External:资料新/稿.md", "External:资料/稿.md"])
+        XCTAssertEqual(next.url(for: "External:资料新/稿.md").flatMap { try? String(contentsOf: $0, encoding: .utf8) }, "# 一\n")
     }
 
     /// 在「资料」里新建、改名、移动、复制、删除，磁盘上做完了，扫描卡在里面的一个子文件夹上。这时「资料」在外面改了名，
     /// 用户重新选了它，前面那一笔跟着放行。标签页、收藏要改在「资料新」里；顶上来叫「资料」的另一个文件夹，它的收藏不动。
     func testFolderTakesANewNameWhileAnOperationWaits() async throws {
         let operations: [(String, @MainActor (WindowModel) -> Void, String, String)] = [
-            ("新建", { $0.createDocument(at: .folder("Device:资料"), named: "新") }, "新.md", "稿.md"),
-            ("改名", { $0.rename(path: "Device:资料/稿.md", to: "改名.md") }, "改名.md", "改名.md"),
-            ("移动", { $0.move(paths: ["Device:资料/稿.md"], toFolder: "Device:资料/夹") }, "夹/稿.md", "夹/稿.md"),
-            ("复制", { $0.duplicate(path: "Device:资料/稿.md") }, "稿副本.md", "稿.md"),
+            ("新建", { $0.createDocument(at: .folder("External:资料"), named: "新") }, "新.md", "稿.md"),
+            ("改名", { $0.rename(path: "External:资料/稿.md", to: "改名.md") }, "改名.md", "改名.md"),
+            ("移动", { $0.move(paths: ["External:资料/稿.md"], toFolder: "External:资料/夹") }, "夹/稿.md", "夹/稿.md"),
+            ("复制", { $0.duplicate(path: "External:资料/稿.md") }, "稿副本.md", "稿.md"),
             ("删除", {
-                $0.requestDelete(["Device:资料/稿.md"])
+                $0.requestDelete(["External:资料/稿.md"])
                 $0.confirmDelete($0.pendingDeleteRequest!)
             }, "", ""),
         ]
@@ -312,7 +312,7 @@ final class FolderScanTests: XCTestCase {
             for sub in ["夹", "卡"] { _ = try makeFolder(env, "一/资料/\(sub)", [:]) }
             let (store, window) = makeApp(env)
             for folder in [one, two] { try await pick(folder, in: window) }
-            for path in ["Device:资料/稿.md", "Device:资料 2/稿.md"] { window.toggleFavorite(path) }
+            for path in ["External:资料/稿.md", "External:资料 2/稿.md"] { window.toggleFavorite(path) }
             let stuck = try await StuckFolder(one.appending(path: "卡"))
             window.revealTarget = nil
             run(window)
@@ -324,15 +324,15 @@ final class FolderScanTests: XCTestCase {
             try fm.moveItem(at: one, to: renamed)
             let other = WindowModel(shared: window.shared, isPrimaryWindow: false)
             other.mountFolder(url: renamed, replacingWorkspaceID: nil)
-            try await waitUntil { names(store) == ["Device:资料新", "Device:资料"] }
+            try await waitUntil { names(store) == ["External:资料新", "External:资料"] }
             stuck.release()
-            try await waitUntil { !window.sessions.isBusy("Device:资料/稿.md") && !window.sessions.isBusy("Device:资料新/稿.md") }
+            try await waitUntil { !window.sessions.isBusy("External:资料/稿.md") && !window.sessions.isBusy("External:资料新/稿.md") }
             try await Task.sleep(for: .milliseconds(100))
             XCTAssertNil(window.pendingErrorAlert, "\(name)：\(window.pendingErrorAlert?.message ?? "")")
             XCTAssertEqual(
-                Set(window.favorites), Set((favorite.isEmpty ? [] : ["Device:资料新/\(favorite)"]) + ["Device:资料/稿.md"]), name
+                Set(window.favorites), Set((favorite.isEmpty ? [] : ["External:资料新/\(favorite)"]) + ["External:资料/稿.md"]), name
             )
-            if ["新建", "复制"].contains(name) { XCTAssertEqual(window.revealTarget ?? window.currentDocument, "Device:资料新/\(onDisk)", name) }
+            if ["新建", "复制"].contains(name) { XCTAssertEqual(window.revealTarget ?? window.currentDocument, "External:资料新/\(onDisk)", name) }
         }
     }
 
@@ -345,15 +345,15 @@ final class FolderScanTests: XCTestCase {
             let source = try makeFolder(env, "别处", ["外来.md": "# 外来\n"]).appending(path: "外来.md")
             let (store, window) = makeApp(env)
             for folder in [one, two] { try await pick(folder, in: window) }
-            let target = isAboutTheRemovedOne ? "Device:资料" : "Device:资料 2"
+            let target = isAboutTheRemovedOne ? "External:资料" : "External:资料 2"
             window.requestCreateDocument(in: target)
             let creating = try XCTUnwrap(window.createItemRequest)
             window.requestImportFiles(into: .folder(target))
             let importing = try XCTUnwrap(window.fileImporterRequest)
             window.openMarkdownLink("链接的.md", fromDocument: "\(target)/稿.md")
             let missing = try XCTUnwrap(window.pendingMissingLocalLink)
-            WindowModel(shared: window.shared, isPrimaryWindow: false).removeWorkspace(named: "Device:资料")
-            try await waitUntil { names(store) == ["Device:资料"] }
+            WindowModel(shared: window.shared, isPrimaryWindow: false).removeWorkspace(named: "External:资料")
+            try await waitUntil { names(store) == ["External:资料"] }
 
             var problems: [String] = []
             func answer(_ step: () -> Void, until path: String) async throws {
@@ -363,9 +363,9 @@ final class FolderScanTests: XCTestCase {
                 window.pendingErrorAlert = nil
                 window.toastMessage = nil
             }
-            try await answer({ window.confirmCreateItem(creating, inputName: "新建的") }, until: "Device:资料/新建的.md")
-            try await answer({ window.handlePicked([source], for: importing) }, until: "Device:资料/外来.md")
-            try await answer({ window.confirmMissingLink(missing) }, until: "Device:资料/链接的.md")
+            try await answer({ window.confirmCreateItem(creating, inputName: "新建的") }, until: "External:资料/新建的.md")
+            try await answer({ window.handlePicked([source], for: importing) }, until: "External:资料/外来.md")
+            try await answer({ window.confirmMissingLink(missing) }, until: "External:资料/链接的.md")
             let inTwo = Set(try FileManager.default.contentsOfDirectory(atPath: two.path))
             if isAboutTheRemovedOne {
                 XCTAssertEqual(problems, ["新建文稿失败", "导入失败", "找不到“链接的.md”。它可能已被移动或删除。"])
@@ -416,30 +416,14 @@ final class FolderScanTests: XCTestCase {
         window.updateTextSearchQuery("苹果")
         try await waitUntil { !window.isSearchingText }
         XCTAssertEqual(Set(window.searchHits.map(\.first.excerpt.text)), ["苹果一", "苹果二"])
-        window.removeWorkspace(named: "Device:资料")
-        try await waitUntil { names(store) == ["Device:资料"] }
+        window.removeWorkspace(named: "External:资料")
+        try await waitUntil { names(store) == ["External:资料"] }
         XCTAssertEqual(window.searchHits.map(\.first.excerpt.text), ["苹果二"])
-        XCTAssertEqual(window.searchHits.map(\.path), ["Device:资料/稿.md"])
+        XCTAssertEqual(window.searchHits.map(\.path), ["External:资料/稿.md"])
         window.openFile(try XCTUnwrap(window.searchHits.first).path)
-        let session = try XCTUnwrap(window.documentSession(for: "Device:资料/稿.md"))
+        let session = try XCTUnwrap(window.documentSession(for: "External:资料/稿.md"))
         try await waitUntil { session.isLoaded }
         XCTAssertEqual(session.currentText, "苹果二\n")
-    }
-
-    /// 从还没有记名字的旧版升上来：启动时列出来的名字和旧版列的一样。
-    func testNamesAreTheSameAfterUpgrading() async throws {
-        let env = try makeFolderEnvironment()
-        do {
-            let store = makeStore(env)
-            for path in ["一/资料", "外面/笔记", "二/资料"] { _ = try await store.mountExternalFolder(url: makeFolder(env, path, ["稿.md": ""])) }
-        }
-        env.defaults.removeObject(forKey: "mdmde_followedExternalNames_v1")
-        let store = makeStore(env)
-        let expected = ["Device:资料", "Device:笔记", "Device:资料 2"]
-        XCTAssertEqual(names(store), expected)
-        await store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(names(store), expected)
-        XCTAssertTrue(store.isFile("Device:资料 2/稿.md"))
     }
 
     /// 旧版里挂着的文件夹改了名再选一次，存下来的会有两行指着它，列表只显示一行。移除它，两行一起没有。
@@ -452,12 +436,12 @@ final class FolderScanTests: XCTestCase {
         env.defaults.set(try JSONSerialization.data(withJSONObject: rows), forKey: "mdmde_mountedFolderBookmarks_v1")
         let (store, window) = makeApp(env)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(names(store), ["Device:资料", "Device:别处"])
-        window.removeWorkspace(named: "Device:资料")
-        try await waitUntil { store.workspace(named: "Device:资料") == nil }
-        XCTAssertEqual(names(store), ["Device:别处"])
+        XCTAssertEqual(names(store), ["External:资料", "External:别处"])
+        window.removeWorkspace(named: "External:资料")
+        try await waitUntil { store.workspace(named: "External:资料") == nil }
+        XCTAssertEqual(names(store), ["External:别处"])
         await store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(names(store), ["Device:别处"], "移除以后又冒出来一行")
+        XCTAssertEqual(names(store), ["External:别处"], "移除以后又冒出来一行")
         XCTAssertEqual(env.savedNames, ["别处"])
         XCTAssertEqual(env.ledger.activeFolders, ["别处": 1])
     }
@@ -467,7 +451,7 @@ final class FolderScanTests: XCTestCase {
     private func makeStore(_ env: FolderEnvironment, iCloud: URL? = nil, defaults: UserDefaults? = nil) -> WorkspaceStore {
         WorkspaceStore(
             defaults: defaults ?? env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: iCloud,
-            localDevicePrefix: "iPhone", trashItem: { try FileManager.default.removeItem(at: $0) }, securityScope: env.ledger.system
+            localDeviceName: "iPhone", trashItem: { try FileManager.default.removeItem(at: $0) }, securityScope: env.ledger.system
         )
     }
 

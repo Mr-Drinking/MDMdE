@@ -225,7 +225,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     // MARK: 跟着路径变
 
     /// 按 `transform` 改这个标签页里记的路径：前进后退记录里的文稿和路径「前进」栈都改，停在哪种页上、当前位置不动。
-    /// `transform` 返回 nil 表示这个路径不用改。文稿、文件夹改名或移走以后用，把旧版本存下的路径换成现在的写法也用它。
+    /// `transform` 返回 nil 表示这个路径不用改。文稿、文件夹改名或移走以后用。
     /// 当前页已绑定会话时，调用方可直接指定它随会话去往的路径，历史中同名条目仍按路径处理。
     public mutating func rewriteDocumentPaths(currentDocument: String? = nil, _ transform: (String) -> String?) {
         for index in historyEntries.indices {

@@ -249,12 +249,10 @@ extension WorkspaceStore {
 
     private static let inboxCopyMarkersKey = "mdmde_unconfirmedInboxCopies_v1"
 
-    /// 按收件箱里的文件名记。旧版按绝对地址记，读出来也只取文件名。
+    /// 按收件箱里的文件名记：更新 App 会换数据容器的地址。
     private var inboxCopyMarkers: [String: InboxCopyMarker] {
         get {
-            guard let data = defaults.data(forKey: Self.inboxCopyMarkersKey),
-                  let saved = try? JSONDecoder().decode([String: InboxCopyMarker].self, from: data) else { return [:] }
-            return Dictionary(saved.map { (($0.key as NSString).lastPathComponent, $0.value) }) { first, _ in first }
+            defaults.data(forKey: Self.inboxCopyMarkersKey).flatMap { try? JSONDecoder().decode([String: InboxCopyMarker].self, from: $0) } ?? [:]
         }
         set {
             if newValue.isEmpty {

@@ -98,9 +98,8 @@ extension CreateItemDestination {
 extension WorkspaceStore {
     /// 按完整路径新建时转圈的那一行：路径上已经有的最里面的那个文件夹，一个都没有就是分区标题。
     func nearestFolderRow(of fullPath: String) -> FileActivity.Row {
-        let path = WorkspacePath.migratingLegacyLooseRootPath(fullPath)
-        var folder = WorkspacePath.parent(of: path)
+        var folder = WorkspacePath.parent(of: fullPath)
         while !folder.isEmpty, !isFolder(folder) { folder = WorkspacePath.parent(of: folder) }
-        return folder.isEmpty ? .section(WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace) : .item(folder)
+        return folder.isEmpty ? .section(WorkspacePath.isICloudContainerPath(fullPath) ? .iCloud : .workspace) : .item(folder)
     }
 }

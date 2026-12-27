@@ -6,15 +6,6 @@ import XCTest
 @testable import MarkdownCore
 
 final class ExternalDocumentRulesTests: XCTestCase {
-    func testOnlyExistingLegacyCopiesChangeScope() {
-        let old = "Device:外部文稿/子目录/甲.md"
-        XCTAssertEqual(WorkspacePath.migratingLegacyImportedPath(old) { $0 == "外部文稿/子目录/甲.md" }, "外部文稿/子目录/甲.md")
-        XCTAssertEqual(WorkspacePath.migratingLegacyImportedPath(old) { _ in false }, old)
-        for path in ["Device:外部文稿备份/甲.md", "外部文稿/甲.md", "iCloud:外部文稿/甲.md"] {
-            XCTAssertEqual(WorkspacePath.migratingLegacyImportedPath(path) { _ in true }, path)
-        }
-    }
-
     func testVisibleNormalizedImportNames() {
         let name = ExternalDocumentRules.uniqueName(for: " .. .cafe\u{301}.md ", taken: ["Café.md"])
         XCTAssertEqual(Array(name.utf8), Array("café 2.md".utf8))

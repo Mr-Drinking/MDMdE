@@ -192,7 +192,7 @@ final class FavoriteSyncTests: XCTestCase {
     }
 
     func testEntriesRoundTripThroughJSON() throws {
-        let entries = [entry(.workspace("本地/草稿.md"), 3), entry(.iCloud("笔记"), 2, folder: true), entry(.workspace("Device:外部/甲.md"), 1)]
+        let entries = [entry(.workspace("本地/草稿.md"), 3), entry(.iCloud("笔记"), 2, folder: true), entry(.workspace("External:外部/甲.md"), 1)]
         let data = try JSONEncoder().encode(entries)
         XCTAssertEqual(try JSONDecoder().decode([FavoriteEntry].self, from: data), entries)
     }
@@ -266,7 +266,7 @@ final class FavoriteSyncTests: XCTestCase {
     func testLegacyLocalFavoritesAreConvertedOnce() {
         let roots = [ICloudRootMapping(workspaceName: "iCloud:笔记 2", relativeRoot: "笔记")]
         let entries = FavoriteEntries.convertingLegacy(
-            paths: ["iCloud:笔记 2/甲.md", "本地/草稿.md", "iCloud:未同步", "本地/草稿.md", "本地/没了", "Device:外部/乙.md"],
+            paths: ["iCloud:笔记 2/甲.md", "本地/草稿.md", "iCloud:未同步", "本地/草稿.md", "本地/没了", "External:外部/乙.md"],
             folders: ["iCloud:未同步", "本地/没了", "本地/草稿.md"],
             roots: roots,
             now: 1000,
@@ -277,11 +277,11 @@ final class FavoriteSyncTests: XCTestCase {
             entry(.workspace("本地/草稿.md"), 999),
             entry(.iCloud("未同步"), 998, folder: true),
             entry(.workspace("本地/没了"), 997, folder: true),
-            entry(.workspace("Device:外部/乙.md"), 996),
+            entry(.workspace("External:外部/乙.md"), 996),
         ])
         XCTAssertEqual(
             FavoriteEntries.displayList(entries, roots: roots, showsICloud: true).map(\.path),
-            ["iCloud:笔记 2/甲.md", "本地/草稿.md", "iCloud:未同步", "本地/没了", "Device:外部/乙.md"]
+            ["iCloud:笔记 2/甲.md", "本地/草稿.md", "iCloud:未同步", "本地/没了", "External:外部/乙.md"]
         )
     }
 

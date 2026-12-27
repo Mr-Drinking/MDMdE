@@ -227,11 +227,11 @@ final class FileActivityTests: XCTestCase {
             folders.append(folder)
         }
         let lock = try await holdCopyDirectory(folders[1])
-        env.window.rename(path: "Device:资料 2/稿.md", to: "改了.md")
-        try await waitUntil { !env.window.fileActivities(on: "Device:资料 2/稿.md").isEmpty }
-        env.window.removeWorkspace(named: "Device:资料")
-        try await waitUntil { env.store.workspace(named: "Device:资料 2") == nil }
-        XCTAssertEqual(env.window.fileActivities(on: "Device:资料/稿.md").map(\.kind), [.rename])
+        env.window.rename(path: "External:资料 2/稿.md", to: "改了.md")
+        try await waitUntil { !env.window.fileActivities(on: "External:资料 2/稿.md").isEmpty }
+        env.window.removeWorkspace(named: "External:资料")
+        try await waitUntil { env.store.workspace(named: "External:资料 2") == nil }
+        XCTAssertEqual(env.window.fileActivities(on: "External:资料/稿.md").map(\.kind), [.rename])
         lock.signal()
         try await waitUntil { FileManager.default.fileExists(atPath: folders[1].appending(path: "改了.md").path) }
         try await waitUntil { env.window.shared.fileActivities.slow.isEmpty }
@@ -264,7 +264,7 @@ final class FileActivityTests: XCTestCase {
             try? FileManager.default.removeItem(at: root)
         }
         let store = WorkspaceStore(
-            defaults: defaults, documentsDirectoryURL: documents, iCloudDocumentsDirectoryURL: cloud, localDevicePrefix: "iPhone",
+            defaults: defaults, documentsDirectoryURL: documents, iCloudDocumentsDirectoryURL: cloud, localDeviceName: "iPhone",
             trashItem: { url in
                 whileTrashing?()
                 try FileManager.default.removeItem(at: url)

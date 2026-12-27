@@ -13,6 +13,8 @@ public enum AssetFolderTarget: Hashable, Sendable {
     case folder(UUID)
     /// 本地、iCloud 根目录下散着的文稿
     case localRoot, iCloudRoot
+
+    public var isRoot: Bool { if case .folder = self { false } else { true } }
 }
 
 public enum SettingsPlace: Hashable, Sendable {

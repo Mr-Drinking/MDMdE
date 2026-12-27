@@ -17,7 +17,7 @@ public struct AddressInput: Equatable, Sendable {
 
     public init(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let places = [WorkspaceDisplayScope.workspace, .iCloud, .device].map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, .settings)]
+        let places = [WorkspaceDisplayScope.workspace, .iCloud, .external].map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, .settings)]
         for (prefix, place) in places {
             // 中文键盘打出来的冒号是全角的，也认
             guard let head = text.range(of: prefix, options: [.anchored, .caseInsensitive, .widthInsensitive]) else { continue }

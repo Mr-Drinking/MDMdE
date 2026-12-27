@@ -4,7 +4,7 @@
 
 // WorkspaceStore 的只读查询（从 WorkspaceStore.swift 拆出，修复重构计划 3D）：
 //   · 按逻辑路径查地址、所在的工作区、是文件还是文件夹、子项，在后台读已经落盘的文字；
-//   · 给界面展示用的路径、位置和名字，旧版本存下来的路径怎么迁到现在的写法。
+//   · 重新命名、拷贝替换时用的名字。
 // 这里不改任何状态。iCloud 同步状态的查询在 WorkspaceStore+ICloud.swift。
 
 import Foundation
@@ -31,7 +31,7 @@ extension WorkspaceStore {
             return (folder, WorkspacePath.relative(path).split(separator: "/").map(String.init))
         }
         // 根散文件、新出现的整个文件夹还不在工作区表里。失效的外部挂载不能回落到本地同名目录。
-        guard !WorkspacePath.isDeviceScopePath(path) else { return nil }
+        guard !WorkspacePath.isExternalScopePath(path) else { return nil }
         let root = WorkspacePath.isICloudContainerPath(path) ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
         return root.map { ($0, WorkspacePath.stripScopePrefix(path).split(separator: "/").map(String.init)) }
     }
@@ -116,7 +116,7 @@ extension WorkspaceStore {
 
     /// 所在的外部文件夹还没扫到（刚打开 App）：可以先到那一页等着，扫到了接着打开。
     func opensAfterFirstScan(_ path: String) -> Bool {
-        WorkspacePath.isDeviceScopePath(path) && stage(ofPath: path) == .waiting
+        WorkspacePath.isExternalScopePath(path) && stage(ofPath: path) == .waiting
     }
 
     /// 知道 iCloud 里有什么，可以往里面放新的。
@@ -166,7 +166,7 @@ extension WorkspaceStore {
 
     /// 同 `indexPart(of:)`，列表里没有它所在的外部文件夹为空。
     private func listedPart(of path: String) -> IndexPart? {
-        guard WorkspacePath.isDeviceScopePath(path) else { return indexPart(of: path) }
+        guard WorkspacePath.isExternalScopePath(path) else { return indexPart(of: path) }
         return workspace(named: WorkspacePath.workspace(of: path)).map { .external($0.id) }
     }
 
@@ -264,7 +264,7 @@ extension WorkspaceStore {
         }
     }
 
-    // MARK: - 展示用的路径与名字
+    // MARK: - 名字
 
     /// 重命名输入框的默认展示名：托管根文件夹（含因与本机同名自动加序号的 iCloud 目录）返回磁盘真实文件夹名，
     /// 避免用户未改名直接确认时把云端文件夹真实改名成带序号的名称。
@@ -273,32 +273,6 @@ extension WorkspaceStore {
             return rootURL.lastPathComponent
         }
         return WorkspacePath.name(of: logicalPath)
-    }
-
-    /// 供界面展示的路径位置作用域：
-    /// - App 内部本机工作区（含其中的本地 Git）归属 `Local://`；
-    /// - 专属 iCloud 工作区归属 `iCloud://`；
-    /// - 工作区外的本机文件夹（含外部 Git）归属 `External://`。
-    func displayScope(for logicalPath: String) -> WorkspaceDisplayScope {
-        if WorkspacePath.isICloudContainerPath(logicalPath) { return .iCloud }
-        if WorkspacePath.isDeviceScopePath(logicalPath) { return .device }
-        let wsName = WorkspacePath.workspace(of: logicalPath)
-        if let ws = workspace(named: wsName) { return ws.displayScope }
-        return .workspace
-    }
-
-    /// 写全的路径：搜索结果、地址栏点开时写它（如 `Local://斟酌笔记/a.md`、`iCloud://草稿.md`、`External://外部文件夹/a.md`）。
-    func displayPath(of logicalPath: String) -> String {
-        WorkspacePath.displayPath(of: logicalPath, in: displayScope(for: logicalPath))
-    }
-
-    /// 所在的文件夹，副标题与文稿统计「位置」写它。根文件夹、根目录散文件只有开头（`Local://`）。
-    func displayParent(of logicalPath: String) -> String {
-        WorkspacePath.displayParent(of: logicalPath, in: displayScope(for: logicalPath))
-    }
-
-    func workspaceDisplayScopes() -> [String: WorkspaceDisplayScope] {
-        Dictionary(workspaces.map { ($0.name, $0.displayScope) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// 磁盘真实文件名（用于拷贝替换时按磁盘名准确关闭目标目录会话，避免外部去重目录 `笔记 2` 与磁盘名 `笔记` 错位）。
@@ -318,27 +292,5 @@ extension WorkspaceStore {
             return hit
         }
         return folders.filter { FileNameCollisionRules.equalsCaseInsensitively($0, logicalPath) }.min(by: inNameOrder)
-    }
-
-    /// 供旧持久化路径（旧导入目录、外部工作区和虚拟根目录）无缝迁入当前命名空间。
-    func migrateLegacyLogicalPath(_ rawPath: String) -> String {
-        let path = WorkspacePath.migratingLegacyLooseRootPath(rawPath)
-        // 已挂载的外部根保留自己的作用域，即使子项暂时未索引（例如书签失效）。
-        if workspace(named: WorkspacePath.workspace(of: path))?.origin == .externalBookmark
-            || isFile(path) || isFolder(path) { return path }
-        let looseMigrated = WorkspacePath.migratingLegacyImportedPath(path) { isFile($0) || isFolder($0) }
-        guard !looseMigrated.isEmpty else { return "" }
-        if WorkspacePath.isICloudContainerPath(looseMigrated) || WorkspacePath.isDeviceScopePath(looseMigrated) {
-            return looseMigrated
-        }
-        let wsName = WorkspacePath.workspace(of: looseMigrated)
-        // 若本地无该同名根工作区，而外部分区（Device:）存在同名工作区，迁为 Device: 前缀
-        if workspace(named: wsName) == nil, !isFile(looseMigrated) {
-            let deviceCandidate = WorkspacePath.deviceScopePrefix + looseMigrated
-            if workspace(named: WorkspacePath.workspace(of: deviceCandidate)) != nil {
-                return deviceCandidate
-            }
-        }
-        return looseMigrated
     }
 }

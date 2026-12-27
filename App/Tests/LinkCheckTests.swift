@@ -71,7 +71,7 @@ final class LinkCheckTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
         let app = makeApp(env)
         try await pick(env.root.appending(path: "资料", directoryHint: .isDirectory), in: app.window)
-        let session = try await loadedSession("Device:资料/稿.md", in: app.window)
+        let session = try await loadedSession("External:资料/稿.md", in: app.window)
         let before = try await report(for: session, in: app)
         XCTAssertEqual(reasons(before), ["没有.md": .noFile])
         XCTAssertEqual(before.unchecked, 1)
@@ -94,9 +94,9 @@ final class LinkCheckTests: XCTestCase {
         let folder = try makeFolder(env, "资料", ["稿.md": "[坏](没有.md)\n"]), away = env.root.appending(path: "拔下的")
         let app = makeApp(env)
         try await pick(folder, in: app.window)
-        let session = try await loadedSession("Device:资料/稿.md", in: app.window)
+        let session = try await loadedSession("External:资料/稿.md", in: app.window)
         try FileManager.default.moveItem(at: folder, to: away)
-        XCTAssertEqual(app.store.stage(ofPath: "Device:资料/没有.md"), .complete, "索引已经知道了，这一条就没测到")
+        XCTAssertEqual(app.store.stage(ofPath: "External:资料/没有.md"), .complete, "索引已经知道了，这一条就没测到")
         let gone = try await report(for: session, in: app)
         XCTAssertEqual(reasons(gone), [:])
         XCTAssertEqual(gone.unchecked, 1)
@@ -279,13 +279,13 @@ final class LinkCheckTests: XCTestCase {
         for folder in [one, two] { try await pick(folder, in: app.window) }
         let release = await occupy(two.appending(path: "乙.md"))
         var latest = Backlinks.Report()
-        let search = Task { await app.shared.findBacklinks(to: "Device:资料 2/甲.md") { latest = $0 } }
+        let search = Task { await app.shared.findBacklinks(to: "External:资料 2/甲.md") { latest = $0 } }
         try await Task.sleep(for: .milliseconds(200))
-        app.window.removeWorkspace(named: "Device:资料")
-        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.name) == ["Device:资料"] }
+        app.window.removeWorkspace(named: "External:资料")
+        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.name) == ["External:资料"] }
         release.signal()
         await search.value
-        XCTAssertEqual(latest.links.map(\.path), ["Device:资料/乙.md"])
+        XCTAssertEqual(latest.links.map(\.path), ["External:资料/乙.md"])
     }
 
     /// 几千篇的文件夹：找得完，主线程不停。
@@ -472,7 +472,7 @@ final class LinkCheckTests: XCTestCase {
 
     private func makeApp(_ env: FolderEnvironment, cloud: URL? = nil, gate: DownloadGate? = nil) -> App {
         let store = WorkspaceStore(
-            defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud, localDevicePrefix: "iPhone",
+            defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud, localDeviceName: "iPhone",
             trashItem: { try FileManager.default.removeItem(at: $0) },
             downloadUbiquitousItem: { url, placeholder in
                 guard let gate else { throw CancellationError() }

@@ -76,22 +76,27 @@ extension WindowModel {
 
     // MARK: 名字和路径
 
-    /// 「附件」里列着的根文件夹，根目录下散着文稿的先列根目录。
-    var settingsFolders: [SettingsMap.Folder] {
-        func folder(_ target: AssetFolderTarget, _ name: String, in section: WorkspaceSection) -> SettingsMap.Folder {
-            SettingsMap.Folder(target: target, name: name, section: section.sectionTitle(localDeviceName: store.localDevicePrefix))
+    /// 「附件」里这一节列着的根文件夹，分节和文件面板一样（作者定）。根目录下散着文稿的先列根目录。
+    func settingsFolders(in section: WorkspaceSection) -> [SettingsMap.Folder] {
+        func folder(_ target: AssetFolderTarget, _ name: String) -> SettingsMap.Folder {
+            SettingsMap.Folder(target: target, name: name, section: section.sectionTitle(localDeviceName: store.localDeviceName))
         }
-        var folders: [SettingsMap.Folder] = []
-        if !store.rootLooseFiles(in: .workspace).isEmpty { folders.append(folder(.localRoot, "本地工作区根目录", in: .workspace)) }
-        if store.isICloudContainerAvailable, !store.rootLooseFiles(in: .iCloud).isEmpty {
-            folders.append(folder(.iCloudRoot, "iCloud工作区根目录", in: .iCloud))
+        let root: AssetFolderTarget? = switch section {
+        case .workspace: .localRoot
+        case .iCloud: store.isICloudContainerAvailable ? .iCloudRoot : nil
+        case .external: nil
         }
-        return folders + store.workspaces.map { folder(.folder($0.id), $0.displayName, in: $0.section) }
+        let folders = store.workspaces(in: section).map { folder(.folder($0.id), $0.displayName) }
+        guard let root, !store.rootLooseFiles(in: section).isEmpty else { return folders }
+        return [folder(root, "根目录")] + folders
     }
 
     /// 设置现在有哪些级，用的时候现拼。
     var settingsMap: SettingsMap {
-        SettingsMap(folders: settingsFolders, components: LegalResources.thirdPartyNotices?.components.map { ($0.id, $0.name) } ?? [])
+        SettingsMap(
+            folders: WorkspaceSection.allCases.flatMap(settingsFolders),
+            components: LegalResources.thirdPartyNotices?.components.map { ($0.id, $0.name) } ?? []
+        )
     }
 
     /// 页面上的大标题，标签条、菜单、路径里也是它。文件夹已经不在了为空。

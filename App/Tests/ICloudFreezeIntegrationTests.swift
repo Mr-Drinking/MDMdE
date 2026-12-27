@@ -1614,9 +1614,9 @@ extension ICloudFreezeIntegrationTests {
     func testSignedOutUserCanTurnOffICloudDrive() async throws {
         let d = try await auditDevice()
         _ = try await open("iCloud:甲.md", in: d.win)
-        for path in ["iCloud:乙.pdf", "Device:资料/乙.pdf"] { d.shared.reportDownloadFailure(of: path, CocoaError(.fileReadUnknown)) }
+        for path in ["iCloud:乙.pdf", "External:资料/乙.pdf"] { d.shared.reportDownloadFailure(of: path, CocoaError(.fileReadUnknown)) }
         try await signOut(d)
-        XCTAssertEqual(d.win.notice?.subject, .download("Device:资料/乙.pdf"), "iCloud里的下载失败不用再说")
+        XCTAssertEqual(d.win.notice?.subject, .download("External:资料/乙.pdf"), "iCloud里的下载失败不用再说")
         XCTAssertTrue(d.shared.isICloudDriveEnabled)
         // 两个窗口都在问要不要关，在一个里答了，另一个跟着撤下
         let other = WindowModel(shared: d.shared, isPrimaryWindow: false)

@@ -57,7 +57,7 @@ final class WorkspaceListTests: XCTestCase {
         let byName: (String, String) -> Bool = { $0.localizedStandardCompare($1) == .orderedAscending }
         let sortedLocal = localNames.sorted(by: byName)
         let sortedCloud = cloudNames.sorted(by: byName)
-        let externalNames = ["资料", "资料 2"].map { WorkspacePath.deviceLogicalRoot(forFolderName: $0) }
+        let externalNames = ["资料", "资料 2"].map { WorkspacePath.externalLogicalRoot(forFolderName: $0) }
         let expectedNames = [defaultName]
             + sortedLocal
             + sortedCloud.map { WorkspacePath.iCloudLogicalRoot(forFolderName: $0) }
@@ -79,7 +79,7 @@ final class WorkspaceListTests: XCTestCase {
             store.workspaces.map(\.section),
             Array(repeating: .workspace, count: 1 + localNames.count)
                 + Array(repeating: .iCloud, count: cloudNames.count)
-                + Array(repeating: .device, count: 2)
+                + Array(repeating: .external, count: 2)
         )
         XCTAssertEqual(
             store.workspaces.map { $0.rootURL?.lastPathComponent },
@@ -93,7 +93,8 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertEqual(store.rootLooseFiles(in: .iCloud), [WorkspacePath.iCloudLogicalRoot(forFolderName: "云散.md")])
         assertListMatchesIndex(store)
 
-        // 下次启动合成出来的是同一份
+        // 下次启动合成出来的是同一份。外部文件夹叫什么，App 里由共享层在列表换上时记下
+        store.persistFollowedExternalNames()
         let relaunched = makeStore(env)
         XCTAssertEqual(relaunched.workspaces.map(\.name), expectedNames)
         XCTAssertEqual(relaunched.workspaces.map(\.origin), store.workspaces.map(\.origin))
@@ -163,7 +164,7 @@ final class WorkspaceListTests: XCTestCase {
         }
 
         // 扫描进行中挂载、卸载外部文件夹
-        let externalName = WorkspacePath.deviceLogicalRoot(forFolderName: "资料")
+        let externalName = WorkspacePath.externalLogicalRoot(forFolderName: "资料")
         for yields in 0..<6 {
             let external = env.root.appending(path: "外面/\(yields)/资料", directoryHint: .isDirectory)
             try makeFolder(external)
@@ -204,7 +205,7 @@ final class WorkspaceListTests: XCTestCase {
         ledger.revokeBookmarks(for: third)
         let store = makeStore(env, ledger: ledger)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(store.workspaces(in: .device).map(\.bookmarkNeedsReauth), [true, true])
+        XCTAssertEqual(store.workspaces(in: .external).map(\.bookmarkNeedsReauth), [true, true])
         let fm = FileManager.default
         let watcher = ListIndexWatcher(store)
 
@@ -234,7 +235,7 @@ final class WorkspaceListTests: XCTestCase {
         // 导入、删除单文件都同步刷新索引，工作区列表不增加分区。
         let original = try makeExternalFile(in: env, folder: "别处", name: "原件.md")
         let imported = try await store.receiveIncomingFile(url: original)
-        XCTAssertEqual(store.workspaces(in: .device).map(\.id), [lostRecord.id, thirdRecord.id])
+        XCTAssertEqual(store.workspaces(in: .external).map(\.id), [lostRecord.id, thirdRecord.id])
         let removed = try await store.trashOrDelete(paths: [imported])
         XCTAssertEqual(removed.deletedPaths, [imported])
         XCTAssertTrue(FileManager.default.fileExists(atPath: original.path))

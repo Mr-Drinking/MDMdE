@@ -47,8 +47,9 @@ public struct SettingsMap: Sendable {
     /// 「附件」里列着的一个根文件夹。
     public struct Folder: Sendable {
         public let target: AssetFolderTarget
+        /// 在那一节里叫什么。页面上按节分开列，只写它
         public let name: String
-        /// 在文件面板的哪一节里。本地、iCloud 常各有一个「斟酌笔记」，同名的在名字后面添上它，路径才分得开
+        /// 在文件面板的哪一节里，页面上是小标题
         public let section: String
 
         public init(target: AssetFolderTarget, name: String, section: String) {
@@ -65,8 +66,13 @@ public struct SettingsMap: Sendable {
 
     /// `components`：第三方组件，标识是 `ThirdPartyNotices.Component.id`。同名不同版本的，名字写成标识（`d3-array@2.12.1`）。
     public init(folders: [Folder] = [], components: [(id: String, name: String)] = []) {
-        let folderCounts = Dictionary(folders.map { ($0.name, 1) }, uniquingKeysWith: +)
-        self.folders = folders.map { ($0.target, folderCounts[$0.name] == 1 ? $0.name : "\($0.name)（\($0.section)）") }
+        // 自己成一页、写进路径时前面没有小标题，光看名字就要分得开：根目录写上是哪一节的；文件夹和别的重名（本地、iCloud 常各有一个
+        // 「斟酌笔记」），后面添上它在哪一节。路径不分大小写，这里也不分
+        let names = folders.map { $0.target.isRoot ? $0.section + $0.name : $0.name }
+        let nameCounts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
+        self.folders = zip(folders, names).map { folder, name in
+            (folder.target, folder.target.isRoot || nameCounts[name.lowercased()] == 1 ? name : "\(name)（\(folder.section)）")
+        }
         let componentCounts = Dictionary(components.map { ($0.name, 1) }, uniquingKeysWith: +)
         self.components = components.map { ($0.id, componentCounts[$0.name] == 1 ? $0.name : $0.id) }
     }

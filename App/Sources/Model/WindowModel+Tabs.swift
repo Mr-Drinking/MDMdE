@@ -150,12 +150,13 @@ extension WindowModel {
             return
         }
         copySettingsState(from: restored, to: copy.id)
-        replaceOpener(restored.id, with: copy.id)
         let insertAt = min(currentIndex + 1, tabs.count)
         turnPage {
             tabs.insert(copy, at: insertAt)
             selectedID = copy.id
         }
+        // 要等它在标签页里了：改来源也算标签页变了，设置翻到哪里、筛着什么，不在标签页里的当场放掉
+        replaceOpener(restored.id, with: copy.id)
         closeTabOverview()
     }
 

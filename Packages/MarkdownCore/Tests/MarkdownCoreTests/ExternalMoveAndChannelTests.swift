@@ -145,8 +145,8 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         XCTAssertTrue(cloud.isDetached, "iCloud恢复以后重新核对，原件真的没了照常断开")
 
         let w2 = World()
-        let ext = try await w2.openExact("Device:外接/甲.md")
-        w2.inaccessibleWorkspaces.insert("Device:外接")
+        let ext = try await w2.openExact("External:外接/甲.md")
+        w2.inaccessibleWorkspaces.insert("External:外接")
         try w2.files.deleteExternally(at: ext.fileURL)
         await w2.clock.advance(by: 150)
         XCTAssertFalse(ext.isDetached, "父目录不可访问或书签失效时不算已删除")
@@ -722,8 +722,8 @@ extension ExternalMoveAndChannelTests {
 
     func testVerificationRetriesAfterUnavailableWorkspace() async throws {
         let w = World()
-        let doc = try await w.openExact("Device:外接/文稿.md")
-        w.inaccessibleWorkspaces.insert("Device:外接")
+        let doc = try await w.openExact("External:外接/文稿.md")
+        w.inaccessibleWorkspaces.insert("External:外接")
         try w.files.deleteExternally(at: doc.fileURL)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval)
@@ -737,9 +737,9 @@ extension ExternalMoveAndChannelTests {
 
     func testLockedMoveWaitsForWorkspaceWithoutReconnecting() async throws {
         let w = World()
-        let doc = try await w.openExact("Device:外接/文稿.md")
+        let doc = try await w.openExact("External:外接/文稿.md")
         let target = doc.fileURL.deletingLastPathComponent().appendingPathComponent("新.md")
-        w.inaccessibleWorkspaces.insert("Device:外接")
+        w.inaccessibleWorkspaces.insert("External:外接")
         try await w.files.move(from: doc.fileURL, to: target)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval)

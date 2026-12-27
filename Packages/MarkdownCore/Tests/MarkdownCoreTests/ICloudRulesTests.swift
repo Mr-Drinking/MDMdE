@@ -413,11 +413,8 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(applied.previewModeRaw, "auto")
         XCTAssertTrue(applied.showsLineNumbers)
 
-        // 4. Device 作用域前缀与旧虚拟根路径迁移
-        XCTAssertEqual(WorkspacePath.deviceLogicalRoot(forFolderName: "Notes"), "Device:Notes")
-        XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("斟酌（根目录）/草稿.md"), "草稿.md")
-        XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("iCloud:斟酌（根目录）/草稿.md"), "iCloud:草稿.md")
-        XCTAssertEqual(WorkspacePath.migratingLegacyLooseRootPath("斟酌（根目录）"), "")
+        // 4. 外部文件夹的作用域前缀
+        XCTAssertEqual(WorkspacePath.externalLogicalRoot(forFolderName: "Notes"), "External:Notes")
 
         // 5. 根目录散文件里的链接
         XCTAssertEqual(WorkspacePath.resolveLink("other.md", from: "iCloud:云草稿.md"), "iCloud:other.md")
@@ -429,14 +426,13 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(
             PathResolver.suggestedNewDocumentPath(
                 from: "new.md",
-                currentDocument: "Device:外部文稿/a.md",
+                currentDocument: "External:外部文稿/a.md",
                 defaultWorkspace: "斟酌笔记",
-                workspaceNames: ["斟酌笔记", "Device:外部文稿"],
-                documents: ["Device:外部文稿/a.md"],
-                folders: ["斟酌笔记", "Device:外部文稿"],
-                workspaceScopes: ["斟酌笔记": .workspace, "Device:外部文稿": .device]
+                workspaceNames: ["斟酌笔记", "External:外部文稿"],
+                documents: ["External:外部文稿/a.md"],
+                folders: ["斟酌笔记", "External:外部文稿"]
             ),
-            "Device:外部文稿/new.md"
+            "External:外部文稿/new.md"
         )
         // 根目录附件名禁用保留名与规范化 NFC
         XCTAssertNil(AssetFolderRules.validatedFolderName("Inbox", forbiddingReservedRootNames: true))

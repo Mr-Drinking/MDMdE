@@ -264,7 +264,7 @@ struct FileTreePanel: View {
 
     /// 三个分区标题：本地工作区、iCloud工作区、我的iPhone / 我的iPad（作者定，2026-12-14）。
     private func sectionTitle(_ section: WorkspaceSection) -> String {
-        section.sectionTitle(localDeviceName: model.store.localDevicePrefix)
+        section.sectionTitle(localDeviceName: model.store.localDeviceName)
     }
 
     private func handleDroppedFolders(_ providers: [NSItemProvider]) -> Bool {

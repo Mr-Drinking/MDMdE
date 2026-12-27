@@ -978,8 +978,8 @@ open class DocumentSessionCore {
         } else if WorkspacePath.isICloudContainerPath(logicalPath) {
             updatedPath = WorkspacePath.iCloudLogicalRoot(forFolderName: name)
         } else {
-            updatedPath = WorkspacePath.isDeviceScopePath(logicalPath)
-                ? WorkspacePath.deviceLogicalRoot(forFolderName: name) : name
+            updatedPath = WorkspacePath.isExternalScopePath(logicalPath)
+                ? WorkspacePath.externalLogicalRoot(forFolderName: name) : name
         }
         guard onSpellingChange?(updatedPath) != false else { return false }
         originalURL = newURL

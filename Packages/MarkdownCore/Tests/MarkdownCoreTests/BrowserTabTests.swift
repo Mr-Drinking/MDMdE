@@ -10,17 +10,17 @@ import XCTest
 /// 存进偏好的格式由 App 侧的 `WindowModelTests.testSavedTabFormatStaysReadable` 钉着。
 final class BrowserTabTests: XCTestCase {
     func testBatchRewritePreservesOnlyCurrentOccurrenceOfTheSamePath() {
-        let a = "Device:Notes/a.md"
-        let b = "Device:Notes 2/a.md"
-        let mappings = ["Device:Notes": "Device:Notes 2", "Device:Notes 2": "Device:Notes 3"]
+        let a = "External:Notes/a.md"
+        let b = "External:Notes 2/a.md"
+        let mappings = ["External:Notes": "External:Notes 2", "External:Notes 2": "External:Notes 3"]
         var tab = BrowserTab(page: .document(a), display: .edit)
         tab.navigate(to: .document(b), display: .preview)
         tab.navigate(to: .document(a), display: .split)
         tab.rewriteDocumentPaths(currentDocument: a) { WorkspacePathMigration.rewritten($0, using: mappings) }
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("Device:Notes 3/a.md"), .splitPreview(a)])
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("External:Notes 3/a.md"), .splitPreview(a)])
         XCTAssertEqual(tab.display, .split)
         tab.replaceDocumentsWithStartPage(preservingCurrentPage: true) { $0 == a || $0 == b }
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("Device:Notes 3/a.md"), .splitPreview(a)])
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("External:Notes 3/a.md"), .splitPreview(a)])
     }
 
     func testCurrentPageFollowsItsSessionEvenWhenOpenedAtAnIntermediatePath() {
@@ -306,11 +306,11 @@ final class BrowserTabTests: XCTestCase {
 
     func testRewriteAppliesToEveryPathWhenTransformAlwaysAnswers() {
         var tab = makeTab()
-        tab.rewriteDocumentPaths { "Device:" + $0 }
+        tab.rewriteDocumentPaths { "External:" + $0 }
         XCTAssertEqual(tab.historyEntries.compactMap(\.page.documentPath), [
-            "Device:笔记/旧/甲.md", "Device:笔记/别的.md", "Device:笔记/旧/乙.md",
+            "External:笔记/旧/甲.md", "External:笔记/别的.md", "External:笔记/旧/乙.md",
         ])
-        XCTAssertEqual(tab.pathForwardStack, ["Device:笔记/旧/丙.md", "Device:笔记/旧", "Device:笔记/别的.md"])
+        XCTAssertEqual(tab.pathForwardStack, ["External:笔记/旧/丙.md", "External:笔记/旧", "External:笔记/别的.md"])
         XCTAssertEqual(tab.historyEntries.first, .startPage, "起始页不是文稿，不问")
     }
 

@@ -422,7 +422,7 @@ extension WindowModel {
 
     /// `inNewTab` 不给就照设置，同 `openFile`。
     func createDocumentAtFullPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil, inNewTab: Bool? = nil) {
-        let cloud = WorkspacePath.isICloudContainerPath(WorkspacePath.migratingLegacyLooseRootPath(fullPath))
+        let cloud = WorkspacePath.isICloudContainerPath(fullPath)
         let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
         run(.create, on: [store.nearestFolderRow(of: fullPath)], failing: "新建文稿失败") { [self] in
             if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
@@ -504,7 +504,7 @@ extension WindowModel {
             if store.isRootWorkspace(item.path) { return false }
             let alreadyInTargetRoot = WorkspacePath.parent(of: item.path).isEmpty
                 && WorkspacePath.isICloudContainerPath(item.path) == isICloud
-                && !WorkspacePath.isDeviceScopePath(item.path)
+                && !WorkspacePath.isExternalScopePath(item.path)
             if alreadyInTargetRoot { return false }
         }
         return true

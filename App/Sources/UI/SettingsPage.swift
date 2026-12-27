@@ -387,7 +387,7 @@ private struct TabSettings: View {
         } header: {
             SettingsHeading("打开文稿和设置时")
         } footer: {
-            Text("从文件列表、起始页、搜索结果和链接打开文稿时都适用。替换当前标签页时，向右滑动可以返回上一页。")
+            Text("在起始页上总是就地打开。替换当前标签页时，向右滑动可以返回上一页。")
         }
         Section {
             Toggle("总是显示标签栏", isOn: $model.alwaysShowTabStripOnWide)

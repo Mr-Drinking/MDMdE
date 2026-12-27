@@ -161,7 +161,7 @@ final class AuditRegressionTests: XCTestCase {
         let stats = WordCounter.count("一\r二\r\n三")
         XCTAssertEqual(stats.lines, 3)
 
-        XCTAssertNil(FormatToggle.pasteURL("https://example.com", replacing: NSRange(location: 0, length: 4), in: "第一\r\n第二"))
+        XCTAssertNil(FormatToggle.pasteLink(to: "https://example.com", replacing: NSRange(location: 0, length: 4), in: ParagraphIndex(text: "第一\r\n第二"), of: "稿.md"))
     }
 
     func testPastedTextWinsOverImageUnlessItIsJustTheImageAddress() {

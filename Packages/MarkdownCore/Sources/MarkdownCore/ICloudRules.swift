@@ -371,7 +371,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         alwaysShowTabStripOnWide: Bool = false,
         imagePasteFormatRaw: String = "original",
         defaultCreateLocationRaw: String = "local",
-        copyPathStyleRaw: String = "relative",
+        copyPathStyleRaw: String = CopyPathStyle.long.rawValue,
         opensInPreview: Bool = false
     ) {
         self.showsLineNumbers = showsLineNumbers

@@ -16,6 +16,8 @@ public struct AddressInput: Equatable, Sendable {
     public let path: String
 
     private static let prefixes = [WorkspaceDisplayScope.workspace, .iCloud, .external].map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, Place.settings)]
+    /// 四种开头，`://` 前面的。
+    static let schemes = prefixes.map { String($0.0.prefix { $0 != ":" }) }
 
     /// 地址栏里写的。开头不分大小写；中文键盘打出来的冒号是全角的，也认。
     public init(_ raw: String) {
@@ -37,8 +39,11 @@ public struct AddressInput: Equatable, Sendable {
         guard let (prefix, place) = Self.prefixes.first(where: { link.hasPrefix($0.0) }) else { return nil }
         self.place = place
         let written = String(link.dropFirst(prefix.count))
-        path = written.removingPercentEncoding ?? written
+        path = LinkAddress.decoded(written)
     }
+
+    /// 链接写的是不是斟酌自己的地址，开头写得差一点的也算。
+    public static func isAppAddress(_ link: String) -> Bool { AddressInput(link: link) != nil || corrected(link) != nil }
 
     /// 链接的开头写得差一点的：大小写不对，冒号、斜杠是全角的，少了斜杠。返回把开头改对的链接（`icloud://笔记` → `iCloud://笔记`），后面照原样；
     /// 写对了的、不是这几种开头的为 nil。
@@ -48,8 +53,9 @@ public struct AddressInput: Equatable, Sendable {
         guard AddressInput(link: link) == nil else { return nil }
         let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
         for (prefix, _) in prefixes {
-            // 预览交来的已经是百分号编码。少斜杠的只认半角的冒号，那样本来就不是路径；全角的可以是文件夹的名字
-            let slash = "(?:/|／|%2F|%EF%BC%8F)", head = "^\(prefix.prefix { $0 != ":" })(?:(?::|：|%3A|%EF%BC%9A)\(slash){2}|:\(slash)?)"
+            // 预览交来的已经是百分号编码。少斜杠的只认半角的冒号，那样本来就不是路径；全角的可以是文件夹的名字。
+            // 两个冒号的是代码：正文里没加反引号的 `Vec<settings::Config>` 会当成 `<地址>`
+            let slash = "(?:/|／|%2F|%EF%BC%8F)", head = "^\(prefix.prefix { $0 != ":" })(?:(?::|：|%3A|%EF%BC%9A)\(slash){2}|:(?!:)\(slash)?)"
             if let head = link.range(of: head, options: [.regularExpression, .caseInsensitive]) { return prefix + link[head.upperBound...] }
         }
         return nil

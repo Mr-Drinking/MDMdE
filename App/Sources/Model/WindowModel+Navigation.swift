@@ -10,7 +10,6 @@ import Foundation
 import MarkdownCore
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
 extension WindowModel {
     // MARK: 后退、前进与侧滑
@@ -409,6 +408,7 @@ extension WindowModel {
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
         let link = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty else { return }
+        linkLookup?.cancel()
         func correct(to correction: String) {
             ask(.missingLink(PendingMissingLink(rawLink: link, suggestedPath: nil, correction: correction, openInNewTab: inNewTab)))
         }
@@ -423,19 +423,22 @@ extension WindowModel {
             switch map.match(path) {
             case .exact(let place): openSettings(at: place, inNewTab: inNewTab)
             case .caseMismatch(let place): correct(to: LinkAddress.encoded(map.path(to: place)))
+            case .ambiguous(let places):
+                let titles = places.map { "“\(map.title(of: $0))”" }.joined(separator: "或")
+                showError(title: "找不到设置", message: "“附件”里有\(places.count)个同名的文件夹，链接“\(LinkAddress.decoded(link))”应写明是\(titles)。")
             case .missing:
                 // 「附件」里列着根文件夹，各台设备上不一样
                 let isFolder = path.split(separator: "/").first.map(String.init) == map.title(of: .attachments)
                 showError(
                     title: "找不到设置",
-                    message: "链接“\(link.removingPercentEncoding ?? link)”指向的设置\(isFolder ? "不在这台设备上，或已改名" : "不存在或已改名")。"
+                    message: "链接“\(LinkAddress.decoded(link))”指向的设置\(isFolder ? "不在这台设备上，或已改名" : "不存在或已改名")。"
                 )
             case .unknown: showToast(store.stage(of: .iCloud) == .waiting ? "正在连接iCloud，请稍候…" : "iCloud不可用，无法打开链接")
             }
         case .section(let scope): openSection(scope)
         case .path(let path, _): openPathLink(link, to: path, from: sourcePath, inNewTab: inNewTab)
         case .unreachable:
-            let shown = link.removingPercentEncoding ?? link
+            let shown = LinkAddress.decoded(link)
             let reason = if WorkspacePath.hasColonInName(link) {
                 "里的名称带有冒号，无法打开"
             } else if WorkspacePath.isExternalScopePath(sourcePath), shown.contains("..") {
@@ -474,7 +477,8 @@ extension WindowModel {
     }
 
     /// 指着斟酌里的一个文件、文件夹，`path` 是它的逻辑路径。
-    private func openPathLink(_ link: String, to path: String, from sourcePath: String, inNewTab: Bool?) {
+    /// - Parameter isOnDisk: 索引里没有、到磁盘上看过的，有没有；还没看过为 nil。
+    private func openPathLink(_ link: String, to path: String, from sourcePath: String, inNewTab: Bool?, isOnDisk: Bool? = nil) {
         func open(_ path: String) {
             // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
             openFile(path, display: currentDisplay, inNewTab: inNewTab) { [weak self] tabID in
@@ -495,9 +499,16 @@ extension WindowModel {
         case .missing(let suggested):
             // 写着的那一处没齐、用不了、这台设备上没有，不能说文稿不存在，也不能建议在那里新建
             if explainsUnlisted(path, isFolder: WorkspacePath.isFolderLink(link), open: open) { return }
-            // 图片、PDF 这些不是文字的不给新建：建出来的是一篇叫这个名字的文字
-            let type = UTType(filenameExtension: (path as NSString).pathExtension), isText = type.map { $0.isDynamic || $0.conforms(to: .text) } ?? true
-            request = PendingMissingLink(rawLink: link, source: sourcePath, target: path, suggestedPath: isText ? suggested : nil, openInNewTab: inNewTab)
+            // 索引齐着也不一定没有：在“文件”App 里刚放进来的还没扫到，隐藏的扫描不收。看过磁盘再说，和断链检查一样
+            guard let isOnDisk else {
+                return lookOnDisk(for: path, linkedAs: link) { [weak self] isThere in
+                    self?.openPathLink(link, to: path, from: sourcePath, inNewTab: inNewTab, isOnDisk: isThere)
+                }
+            }
+            guard !isOnDisk else {
+                return showError(title: "无法打开链接", message: "链接“\(LinkAddress.decoded(link))”指向的项目存在，但斟酌不显示隐藏的文件和文件包里的内容。")
+            }
+            request = PendingMissingLink(rawLink: link, source: sourcePath, target: path, suggestedPath: suggested, openInNewTab: inNewTab)
         }
         // 询问里的按钮要在iCloud里新建或改开文稿：弹出时签发许可，换号以后按钮不改用新账号的位置。
         if request.targetsICloud {
@@ -509,6 +520,17 @@ extension WindowModel {
         }
         request.names = store.folderNames()
         ask(.missingLink(request))
+    }
+
+    /// 链接指着的 `path` 磁盘上有没有。有的先把那一份重扫一遍，索引里就查得到了。
+    private func lookOnDisk(for path: String, linkedAs link: String, then proceed: @escaping (_ isThere: Bool) -> Void) {
+        let tabID = selectedID, names = Set(LocalLinkMatch.names(writtenAs: path, in: link))
+        linkLookup = Task { [weak self, store] in
+            let isThere = await store.presenceOnDisk(of: names, atMost: .seconds(2)).values.contains(.present)
+            if isThere { await store.rescan(touching: [store.indexPart(of: path)]) }
+            // 等的时候切到别的标签页去了，就不再跳过去、弹出来
+            if !Task.isCancelled, self?.selectedID == tabID { proceed(isThere) }
+        }
     }
 
     /// 链接指着的在索引里查不到，又不能说没有：说清楚怎么了，返回 true。那一处齐着、确实没有的返回 false。

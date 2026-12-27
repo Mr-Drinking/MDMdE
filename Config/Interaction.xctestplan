@@ -18,6 +18,7 @@
         "BlockedFileOperationTests/testCopyFailureDoesNotDismissAnIndependentError()",
         "BlockedFileOperationTests/testOtherBlockedEntriesAlsoNameTheDocument()",
         "BlockedFileOperationTests/testReviewCopyAndShareReadOnly()",
+        "CopyPathTests",
         "DocumentSessionTests/testTypingRightAfterSystemRereadIsKept()",
         "DocumentTabTests",
         "EditorInteractionTests",

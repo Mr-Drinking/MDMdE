@@ -98,6 +98,8 @@ final class EditorViewController: UIViewController,
     var imagePasteFormat: (() -> ImagePasteFormat)?
     /// 写链接写到这里时，该列出哪些文件、标题
     var linkCompletionItems: ((LinkCompletion.Place) -> LinkCompletionItems)?
+    /// 正在写的是哪一篇（逻辑路径）
+    var documentPath: (() -> String)?
     var onTopLineChanged: ((Double) -> Void)?
     /// 键盘、格式条盖住正文多高，变了报一次。并排时预览的文末和滚动条照着让
     private(set) var coveredHeight: CGFloat = 0
@@ -312,6 +314,7 @@ final class EditorViewController: UIViewController,
             textView: textView,
             structure: structureModule,
             preferences: preferences,
+            documentPath: { [weak self] in self?.documentPath?() ?? "" },
             onDidProgrammaticEdit: { [weak self] in self?.didEditForUser() }
         )
         clipboardModule = ClipboardModule(
@@ -723,6 +726,7 @@ final class EditorViewController: UIViewController,
         onSaveAttachment = nil
         imagePasteFormat = nil
         linkCompletionItems = nil
+        documentPath = nil
         onTopLineChanged = nil
         onCoveredHeightChanged = nil
         onUserInteraction = nil

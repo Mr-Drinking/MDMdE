@@ -42,16 +42,19 @@ final class LinkActionModule: EditorModule {
         else { return nil }
 
         let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in
-            UIPasteboard.general.string = urlString
+            UIPasteboard.general.string = LinkAddress.copyable(urlString)
         }
-        // 页内 #锚点 仅在预览中跳转，编辑器内不提供无响应的「打开链接」。按 Unicode 标量认，理由见 `openMarkdownLink`
-        if urlString.unicodeScalars.first == "#" {
+        let destination = LinkDestination(href: urlString, in: "")
+        // 页内 #锚点 仅在预览中跳转，编辑器内不提供无响应的「打开链接」。按 Unicode 标量认，理由见 `openMarkdownLink`。
+        // 图片不能写斟酌自己的地址，开头写错的也不给：点了会叫人改对开头，改对了照样显示不出（为什么由「链接与引用」说）
+        let isMisspelledImage = if case (.link(_, isImage: true), .misspelled) = (span.kind, destination) { true } else { false }
+        if urlString.unicodeScalars.first == "#" || isMisspelledImage {
             return UIMenu(options: .displayInline, children: [copyAction])
         }
 
         var subtitle = urlString
         let symbol: String
-        switch LinkDestination(href: urlString, in: "") {
+        switch destination {
         case .external:
             let url = URL(string: urlString)
             switch url?.scheme?.lowercased() {

@@ -96,11 +96,11 @@ public enum TextSearch {
     public static let linesPerDocument = 200
 
     /// 按路径的先后，一次次交出目前找到的全部；都读完了结束。不再要了（任务取消），在读的一起取消。
-    /// `read`：读一篇的正文，读不出为空，取消了要马上返回。
+    /// `patience`：一处这么久没有回应就不等了，见 `DocumentSweep.results`。`read`：读一篇的正文，读不出为空，取消了要马上返回。
     public static func reports(
-        for needle: String, in sources: [DocumentSweep.Source], reading read: @escaping @Sendable (String) async -> String?
+        for needle: String, in sources: [DocumentSweep.Source], patience: Duration? = nil, reading read: @escaping @Sendable (String) async -> String?
     ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
-        DocumentSweep.results(in: sources, limit: limit, counting: \.hits.count, reading: read) { path, text in
+        DocumentSweep.results(in: sources, limit: limit, counting: \.hits.count, patience: patience, reading: read) { path, text in
             guard let text else { return [Report(unread: 1)] }
             return hit(for: needle, in: text, at: path).map { [Report(hits: [$0])] } ?? []
         }.map { reports in

@@ -27,7 +27,7 @@ final class AddressPathTests: XCTestCase {
     }
 
     func testWrittenForms() {
-        let forms: [(path: String, shown: String, parent: String, relative: String)] = [
+        let forms: [(path: String, shown: String, parent: String, short: String)] = [
             ("草稿.md", "Local://草稿.md", "Local://", "草稿.md"),
             ("笔记", "Local://笔记", "Local://", "笔记"),
             ("笔记/写作/大纲.md", "Local://笔记/写作/大纲.md", "Local://笔记/写作", "写作/大纲.md"),
@@ -40,8 +40,8 @@ final class AddressPathTests: XCTestCase {
         for form in forms {
             XCTAssertEqual(WorkspacePath.displayPath(of: form.path), form.shown)
             XCTAssertEqual(WorkspacePath.displayParent(of: form.path), form.parent)
-            XCTAssertEqual(WorkspacePath.copyablePath(of: form.path, style: .absolute), form.shown)
-            XCTAssertEqual(WorkspacePath.copyablePath(of: form.path, style: .relative), form.relative)
+            XCTAssertEqual(WorkspacePath.copyablePath(of: form.path, style: .long), form.shown)
+            XCTAssertEqual(WorkspacePath.copyablePath(of: form.path, style: .short), form.short)
         }
         XCTAssertEqual(WorkspacePath.displayPath(of: ""), "")
     }
@@ -60,6 +60,32 @@ final class AddressPathTests: XCTestCase {
         }
     }
 
+    /// 从文稿的链接里拷来的也认：编过码，后面带着 `#标题`。名字里真有这些字的先照原样找。
+    func testAddressesCopiedOutOfLinksLeadBack() {
+        let odd: Set<String> = ["我的 笔记/C# (1).md", "我的 笔记/C%23%20%281%29.md", "我的 笔记/甲.md", "我的 笔记/甲.md#一.md", "iCloud:我的 笔记/100%.md"]
+        func resolve(_ raw: String) -> PathResolution {
+            PathResolver.resolve(
+                raw, currentDocument: nil, lastOpenedFolder: nil, workspaceNames: ["我的 笔记", "iCloud:我的 笔记"], documents: odd, folders: ["我的 笔记", "iCloud:我的 笔记"]
+            )
+        }
+        for (input, expected) in [
+            ("Local://我的%20笔记/甲.md", PathResolution.document("我的 笔记/甲.md")), (" Local://我的%20笔记/甲.md#第二章 ", .document("我的 笔记/甲.md")),
+            ("iCloud://%E6%88%91%E7%9A%84%20%E7%AC%94%E8%AE%B0/100%25.md", .document("iCloud:我的 笔记/100%.md")), ("Local://我的%20笔记/", .folder("我的 笔记")),
+            ("Local://我的 笔记/C# (1).md", .document("我的 笔记/C# (1).md")), ("Local://我的 笔记/C%23%20%281%29.md", .document("我的 笔记/C%23%20%281%29.md")),
+            ("Local://我的 笔记/甲.md#一.md", .document("我的 笔记/甲.md#一.md")), ("Local://我的%20笔记/没有.md", .notFound), ("iCloud://我的%20笔记/甲.md", .notFound),
+            // 中文键盘打的斜杠是全角的
+            ("Local：／／我的 笔记／甲.md", .document("我的 笔记/甲.md")), ("我的 笔记／甲", .document("我的 笔记/甲.md")),
+        ] {
+            XCTAssertEqual(resolve(input), expected, input)
+        }
+        let map = SettingsMap(), place = SettingsPlace.about
+        XCTAssertEqual(
+            PathResolver.resolve(
+                LinkAddress.encoded(map.path(to: place)) + "#一", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: [], documents: [], folders: [], settings: map
+            ), .settings(place)
+        )
+    }
+
     /// 写了开头的只在那一处找，别处有同名的也不算。
     func testPrefixIsNeverIgnored() {
         for input in ["iCloud://草稿.md", "Local://云草稿.md", "External://今天.md", "Local://资料", "iCloud://资料/同名.md"] {
@@ -74,6 +100,17 @@ final class AddressPathTests: XCTestCase {
             )
         }
         for input in ["Local://", "iCloud:///", "External:// "] { XCTAssertEqual(resolve(input), .notFound, input) }
+    }
+
+    /// 没写开头的，名字里真有 `#`、`%20` 的先找到，再当链接解开：旁边有 `C.md` 时，`C#.md` 说的不是它。
+    func testNamesBesideTheDocumentAreReadLiterallyFirst() {
+        let odd: Set<String> = ["笔记/稿.md", "笔记/C.md", "笔记/C#.md", "笔记/a%20b.md", "笔记/a b.md", "日记/甲 乙.md"]
+        func resolve(_ raw: String) -> PathResolution {
+            PathResolver.resolve(raw, currentDocument: "笔记/稿.md", lastOpenedFolder: nil, workspaceNames: ["笔记", "日记"], documents: odd, folders: ["笔记", "日记"])
+        }
+        for (input, found) in [("C#.md", "笔记/C#.md"), ("C.md#一", "笔记/C.md"), ("a%20b.md", "笔记/a%20b.md"), ("a b", "笔记/a b.md"), ("../日记/甲%20乙.md#二", "日记/甲 乙.md")] {
+            XCTAssertEqual(resolve(input), .document(found), input)
+        }
     }
 
     func testPrefixCanBeLeftOut() {

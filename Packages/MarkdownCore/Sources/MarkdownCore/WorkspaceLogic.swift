@@ -6,13 +6,14 @@
 // （纯逻辑，配单元测试，AGENTS.md 第 1 条）。
 
 import Foundation
+import UniformTypeIdentifiers
 
-/// 「拷贝路径」写入剪贴板的路径格式（作者定，2026-12-14）：
-/// - `relative`：相对所属根文件夹内部的路径（不含根文件夹名，如 `写作/大纲.md`；根文件夹与根目录散文件本身返回名称）；
-/// - `absolute`：写全的路径（如 `Local://斟酌笔记/写作/大纲.md`），粘贴到地址栏能打开。
+/// 「拷贝路径」拷哪一种（作者定）：
+/// - `long`：写全的，如 `Local://斟酌笔记/写作/大纲.md`，地址栏和文稿的链接里都打得开；
+/// - `short`：从根文件夹里面写起，如 `写作/大纲.md`。根文件夹和散文件只有名字。
 public enum CopyPathStyle: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case relative
-    case absolute
+    case long
+    case short
 
     public var id: Self { self }
 }
@@ -131,14 +132,11 @@ public enum WorkspacePath {
         displayScope(of: path).prefix + stripScopePrefix(parent(of: path))
     }
 
-    /// 按用户设置的拷贝格式返回写入剪贴板的路径字符串。
+    /// 「拷贝路径」拷出来的文字。
     public static func copyablePath(of path: String, style: CopyPathStyle) -> String {
         switch style {
-        case .relative:
-            let rel = relative(path)
-            return rel.isEmpty ? name(of: path) : rel
-        case .absolute:
-            return displayPath(of: path)
+        case .long: displayPath(of: path)
+        case .short: relative(path).isEmpty ? name(of: path) : relative(path)
         }
     }
 
@@ -171,7 +169,7 @@ public enum WorkspacePath {
 
     /// 链接写的是文件夹：以 `/`、`.`、`..` 收尾。
     public static func isFolderLink(_ link: String) -> Bool {
-        let place = place(in: link), last = (place.removingPercentEncoding ?? place).split(separator: "/", omittingEmptySubsequences: false).last
+        let place = place(in: link), last = LinkAddress.decoded(place).split(separator: "/", omittingEmptySubsequences: false).last
         return !place.isEmpty && ["", ".", ".."].contains(last)
     }
 
@@ -190,7 +188,7 @@ public enum WorkspacePath {
             (scope, path) = (place, address.path)
         } else {
             guard !hasExternalURIScheme(written) else { return nil }
-            path = written.removingPercentEncoding ?? written
+            path = LinkAddress.decoded(written)
             scope = displayScope(of: documentPath)
             parts = stripScopePrefix(parent(of: documentPath)).split(separator: "/")
             if isMedia || scope == .external { top = min(1, parts.count) }
@@ -212,7 +210,7 @@ public enum WorkspacePath {
     /// 链接里有哪一级的名字带冒号：文件在那里，也怎么写都指不到（`resolveLink`）。
     public static func hasColonInName(_ link: String) -> Bool {
         let place = place(in: link)
-        return (AddressInput(link: link)?.path ?? place.removingPercentEncoding ?? place).contains(":")
+        return (AddressInput(link: link)?.path ?? LinkAddress.decoded(place)).contains(":")
     }
 
     /// 链接正好指着放根文件夹的那一层时，是哪一处的：只写了开头（`iCloud://`），或者 `../` 走到了头。
@@ -362,9 +360,11 @@ public enum LocalLinkMatch: Equatable, Sendable {
     /// 索引里有的一项。
     enum Listed: Equatable { case file(String), folder(String) }
 
-    /// 链接写的 `path`（`WorkspacePath.resolveLink` 认出来的）可能是哪几个：头一个就是它，再是省略了 `.md` 的。图片（`isMedia`）、写成文件夹的没有省。
-    static func names(writtenAs path: String, in link: String, isMedia: Bool = false) -> [String] {
-        isMedia || path.hasSuffix(".md") || WorkspacePath.isFolderLink(link) ? [path] : [path, path + ".md"]
+    /// 链接写的 `path`（`WorkspacePath.resolveLink` 认出来的）可能是哪几个：头一个就是它，再是省略了 `.md` 的。图片（`isMedia`）、写成文件夹的没有省；
+    /// 指着整个外部文件夹的（`External://资料`）也没有，外部文件夹外面放不了文件。
+    public static func names(writtenAs path: String, in link: String, isMedia: Bool = false) -> [String] {
+        let isWhole = isMedia || path.hasSuffix(".md") || WorkspacePath.isFolderLink(link) || WorkspacePath.isExternalScopePath(path) && !path.contains("/")
+        return isWhole ? [path] : [path, path + ".md"]
     }
 
     /// 在索引里是哪个文件、哪个文件夹，都不是为空。点链接、断链检查、反向链接都照它认。
@@ -420,10 +420,8 @@ public enum LocalLinkMatch: Equatable, Sendable {
         guard !WorkspacePath.isFolderLink(link), segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
             return .missing(suggestedPath: nil)
         }
-        let rawSuggested = (resolved as NSString).pathExtension.isEmpty ? "\(resolved).md" : resolved
-        if FileNameCollisionRules.containsCaseInsensitively(rawSuggested, in: folders) {
-            return .missing(suggestedPath: nil)
-        }
+        guard let rawSuggested = DocumentFileNaming.newDocument(linkedAs: resolved),
+              !FileNameCollisionRules.containsCaseInsensitively(rawSuggested, in: folders) else { return .missing(suggestedPath: nil) }
         let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
         // 没有这个根文件夹的，建不出来；外部文件夹外面没有地方放。规矩同地址栏（`PathResolver.suggestedNewDocumentPath`）
         let isPlaceKnown = suggested.contains("/") ? folders.contains(WorkspacePath.workspace(of: suggested)) : !WorkspacePath.isExternalScopePath(suggested)
@@ -448,6 +446,14 @@ public enum DocumentFileNaming {
             return trimmed
         }
         return trimmed + ".md"
+    }
+
+    /// 链接指着 `path`，还没有这个文件，新建的话叫什么：`2026.12.26`、`版本1.2` 里的不是扩展名，省了的 `.md` 补上。
+    /// 图片、PDF 这些系统认得、斟酌又不能编辑的为 nil：建出来的只会是一篇叫这个名字的文字。
+    static func newDocument(linkedAs path: String) -> String? {
+        let ext = (path as NSString).pathExtension
+        if knownTextExtensions.contains(ext.lowercased()) { return path }
+        return !ext.isEmpty && UTType(filenameExtension: ext)?.isDynamic == false ? nil : path + ".md"
     }
 }
 
@@ -528,7 +534,33 @@ public enum PathResolver {
         folders: Set<String>,
         settings: @autoclosure () -> SettingsMap = SettingsMap()
     ) -> PathResolution {
-        let input = AddressInput(raw)
+        func resolve(_ input: AddressInput) -> PathResolution {
+            self.resolve(
+                input, currentDocument: currentDocument, lastOpenedFolder: lastOpenedFolder, workspaceNames: workspaceNames,
+                documents: documents, folders: folders, settings: settings()
+            )
+        }
+        // 先照原样找，名字里真有 `%20`、`#`、`／` 的不会认错。再是从文稿的链接里拷来的：编过码，也许还带着 `#标题`；中文键盘打的斜杠是全角的
+        var tried: [AddressInput] = []
+        for input in [AddressInput(raw), AddressInput(link: raw), AddressInput(raw.replacingOccurrences(of: "／", with: "/"))] {
+            // 多半几种读法是一样的，不用再找一遍
+            guard let input, !tried.contains(input) else { continue }
+            let found = resolve(input)
+            if found != .notFound { return found }
+            tried.append(input)
+        }
+        return .notFound
+    }
+
+    private static func resolve(
+        _ input: AddressInput,
+        currentDocument: String?,
+        lastOpenedFolder: String?,
+        workspaceNames: [String],
+        documents: Set<String>,
+        folders: Set<String>,
+        settings: @autoclosure () -> SettingsMap
+    ) -> PathResolution {
         if input.place == .settings { return settings().place(at: input.path).map(PathResolution.settings) ?? .notFound }
         var cleaned = input.path
         while cleaned.hasPrefix("~/") { cleaned.removeFirst(2) }
@@ -544,10 +576,10 @@ public enum PathResolver {
         let sortedDocs = documents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
 
-        // 1. 先尝试当前文稿相对路径与当前工作区字面路径
+        // 1. 先尝试当前文稿相对路径与当前工作区字面路径。名字里真有 `#`、`%20` 的先照原样找，再当链接解开
         var contextCandidates: [String] = []
-        if let doc = currentDocument, let rel = WorkspacePath.resolveLink(cleaned, from: doc) {
-            contextCandidates.append(rel)
+        if let doc = currentDocument {
+            contextCandidates += [LinkAddress.encoded(cleaned), cleaned].compactMap { WorkspacePath.resolveLink($0, from: doc) }
         }
         if let doc = currentDocument {
             let parent = WorkspacePath.parent(of: doc)

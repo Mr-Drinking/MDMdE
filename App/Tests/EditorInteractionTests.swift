@@ -406,6 +406,7 @@ final class EditorInteractionTests: XCTestCase {
             textView: textView,
             structure: structure,
             preferences: EditorPreferences(),
+            documentPath: { "" },
             onDidProgrammaticEdit: {}
         )
         module?.install()
@@ -1368,7 +1369,7 @@ final class EditorInteractionTests: XCTestCase {
         (shortcuts.leadingBarButtonGroups, shortcuts.trailingBarButtonGroups) = (leading, trailing)
         var isConnected = false
         let bar = FormatBarModule(
-            textView: view, structure: DocumentStructureModule(textView: view), preferences: EditorPreferences(),
+            textView: view, structure: DocumentStructureModule(textView: view), preferences: EditorPreferences(), documentPath: { "" },
             isHardwareKeyboardConnected: { isConnected }, onDidProgrammaticEdit: {}
         )
         bar.install()

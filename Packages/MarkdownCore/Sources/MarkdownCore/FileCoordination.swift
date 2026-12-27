@@ -76,7 +76,7 @@ public enum FileCoordination {
     /// 等到访问以后执行 `operation`，返回它的结果。协调失败抛出系统的错误，这时 `operation` 没有执行。
     /// `presenter` 是发起这次读写的呈现者，系统不再反过来通知它。
     /// `cancellable` 为假时，外层任务取消了也照样等到做完：会话的读写、改名的收尾要这样，半途停下会留下错误的状态。
-    /// `lane` 是成批读的在哪一处（`WorkspacePath.location(of:)`），排进那一处自己的队列。
+    /// `lane` 是成批读的在哪一处，各处的名字由调用方起，排进那一处自己的队列。
     /// `operation` 里不要再发起别的协调，会互相等待。
     public static func coordinate<Value: Sendable>(
         _ accesses: [Access],

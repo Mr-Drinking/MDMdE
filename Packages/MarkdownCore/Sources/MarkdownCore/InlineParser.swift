@@ -302,7 +302,7 @@ public enum InlineParser {
                     }
                     continue
                 case .addresses:
-                    let address = ch == "<" ? parseAngleAutolink(from: i) : ch == "h" || ch == "H" ? parseBareURL(from: i) : nil
+                    let address = ch == "<" ? parseAngleAutolink(from: i) : ch == "h" || ch == "H" ? parseBareURL(from: i) : parseAppAddress(from: i)
                     if let address { spans.append(address.span) }
                     i = address?.nextIndex ?? i + 1
                     continue
@@ -885,6 +885,9 @@ public enum InlineParser {
                     if s[j] == "\\", j + 1 < end, isASCIIPunctuation(s[j + 1]) {
                         urlChars.append(s[j + 1])
                         j += 2
+                    } else if let entity = parseEntity(from: j) {
+                        urlChars.append(entity.scalar)
+                        j = entity.nextIndex
                     } else {
                         urlChars.append(s[j])
                         j += 1
@@ -916,6 +919,11 @@ public enum InlineParser {
                         parenDepth -= 1
                         urlChars.append(c)
                         j += 1
+                        continue
+                    }
+                    if let entity = parseEntity(from: j) {
+                        urlChars.append(entity.scalar)
+                        j = entity.nextIndex
                         continue
                     }
                     urlChars.append(c)
@@ -1010,6 +1018,34 @@ public enum InlineParser {
                 contentRange: range,
                 closeMarkerRange: NSRange(location: NSMaxRange(range), length: 0)
             )
+        }
+
+        /// 链接定义里写全的地址，到空白为止：`[标签]: iCloud://笔记/甲.md`。
+        private func parseAppAddress(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
+            let s = table.scalars
+            guard index == start || isASCIISpace(s[index - 1]),
+                  AddressInput.schemes.contains(where: { scheme in s[index...].starts(with: (scheme + "://").unicodeScalars) }) else { return nil }
+            let to = s[index..<end].firstIndex(where: isASCIISpace) ?? end
+            return (bareLink(table.string(index, to), index, to), to)
+        }
+
+        /// 地址里的 HTML 实体，预览、GitHub 都先解开：`?a=1&amp;b=2`。名字只认导出工具常写的几个。
+        private func parseEntity(from index: Int) -> (scalar: Unicode.Scalar, nextIndex: Int)? {
+            let s = table.scalars
+            guard s[index] == "&", let close = s[index..<min(end, index + 10)].firstIndex(of: ";") else { return nil }
+            let name = table.string(index + 1, close)
+            let scalar: Unicode.Scalar? = switch name {
+            case "amp": "&"
+            case "lt": "<"
+            case "gt": ">"
+            case "quot": "\""
+            case "apos": "'"
+            case "nbsp": "\u{A0}"
+            default:
+                name.hasPrefix("#x") || name.hasPrefix("#X") ? UInt32(name.dropFirst(2), radix: 16).flatMap(Unicode.Scalar.init)
+                    : name.hasPrefix("#") ? UInt32(name.dropFirst()).flatMap(Unicode.Scalar.init) : nil
+            }
+            return scalar.map { ($0, close + 1) }
         }
 
         /// `www.` 开头的网址，照 GitHub 的 cmark-gfm。预览的 `Web/Preview/src/bare-links.mjs` 是同一套，改一边就改另一边。

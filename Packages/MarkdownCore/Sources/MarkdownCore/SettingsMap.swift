@@ -61,7 +61,8 @@ public struct SettingsMap: Sendable {
 
     public static let prefix = "Settings://"
 
-    private let folders: [(target: AssetFolderTarget, title: String)]
+    /// `name` 是页面上列着的，几个可以一样；`title` 分得开。
+    private let folders: [(target: AssetFolderTarget, name: String, title: String)]
     private let components: [(id: String, title: String)]
     private let areFoldersListed: Bool
 
@@ -75,7 +76,7 @@ public struct SettingsMap: Sendable {
         let names = folders.map { $0.target.isRoot ? $0.section + $0.name : $0.name }
         let nameCounts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
         self.folders = zip(folders, names).map { folder, name in
-            (folder.target, folder.target.isRoot || nameCounts[name.lowercased()] == 1 ? name : "\(name)（\(folder.section)）")
+            (folder.target, name, folder.target.isRoot || nameCounts[name.lowercased()] == 1 ? name : "\(name)（\(folder.section)）")
         }
         let componentCounts = Dictionary(components.map { ($0.name, 1) }, uniquingKeysWith: +)
         self.components = components.map { ($0.id, componentCounts[$0.name] == 1 ? $0.name : $0.id) }
@@ -120,6 +121,8 @@ public struct SettingsMap: Sendable {
         case exact(SettingsPlace)
         /// 只差大小写，真名是这一级。
         case caseMismatch(SettingsPlace)
+        /// 「附件」里有几个文件夹都叫这个名字，不知道说的是哪一个。
+        case ambiguous([SettingsPlace])
         case missing
         /// 根文件夹还没列齐，说不出有没有。
         case unknown
@@ -130,7 +133,11 @@ public struct SettingsMap: Sendable {
         let path = path.trimmingCharacters(in: Self.padding)
         if let place = place(at: path, []) { return .exact(place) }
         if let place = place(at: path, .caseInsensitive) { return .caseMismatch(place) }
-        return areFoldersListed || !path.hasPrefix(title(of: .attachments) + "/") ? .missing : .unknown
+        let attachments = title(of: .attachments) + "/"
+        guard path.hasPrefix(attachments) else { return .missing }
+        // 起先只有一个的时候这样写没错，后来别处也有了同名的。别的只差大小写的，说的还是这一个
+        let namesakes = folders.filter { attachments + $0.name == path }.map { SettingsPlace.assetFolder($0.target) }
+        return namesakes.count > 1 ? .ambiguous(namesakes) : namesakes.first.map(Match.caseMismatch) ?? (areFoldersListed ? .missing : .unknown)
     }
 
     /// 前后多写的，不算

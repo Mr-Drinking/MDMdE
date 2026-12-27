@@ -73,6 +73,51 @@ final class DocumentSweepTests: XCTestCase {
         XCTAssertLessThan(started.withLock { $0 }, 100, "不回应了还接着往那一处塞")
     }
 
+    /// 读得慢、一直有回应的一处：同时只取得到两篇，排在后面的等得比 `patience` 还久，也都读到。
+    func testSlowPlaceThatKeepsAnsweringIsReadToTheEnd() async {
+        let lane = OperationQueue(), paths = (0..<24).map { "External:网盘/\($0).md" }
+        lane.maxConcurrentOperationCount = 2
+        var last: [String] = []
+        let results = DocumentSweep.results(
+            in: paths.map { .init(path: $0, text: nil) }, patience: .milliseconds(600),
+            reading: { _ in await withCheckedContinuation { done in lane.addOperation { Thread.sleep(forTimeInterval: 0.2); done.resume(returning: "有") } } },
+            looking: { path, text in [path + (text ?? "没看成")] }
+        )
+        for await found in results { last = found }
+        XCTAssertEqual(Set(last), Set(paths.map { $0 + "有" }))
+    }
+
+    /// 一处里有一篇卡住，别的都读到了：只放弃那一篇。同一处里排在很后面的，隔了很久才轮到，照样读。
+    func testOneStuckDocumentDoesNotSilenceItsPlace() async {
+        let slow = (0..<24).map { "External:网盘/\($0).md" }, late = (0..<5).map { "库/\($0).md" }
+        var last: [String] = []
+        let results = DocumentSweep.results(
+            in: (["A/卡住.md", "A/好的.md"] + slow + late).map { .init(path: $0, text: nil) },
+            // 汉字和字母谁在前看系统语言，这里要本机的这几篇排在最后
+            startingWith: { !late.contains($0) }, patience: .milliseconds(800),
+            reading: { path in
+                if path == "A/卡住.md" { try? await Task.sleep(for: .seconds(30)) }
+                if path.hasPrefix("External") { try? await Task.sleep(for: .milliseconds(500)) }
+                return Task.isCancelled ? nil : "有"
+            },
+            looking: { path, text in [path + (text ?? "没看成")] }
+        )
+        for await found in results { last = found }
+        XCTAssertEqual(Set(last), Set((["A/好的.md"] + slow + late).map { $0 + "有" } + ["A/卡住.md没看成"]))
+    }
+
+    /// App 挂起的时候钟照走，读却停着：那一段不算等过。
+    func testTimeSpentSuspendedDoesNotCount() {
+        let start = ContinuousClock.now
+        var time = DocumentSweep.AwakeTime(at: start)
+        for tick in 1...20 { time.tick(at: start + .milliseconds(100 * tick)) }
+        XCTAssertEqual(time.elapsed, .seconds(2))
+        time.tick(at: start + .seconds(600))
+        XCTAssertLessThanOrEqual(time.elapsed, .seconds(3))
+        time.tick(at: start + .seconds(600) + .milliseconds(100))
+        XCTAssertGreaterThan(time.elapsed, .seconds(2))
+    }
+
     /// 读到了、看得慢的（一长串文稿排着队解析）不算没有回应。
     func testSlowLookingIsNotASilentPlace() async {
         var last: [String] = []

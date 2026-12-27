@@ -763,6 +763,9 @@ const addresses = [
   // 照网址拆主机名的话，开头的 @、整个括着的方括号会丢掉，指到别的文件夹去
   ['[甲](iCloud://@收件箱/甲.md)', 'iCloud://@收件箱/甲.md'],
   ['<Local://[归档]/甲.md>', 'Local://[归档]/甲.md'],
+  // 两头的空白去掉，和相对地址一样
+  ['[甲](iCloud://笔记/甲.md\u3000)', 'iCloud://笔记/甲.md'],
+  ['[甲](< iCloud://@收件箱/甲.md >)', 'iCloud://@收件箱/甲.md'],
   ['<a href=" Settings:// ">设置</a>', 'Settings://'],
   ['<map name="m"><area href="Local://甲.md"></map>', 'Local://甲.md'],
   ['![图](iCloud://笔记/图.png)', null],
@@ -774,6 +777,8 @@ const addresses = [
   ['![图](iCloud:笔记/图.png)', null],
   ['<a href="i Cloud://笔记/甲.md">有空格</a>', null],
   ['[像的](iCloudx://笔记/甲.md)', null],
+  // 正文里没加反引号的泛型、命名空间
+  ['返回Vec<settings::Config>', null],
   ['<a href="javascript:Settings://">混进来的</a>', null],
 ];
 const keptAddresses = await page.evaluate((sources) => sources.map((source) => {

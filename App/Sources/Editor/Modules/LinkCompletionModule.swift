@@ -107,19 +107,8 @@ final class LinkCompletionModule: EditorModule {
         let caret = textView.primarySelectedRange
         guard textView.isFirstResponder, textView.isEditable, textView.selectedRanges.count == 1, caret.length == 0,
               let place = LinkCompletion.place(in: textView.textStorage.mutableString, composing: composing ?? caret, allowsSpaces: session.hasList),
-              !isCode(at: place.start) else { return nil }
+              !structure.index.isCode(at: place.start) else { return nil }
         return place
-    }
-
-    private func isCode(at location: Int) -> Bool {
-        let text = textView.textStorage.mutableString, paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
-        if structure.index.codeBlocks.isCode(at: paragraph.location) { return true }
-        return structure.parsedParagraph(text: text.substring(with: paragraph), at: paragraph.location).spans.contains { span in
-            switch span.kind {
-            case .codeSpan, .mathSpan, .htmlCode: NSLocationInRange(location - paragraph.location, span.wholeRange)
-            default: false
-            }
-        }
     }
 
     private func update(after change: LinkCompletion.Session.Change) {

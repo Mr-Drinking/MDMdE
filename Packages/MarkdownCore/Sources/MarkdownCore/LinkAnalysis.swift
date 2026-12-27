@@ -158,9 +158,30 @@ public enum LinkDestination: Equatable, Sendable {
         }
     }
 
-    /// 开头改对了的链接（`misspelled`），后面的名字只差大小写的也一起改对，照着写就打得开。没有的、不只是大小写不对的不在里面。
+    /// 开头改对了的链接（`misspelled`），后面的名字只差大小写的、斜杠也打成全角的一起改对，照着写就打得开。写对了的、没有的不在里面。
     /// 一次给一批，索引只过一遍。
     public static func corrections(of links: Set<String>, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> [String: String] {
+        let found = caseCorrections(of: links, files: files, folders: folders, settings: settings)
+        // 名字里真有 `／` 的先照原样找，找不到的才当成打错了
+        let narrowed = Dictionary(uniqueKeysWithValues: links.subtracting(found.keys).filter {
+            !isListed($0, files: files, folders: folders, settings: settings)
+        }.compactMap { link in
+            let narrow = link.replacingOccurrences(of: "／|%EF%BC%8F", with: "/", options: [.regularExpression, .caseInsensitive])
+            return narrow == link ? nil : (link, narrow)
+        })
+        let corrected = caseCorrections(of: Set(narrowed.values), files: files, folders: folders, settings: settings)
+        return found.merging(narrowed.mapValues { corrected[$0] ?? $0 }) { first, _ in first }
+    }
+
+    private static func isListed(_ link: String, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> Bool {
+        switch LinkDestination(href: link, in: "") {
+        case .path(let path, _): LocalLinkMatch.listed(LocalLinkMatch.names(writtenAs: path, in: link), writtenAs: link, files: files, folders: folders) != nil
+        case .settings(let path): if case .exact = settings.match(path) { true } else { false }
+        case .external, .here, .section, .misspelled, .unreachable: false
+        }
+    }
+
+    private static func caseCorrections(of links: Set<String>, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> [String: String] {
         /// 换掉写错的路径，`#`、`?` 后面的留着
         func rewrite(_ link: String, to address: String) -> String {
             let rest = String(String.UnicodeScalarView(link.unicodeScalars.drop { $0 != "#" && $0 != "?" }))

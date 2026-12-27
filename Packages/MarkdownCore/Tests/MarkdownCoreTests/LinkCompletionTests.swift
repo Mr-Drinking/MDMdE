@@ -57,6 +57,9 @@ final class LinkCompletionTests: XCTestCase {
             ("[甲](Local://读书/笔|记.md)", .folder("Local://读书/"), "笔", "笔", 4),
             ("[甲](External://资料/手册.md#|)", .headings("External://资料/手册.md"), "", "", 0),
             ("[标签]: iCloud://读|", .folder("iCloud://"), "读", "读", 0),
+            ("见<iCloud://|", .folder("iCloud://"), "", "", 0),
+            ("[甲](a.md)，<Local://读书/笔|记.md>。", .folder("Local://读书/"), "笔", "笔", 4),
+            ("<External://资料/手册.md#|>", .headings("External://资料/手册.md"), "", "", 0),
             // 没有收尾的，后面的字不算地址：中文没有空格，会一直算到句子外面去
             ("见[说明](./|这篇文章。下一句 再来", .folder("./"), "", "", 0),
             ("[甲](a|b", .folder(""), "a", "a", 0),
@@ -129,15 +132,17 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(attribute.map(\.insertion), ["it%27s.md"])
     }
 
+    /// 选中 `name` 以后是什么样。
+    private func choose(_ marked: String, _ name: String, isFolder: Bool = false, replacingRest: Bool = false) throws -> String {
+        let place = try XCTUnwrap(place(marked), marked), text = NSMutableString(string: unmark(marked).text)
+        let item = try XCTUnwrap(LinkCompletion.items(for: ["库/" + name], folders: isFolder ? ["库/" + name] : [], at: place, in: "库/稿.md").last)
+        let edit = LinkCompletion.edit(choosing: item, at: place, replacingRest: replacingRest)
+        text.replaceCharacters(in: edit.replaceRange, with: edit.replacement)
+        text.insert("|", at: edit.newSelection.location)
+        return text as String
+    }
+
     func testChoosingReplacesWhatWasTyped() throws {
-        func choose(_ marked: String, _ name: String, isFolder: Bool = false, replacingRest: Bool = false) throws -> String {
-            let place = try XCTUnwrap(place(marked), marked), text = NSMutableString(string: unmark(marked).text)
-            let item = try XCTUnwrap(LinkCompletion.items(for: ["库/" + name], folders: isFolder ? ["库/" + name] : [], at: place, in: "库/稿.md").last)
-            let edit = LinkCompletion.edit(choosing: item, at: place, replacingRest: replacingRest)
-            text.replaceCharacters(in: edit.replaceRange, with: edit.replacement)
-            text.insert("|", at: edit.newSelection.location)
-            return text as String
-        }
         XCTAssertEqual(try choose("[甲](./re|)", "README.md"), "[甲](./README.md|)")
         XCTAssertEqual(try choose("[甲](.|)", "a b.md"), "[甲](a%20b.md|)")
         XCTAssertEqual(try choose("[甲](do|", "docs", isFolder: true), "[甲](docs/|", "不补右括号")
@@ -150,6 +155,26 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(try choose(#"[甲](./|a\)b.md)"#, "a.md", replacingRest: true), "[甲](./a.md|)")
         XCTAssertEqual(try choose(#"[甲](./|a\(b.md)"#, "a.md", replacingRest: true), "[甲](./a.md|)")
         XCTAssertEqual(try choose("[甲](./|old\u{3000}名.md)", "a.md", replacingRest: true), "[甲](./a.md|)", "全角空格不把地址断开")
+    }
+
+    /// 触屏上点一行，连后面剩下的旧地址一起换掉。链接还没收尾、或者看不准的，后面的是正文，一个字都不能少。
+    func testReplacingTheRestNeverEatsTheText() throws {
+        for (before, after) in [
+            // 右括号是外面那一层的
+            ("(参见[甲](./|其他文章)后面。", "(参见[甲](./a.md|其他文章)后面。"), ("(参见[甲](./|[乙](b.md))", "(参见[甲](./a.md|[乙](b.md))"),
+            ("（见[甲](./|说明)后面", "（见[甲](./a.md|说明)后面"), ("(参见[甲](./|其他文章 )后面", "(参见[甲](./a.md|其他文章 )后面"),
+            ("(参见[甲](iCloud://|其他文章)", "(参见[甲](iCloud://a.md|其他文章)"),
+            // 后面正文里的右括号、尖括号、引号
+            ("见[甲](./|，理由有：1)便宜；2)好用。", "见[甲](./a.md|，理由有：1)便宜；2)好用。"), ("见[甲](<./|其他 -> 后面", "见[甲](<./a.md|其他 -> 后面"),
+            ("<a href=\"./|>甲</a>说\"乙\"", "<a href=\"./a.md|>甲</a>说\"乙\""), ("见<iCloud://|其他 -> 后面", "见<iCloud://a.md|其他 -> 后面"), ("[标签]: ./|其他文章，后面。", "[标签]: ./a.md|其他文章，后面。"),
+            // 写好的照样换得掉
+            ("(参见[甲](./|旧.md))", "(参见[甲](./a.md|))"), ("([甲](a.md)，[乙](./|旧.md))", "([甲](a.md)，[乙](./a.md|))"), ("（见[甲](./|旧.md)）", "（见[甲](./a.md|)）"),
+            ("(参见[甲](./|旧.md \"标题\"))", "(参见[甲](./a.md| \"标题\"))"), ("[甲](./|你好，世界.md#一)", "[甲](./a.md|)"), ("[甲](./|第一章：开始（上）.md)", "[甲](./a.md|)"),
+            ("[![图](./|旧(1).png)](b.md)", "[![图](./a.md|)](b.md)"), ("[甲](<./|旧 名.md>)", "[甲](<./a.md|>)"), ("[甲](<./|旧 名.md> '标题')", "[甲](<./a.md|> '标题')"),
+            ("<a href=\"./|旧 名.md\">甲</a>", "<a href=\"./a.md|\">甲</a>"), ("见<iCloud://|旧.md>。", "见<iCloud://a.md|>。"), ("[标签]: ./|旧.md", "[标签]: ./a.md|"),
+        ] {
+            XCTAssertEqual(try choose(before, "a.md", replacingRest: true), after, before)
+        }
     }
 
     /// 手里有列表时，正在打的名字里可以有空格；文件夹里的不行，没有列表时也不行。
@@ -210,13 +235,16 @@ final class LinkCompletionTests: XCTestCase {
         ] {
             XCTAssertEqual(LinkCompletion.items(for: [], folders: folders, at: try XCTUnwrap(place(marked)), in: document), [], "\(document) 里写 \(marked)")
         }
-        // 只有一个根文件夹，上去了也没什么可选；散文件自己就在那一层，回得去
-        for (marked, document, count) in [
-            ("[甲](./|)", "库/稿.md", 0), ("[甲](../|)", "库/文/稿.md", 0), ("[甲](./|)", "iCloud:库/稿.md", 0), ("[甲](iCloud://库/|)", "库/稿.md", 0),
-            ("[甲](./|)", "库/文/稿.md", 1), ("[甲](iCloud://库/文/|)", "库/稿.md", 1), ("[甲](库/|)", "散.md", 1),
+        // 只有一个根文件夹，上去了也没什么可选；外面散着文件的有
+        for (marked, document, looseFiles, count) in [
+            ("[甲](./|)", "库/稿.md", [], 0), ("[甲](../|)", "库/文/稿.md", [], 0), ("[甲](./|)", "iCloud:库/稿.md", [], 0), ("[甲](iCloud://库/|)", "库/稿.md", [], 0),
+            ("[甲](./|)", "库/文/稿.md", [], 1), ("[甲](iCloud://库/文/|)", "库/稿.md", [], 1), ("[甲](库/|)", "散.md", ["散.md"], 1),
+            ("[甲](./|)", "库/稿.md", ["散.md"], 1), ("[甲](../|)", "库/文/稿.md", ["散.md"], 1), ("![图](./|)", "库/稿.md", ["图.png"], 0), ("[甲](../|)", "库/稿.md", ["散.md"], 0),
         ] {
-            let items = LinkCompletion.items(for: [], folders: ["库", "库/文", "iCloud:库", "External:资料"], at: try XCTUnwrap(place(marked)), in: document)
-            XCTAssertEqual(items.count, count, "\(document) 里写 \(marked)")
+            let items = LinkCompletion.items(
+                for: [], folders: ["库", "库/文", "iCloud:库", "External:资料"], looseFiles: looseFiles, at: try XCTUnwrap(place(marked)), in: document
+            )
+            XCTAssertEqual(items.count, count, "\(document) 里写 \(marked)，外面有 \(looseFiles)")
         }
     }
 

@@ -35,7 +35,7 @@ final class LinkCompletionAddressTests: XCTestCase {
             "[甲](.|光标|)", "[甲](<.|光标|>)", "[标签]: .|光标|\n\n见[标签]。",
             "| 甲 | 乙 |\n| --- | --- |\n| [甲](./|光标|) | x |",
             // 写全的
-            "[甲](Local://库/文/|光标|)",
+            "[甲](Local://库/文/|光标|)", "见<Local://库/文/|光标|>。",
         ]
         for name in Self.names {
             for marked in places {
@@ -52,6 +52,41 @@ final class LinkCompletionAddressTests: XCTestCase {
         }
     }
 
+    /// 「拷贝路径」拷的，粘进哪种写法里、粘到选中的字上，都是好链接，指的就是那个文件。
+    func testPastedPathsAreGoodLinks() async throws {
+        let links = [
+            "见[甲](|光标|)。", "[甲](<|光标|>)", "[标签]: |光标|\n\n见[标签]。", #"<a href="|光标|">甲</a>"#, "<a href='|光标|'>甲</a>", "<|光标|>",
+            "| 甲 |\n| --- |\n| [甲](|光标|) |", "落单的`和$x，后面[甲](|光标|)",
+        ]
+        let media = ["![图](|光标|)", "![图](<|光标|>)", "<img src='|光标|'>"]
+        for name in Self.names {
+            for (document, path, places) in [
+                ("库/文/稿.md", "库/文/" + name, links + media), ("库/稿.md", "库/\(name)/\(name)", media), ("库/文/稿.md", "日记/\(name)/\(name)", links),
+                ("库/稿.md", "iCloud:\(name)/\(name)", links), ("iCloud:库/稿.md", "External:\(name)/\(name)", links),
+            ] {
+                let address = LinkAddress.encoded(WorkspacePath.displayPath(of: path))
+                func edit(_ text: String, _ selection: NSRange) throws -> String {
+                    let edit = try XCTUnwrap(FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text), of: document), text)
+                    return (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
+                }
+                var texts = try places.map { marked in
+                    let parts = marked.components(separatedBy: "|光标|")
+                    return try edit(parts.joined(), NSRange(location: parts[0].utf16.count, length: 0))
+                }
+                if places.contains(links[0]) { texts.append(try edit("见日记。", NSRange(location: 1, length: 2))) }
+                for text in texts {
+                    let result = await analyzer.analysis(of: text), analysis = try XCTUnwrap(result)
+                    let report = await LinkCheck.report(
+                        on: analysis, of: text, at: document, files: [document, path], folders: [], settings: SettingsMap(),
+                        presence: { Dictionary(uniqueKeysWithValues: $0.map { ($0, .absent) }) }, analyses: { _ in [:] }
+                    )
+                    XCTAssertEqual(Backlinks.links(to: path, in: analysis, at: document, text: text, files: [document, path], folders: []).count, 1, text)
+                    XCTAssertTrue(report.broken.isEmpty && report.unchecked == 0, text)
+                }
+            }
+        }
+    }
+
     /// 写全的路径，根文件夹名正好在网址里写主机名的地方：什么怪字都不能丢、不能变。`<…>` 这样写的也点得开。
     func testFullAddressesSurviveTheParser() async throws {
         for name in Self.names {
@@ -61,6 +96,33 @@ final class LinkCompletionAddressTests: XCTestCase {
                 XCTAssertEqual(links.map { LinkDestination(href: $0.href, in: "库/稿.md") }, [.path(target, fragment: nil)], text)
                 XCTAssertEqual(links.map { ($0.length > 0) }, [true], text)
                 XCTAssertEqual(Backlinks.links(to: target, in: try XCTUnwrap(result), at: "库/稿.md", text: text, files: [target], folders: []).count, 1, text)
+            }
+        }
+    }
+
+    /// 编辑区菜单、预览里「拷贝链接」拷的，贴进圆括号里还是同一个链接；两边认的是同一个地方。
+    func testCopiedLinksPasteBackAsTheSameLink() async throws {
+        /// 指着哪儿。标题、网址编没编码都一样。
+        func target(_ href: String) -> String {
+            switch LinkDestination(href: href, in: "库/稿.md") {
+            case .path(let path, let fragment): "\(path) # \(fragment.map(LinkAddress.decoded) ?? "")"
+            case .external: LinkAddress.decoded(href)
+            case let other: "\(other)"
+            }
+        }
+        // 编辑区只认得几个常见的实体，也不认尖括号里的制表符；末尾是全角空格、零宽空格的，不编码本来就会去掉
+        let written = Self.names.filter { name in !["&copy;", "\t", "\u{200B}"].contains(where: name.contains) && !name.hasSuffix("\u{3000}") }.flatMap { name in
+            let escaped = name.replacingOccurrences(of: #"([\\<>])"#, with: #"\\$1"#, options: .regularExpression)
+            return ["[甲](<./\(escaped)>)", "[甲](<iCloud://我的 笔记/\(escaped)#节>)", "[甲](./\(LinkAddress.encoded(name)))"]
+        } + ["[甲](<https://a.com/a b?c=(1>)", "[甲](https://a.com/s?a=1&amp;b=2)", "[甲](iCloud://笔记/Q&amp;A.md)", "[甲](涨价50%分析%20v2.md)", "[甲](占比30%90后.md)"]
+        for text in written {
+            let result = await analyzer.analysis(of: text), shown = try XCTUnwrap(result?.links.first?.href, text)
+            var index = ParagraphIndex(text: text)
+            let edited = try XCTUnwrap(index.parsedParagraph(text: text, at: 0).spans.lazy.compactMap(\.kind.linkURL).first, text)
+            XCTAssertEqual(target(edited), target(shown), "编辑区认的不一样：\(text)")
+            for link in [shown, edited] {
+                let pasted = "[乙](\(LinkAddress.copyable(link)))", again = await analyzer.analysis(of: pasted)
+                XCTAssertEqual(again?.links.map { target($0.href) }, [target(shown)], "\(text) 拷出来贴成 \(pasted)")
             }
         }
     }

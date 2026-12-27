@@ -1338,7 +1338,7 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                 let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in
                     self?.parent.onOpenLink(link, nil)
                 }
-                let copyText = destination == .external ? link : LinkAddress.readable(link)
+                let copyText = LinkAddress.copyable(link)
                 let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "doc.on.doc")) { _ in
                     UIPasteboard.general.string = copyText
                 }

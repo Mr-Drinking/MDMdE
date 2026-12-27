@@ -459,16 +459,21 @@ public enum FormatToggle {
     /// 选中几行的只管第一行，免得生成跨行破坏结构的 `[a\nb]()`。
     ///
     /// 已经在一个链接里的不再套一个，只挪插入点，往后走一步：从文字到地址末尾，从地址到链接后面。手机上挪插入点不方便，写完文字、选好文件都接着点它。
-    /// 选中的字跨着链接的边、里面夹着链接的交回 nil：链接不能套链接，插进去原来的就坏了。
-    /// 只认写在一行里的 `[文字](地址)`，引用式的、HTML 写的不认（`InlineParser`）。
+    /// `<地址>` 没有文字，在里面点直接到它后面。选中的字跨着链接、代码的边，里面夹着链接的交回 nil：套上去原来的就坏了。
+    /// 只认写在一行里的，引用式的、HTML 写的不认（`InlineParser`）。
     public static func insertLink(selection: NSRange, in index: ParagraphIndex) -> FormatEdit? {
         let text = index.structure, start = min(max(0, selection.location), text.units.count), end = min(max(start, NSMaxRange(selection)), text.units.count)
         let words = text.units[start..<end].prefix { $0 != 0x0A && $0 != 0x0D }, selected = NSRange(words.indices)
-        let links = text.inlineSpans(around: text.lines.zeroBasedLine(atUTF16Offset: start)).filter { if case .link = $0.kind { true } else { false } }
+        let spans = text.inlineSpans(around: text.lines.zeroBasedLine(atUTF16Offset: start))
+        let links = spans.filter { if case .link = $0.kind { true } else { isAngled($0) } }
         // 几层都是时取最里面的。正好选中一整个链接的，也算在它的文字里；图片可以再套一层链接
         let around = links.filter { link in
             NSMaxRange(link.openMarkerRange) <= start && NSMaxRange(selected) < NSMaxRange(link.wholeRange) || link.wholeRange == selected && !isImage(link)
         }.min { $0.wholeRange.length < $1.wholeRange.length }
+        if let link = around, isAngled(link) {
+            let caret = NSRange(location: NSMaxRange(link.wholeRange), length: 0)
+            return FormatEdit(replaceRange: caret, replacement: "", newSelection: caret)
+        }
         if let link = around {
             // `](` 后面到 `)` 前面：地址，也许还有标题
             let inside = text.units[link.closeMarkerRange.location + 2..<NSMaxRange(link.wholeRange) - 1]
@@ -476,10 +481,7 @@ public enum FormatToggle {
             let caret = NSRange(location: isInText ? addressEnd(in: inside) : NSMaxRange(link.wholeRange), length: 0)
             return FormatEdit(replaceRange: caret, replacement: "", newSelection: caret)
         }
-        guard links.allSatisfy({ link in
-            let shared = NSIntersectionRange(link.wholeRange, selected)
-            return shared.length == 0 || isImage(link) && shared == link.wholeRange
-        }) else { return nil }
+        guard canBecomeLinkText(selected, among: spans) else { return nil }
         return FormatEdit(
             replaceRange: selected, replacement: "[" + String(decoding: words, as: UTF16.self) + "]()",
             newSelection: NSRange(location: start + (words.isEmpty ? 1 : words.count + 3), length: 0)
@@ -487,6 +489,23 @@ public enum FormatToggle {
     }
 
     private static func isImage(_ span: InlineSpan) -> Bool { if case .link(_, isImage: true) = span.kind { true } else { false } }
+
+    /// 尖括号括着的 `<地址>`。
+    private static func isAngled(_ span: InlineSpan) -> Bool { if case .autolink = span.kind { span.openMarkerRange.length > 0 } else { false } }
+
+    /// 选中的这一段能不能套成链接的文字。链接不能套链接；代码、公式、图片、标签要整个在里面，粗体这些可以只有里面的字，不能带着一边的标记。
+    private static func canBecomeLinkText(_ selected: NSRange, among spans: [InlineSpan]) -> Bool {
+        spans.allSatisfy { span in
+            let shared = NSIntersectionRange(span.wholeRange, selected)
+            guard shared.length > 0 else { return true }
+            switch span.kind {
+            case .link(_, isImage: false): return false
+            case .link, .codeSpan, .mathSpan, .htmlCode, .htmlTag, .escape: return shared == span.wholeRange
+            default:
+                return !isAngled(span) && (shared == span.wholeRange || [span.openMarkerRange, span.closeMarkerRange].allSatisfy { NSIntersectionRange($0, selected).length == 0 })
+            }
+        }
+    }
 
     /// 圆括号里，地址到哪儿为止：空白前面；尖括号括着的到收尾的尖括号前面，转义的不算。
     private static func addressEnd(in inside: ArraySlice<UInt16>) -> Int {
@@ -504,38 +523,39 @@ public enum FormatToggle {
         text.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }
     }
 
-    /// 当用户选中一段文字并粘贴合法的 http/https 网址时，返回 `[选中文字](网址)` 编辑；否则返回 nil 走默认粘贴。
-    public static func pasteURL(
-        _ pasted: String,
-        replacing selection: NSRange,
-        in text: String
-    ) -> FormatEdit? {
-        guard selection.length > 0 else { return nil }
-        let trimmedURL = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedURL.isEmpty,
-              !containsNewline(trimmedURL),
-              !trimmedURL.contains(" "),
-              (trimmedURL.hasPrefix("https://") || trimmedURL.hasPrefix("http://")),
-              let parsedURL = URL(string: trimmedURL),
-              let host = parsedURL.host, !host.isEmpty
-        else { return nil }
+    /// 粘贴的整个就是一个网址（`http`、`https`）时，是哪个网址。
+    public static func webAddress(in pasted: String) -> String? {
+        let address = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isWebAddress(address), !containsNewline(address), !address.contains(" "), let host = URL(string: address)?.host, !host.isEmpty else { return nil }
+        return address
+    }
 
-        let ns = text as NSString
-        guard selection.location >= 0, NSMaxRange(selection) <= ns.length else { return nil }
-        let selectedText = ns.substring(with: selection)
-        // 选区跨行或本身已是网址时，直接替换，不套链接
-        if containsNewline(selectedText) { return nil }
-        let trimmedSel = selectedText.trimmingCharacters(in: .whitespaces)
-        if trimmedSel.isEmpty || trimmedSel.hasPrefix("http://") || trimmedSel.hasPrefix("https://") {
-            return nil
+    private static func isWebAddress(_ text: String) -> Bool { text.hasPrefix("https://") || text.hasPrefix("http://") }
+
+    /// 粘贴一个网址，或者「拷贝路径」拷的路径。插入点在链接空着的地址里，或者选中了整个旧地址，写成地址；选着字的，变成 `[选中的字](地址)`。
+    /// 别处、代码里、选中的跨着行，和套上去会坏掉别的的，交回 nil：照原样贴文字。`document` 不是 Markdown 的（`.json`、`.txt`）也一样。
+    /// - Parameter address: 写进链接里的，已经编过码。
+    public static func pasteLink(to address: String, replacing selection: NSRange, in index: ParagraphIndex, of document: String) -> FormatEdit? {
+        let text = index.structure
+        guard WorkspacePath.isMarkdownFile(document), selection.location >= 0, NSMaxRange(selection) <= text.units.count else { return nil }
+        let line = text.lines.zeroBasedLine(atUTF16Offset: selection.location)
+        let selected = String(decoding: text.units[selection.location..<NSMaxRange(selection)], as: UTF16.self)
+        guard !containsNewline(selected), !index.isCode(at: selection.location) else { return nil }
+        let before = String(decoding: text.units[text.lines.lineStarts[line]..<selection.location], as: UTF16.self)
+
+        let replacement: String
+        if let place = LinkCompletion.emptyAddress(endingAt: before) {
+            let written = place.isMedia ? LinkAddress.forMedia(address, in: document) : address
+            replacement = place.syntax == .attribute(quote: "'") ? written.replacingOccurrences(of: "'", with: "%27") : written
+        } else {
+            // 选中的本来就是地址，是要换掉它
+            let words = selected.trimmingCharacters(in: .whitespaces)
+            guard !words.isEmpty, !isWebAddress(words), AddressInput(link: words) == nil,
+                  canBecomeLinkText(selection, among: text.inlineSpans(around: line)) else { return nil }
+            replacement = "[\(selected)](\(address))"
         }
-
-        let replacement = "[\(selectedText)](\(trimmedURL))"
-        let newCaret = selection.location + (replacement as NSString).length
         return FormatEdit(
-            replaceRange: selection,
-            replacement: replacement,
-            newSelection: NSRange(location: newCaret, length: 0)
+            replaceRange: selection, replacement: replacement, newSelection: NSRange(location: selection.location + replacement.utf16.count, length: 0)
         )
     }
 

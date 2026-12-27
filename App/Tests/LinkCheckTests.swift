@@ -304,11 +304,13 @@ final class LinkCheckTests: XCTestCase {
     /// 外部文件夹的名字写错了大小写，和点它时说的一样：说得出真名，没有的就说没有，不当成那个文件夹没有打开。
     func testMisnamedExternalFolder() async throws {
         let env = try makeFolderEnvironment()
-        try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[差](External://ziliao/手册.md)[没有](External://ziliao/没有.md)[没挂](External://没挂的/a.md)\n"])
+        try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[差](External://ziliao/手册.md)[没有](External://ziliao/没有.md)[没挂](External://没挂的/a.md)[夹](External://ziliao)\n"])
         let app = makeApp(env)
         try await pick(try makeFolder(env, "Ziliao", ["手册.md": ""]), in: app.window)
         let report = try await report(for: try await loadedSession("斟酌笔记/稿.md", in: app.window), in: app)
-        XCTAssertEqual(reasons(report), ["External://ziliao/手册.md": .wrongCase(actual: "External:Ziliao/手册.md"), "External://ziliao/没有.md": .noFile])
+        XCTAssertEqual(reasons(report), [
+            "External://ziliao/手册.md": .wrongCase(actual: "External:Ziliao/手册.md"), "External://ziliao/没有.md": .noFile, "External://ziliao": .wrongCase(actual: "External:Ziliao"),
+        ])
         XCTAssertEqual(report.unchecked, 1)
     }
 

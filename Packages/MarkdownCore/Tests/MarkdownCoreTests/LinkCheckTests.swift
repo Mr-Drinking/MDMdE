@@ -154,7 +154,7 @@ final class LinkCheckTests: XCTestCase {
         let links = [
             link("a.md"), link("c"), link("b.md#标题"), link("../../../外面.md"), link("d.md"),
             // 别处那一份还没齐；图片在别的根文件夹里，预览读不到
-            link("iCloud://笔记/a.md"), link("External://没挂的/a.md"), link("../../日记/图.png", .media), link("iCloud://笔记/图.png", .media),
+            link("iCloud://笔记/a.md"), link("External://没挂的/a.md"), link("../../日记/图.png", .media),
         ]
         let result = await check(
             links, files: ["库/文/稿.md", "库/文/b.md"],
@@ -163,6 +163,23 @@ final class LinkCheckTests: XCTestCase {
         )
         XCTAssertEqual(result.broken, [:])
         XCTAssertEqual(result.unchecked, links.count)
+    }
+
+    /// 指着整个外部文件夹，名字只差大小写：文件夹外面放不了文件，不会是哪一篇省了 `.md`，不用等着去问。
+    func testWholeExternalFolderIsNeverADocument() async {
+        XCTAssertEqual(LocalLinkMatch.names(writtenAs: "External:ziliao", in: "External://ziliao"), ["External:ziliao"])
+        XCTAssertEqual(LocalLinkMatch.names(writtenAs: "External:ziliao/甲", in: "External://ziliao/甲"), ["External:ziliao/甲", "External:ziliao/甲.md"])
+        XCTAssertEqual(LocalLinkMatch.names(writtenAs: "iCloud:甲", in: "iCloud://甲"), ["iCloud:甲", "iCloud:甲.md"])
+        let result = await check([link("External://ziliao")], files: ["库/文/稿.md"], folders: ["External:Ziliao"], disk: ["External:ziliao": .absent])
+        XCTAssertEqual(result.broken, ["External://ziliao": .wrongCase(actual: "External:Ziliao")])
+    }
+
+    /// 图片、音视频写了斟酌自己的地址，写对写错都显示不出：说清楚，不让人去改开头。
+    func testAppAddressesInMediaAreBroken() async {
+        let hrefs = ["iCloud://笔记/图.png", "Local://库/文/图.png", "icloud://笔记/图.png", "Local：//库/文/图.png", "Settings://附件"]
+        let result = await check(hrefs.map { link($0, .media) } + [link("图.png", .media)], files: ["库/文/稿.md", "库/文/图.png", "iCloud:笔记/图.png"])
+        XCTAssertEqual(result.broken, Dictionary(uniqueKeysWithValues: hrefs.map { ($0, .fullAddressInMedia) }))
+        XCTAssertEqual(result.unchecked, 0)
     }
 
     /// 指到别的根文件夹、别处的，和指到旁边的一样查。网址不归这里管。
@@ -201,6 +218,10 @@ final class LinkCheckTests: XCTestCase {
             XCTAssertEqual(result.broken, expected)
             XCTAssertEqual(result.unchecked, isListed ? 0 : 1)
         }
+        // 写的时候只有一个，后来 iCloud 里也有了同名的
+        let both = folders + [SettingsMap.Folder(target: .folder(UUID()), name: "日记", section: "iCloud工作区")]
+        let result = await check([link("Settings://附件/日记")], files: ["库/文/稿.md"], settings: SettingsMap(folders: both))
+        XCTAssertEqual(result.broken, ["Settings://附件/日记": .ambiguousSetting(["日记（本地工作区）", "日记（iCloud工作区）"])])
     }
 
     /// 开头写错的，后面的名字也写错了大小写：说的是全改对的样子，照着改完就不断了。

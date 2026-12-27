@@ -536,7 +536,7 @@ struct TabOverviewCard: View {
         Section(model.title(of: tab)) {
             if let doc = tab.documentPath {
                 Button("拷贝路径", systemImage: "link") {
-                    UIPasteboard.general.string = model.copyablePath(of: doc)
+                    model.copyPath(of: doc)
                 }
             }
             Button("复制标签页", systemImage: "plus.square.on.square") {

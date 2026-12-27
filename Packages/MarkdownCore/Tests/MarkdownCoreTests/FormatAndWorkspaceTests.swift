@@ -179,18 +179,72 @@ final class FormatToggleTests: XCTestCase {
         XCTAssertEqual(e3.newSelection, NSRange(location: 2, length: 0))
     }
 
-    func testPasteURLTurnsSelectionIntoMarkdownLink() {
-        let text = "欢迎访问 官网 查看"
-        let sel = (text as NSString).range(of: "官网")
-        let edit = FormatToggle.pasteURL("https://example.com/md", replacing: sel, in: text)
-        XCTAssertNotNil(edit)
-        if let edit {
-            XCTAssertEqual(apply(edit, to: text), "欢迎访问 [官网](https://example.com/md) 查看")
+    /// 粘贴网址、「拷贝路径」拷的。`|` 是插入点，一对 `|` 之间是选中的字，`@` 是写进去的地址。
+    func testPastingALink() {
+        func paste(_ address: String, into marked: String, of document: String = "库/深/稿.md") -> String {
+            let parts = marked.components(separatedBy: "|"), text = parts.joined() as NSString, start = parts[0].utf16.count
+            let selection = NSRange(location: start, length: parts.count > 2 ? parts[1].utf16.count : 0)
+            guard let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text as String), of: document) else {
+                return "照原样贴"
+            }
+            XCTAssertEqual(edit.newSelection.length, 0)
+            let result = NSMutableString(string: text.replacingCharacters(in: edit.replaceRange, with: edit.replacement))
+            result.insert("|", at: edit.newSelection.location)
+            return result as String
         }
+        for address in ["https://a.com/x?y#z", "Local://我的%20笔记/C%23.md"] {
+            for (before, after) in [
+                // 地址还空着，或者整个旧地址都选中了
+                ("见[甲](|)。", "见[甲](@|)。"), ("[甲](|", "[甲](@|"), ("[甲](|旧 名.md|)", "[甲](@|)"), ("[甲](|https://b.com|)", "[甲](@|)"), ("[甲](|旧.md|#一)", "[甲](@|#一)"),
+                ("[甲]( | \"标题\")", "[甲]( @| \"标题\")"), ("[甲](<|旧 名.md|>)", "[甲](<@|>)"), ("[标签]: |", "[标签]: @|"), ("[标签]:|旧.md|", "[标签]:@|"),
+                ("<a href=\"|\">甲</a>", "<a href=\"@|\">甲</a>"), ("<|>", "<@|>"), ("见<|", "见<@|"), ("> - [甲](|)", "> - [甲](@|)"),
+                ("[![图](a.png)](|)", "[![图](a.png)](@|)"), ("[甲](a.md)[乙](|)", "[甲](a.md)[乙](@|)"), ("`代码`后[甲](|)", "`代码`后[甲](@|)"),
+                // 选着字的
+                ("见|日记|。", "见[日记](@)|。"), ("## |日记|", "## [日记](@)|"), ("|**粗**和`码`|", "[**粗**和`码`](@)|"), ("|![图](a.png)|", "[![图](a.png)](@)|"),
+                ("|🚀|[甲](a.md)", "[🚀](@)|[甲](a.md)"),
+            ] {
+                XCTAssertEqual(paste(address, into: before), after.replacingOccurrences(of: "@", with: address), before.debugDescription)
+            }
+            for marked in [
+                "见|。", "[甲](./|)", "[甲](a.md|)", "[甲](a.md)|", "[甲]|()", "[甲|]()", "（甲）(|)", "\\[甲](|)", "[^1]: |",
+                // 代码、公式里
+                "<b |title|=\"a\">x</b>", "见<https://b|.com>后|", "[甲](a.md \"标|题|\")", "`[甲](|)`", "`甲|乙|`", "`甲|乙`后|", "```\n[甲](|)\n```", "```\n[甲](|", "    [甲](|)", "$[甲](|)$", "---\n网址: <|\n---\n", "<code>[甲](|)</code>",
+                // 选的是空白、几行、另一个地址，或者碰着别的链接
+                "甲| |乙", "|甲\n乙|", "|https://b.com|", "| Local://旧.md|", "[文|字|](a.md)", "[文|字](a.md)后|", "|见[文字](a.md)|", "|[文字](a.md)|", "![图|](a.png)后|",
+            ] {
+                XCTAssertEqual(paste(address, into: marked), "照原样贴", marked.debugDescription)
+            }
+            for marked in ["{\"地址\": \"|旧的|\"}", "[甲](|)"] { XCTAssertEqual(paste(address, into: marked, of: "库/配置.json"), "照原样贴", marked) }
+        }
+        // 图片、音视频只认所在根文件夹里的，也不能写全
+        let inside = "Local://库/图/a%20b'.png"
+        for (before, after) in [
+            ("![图](|)", "![图](../图/a%20b'.png|)"), ("![图](<|旧.png|>)", "![图](<../图/a%20b'.png|>)"), ("<img src='|'>", "<img src='../图/a%20b%27.png|'>"),
+            ("<video poster=\"|\">", "<video poster=\"../图/a%20b'.png|\">"), ("[图](|)", "[图](Local://库/图/a%20b'.png|)"), ("<a href='|'>", "<a href='Local://库/图/a%20b%27.png|'>"),
+        ] {
+            XCTAssertEqual(paste(inside, into: before), after)
+        }
+        for (document, address, written) in [
+            ("库/稿.md", inside, "图/a%20b'.png"), ("稿.md", "Local://图.png", "图.png"), ("iCloud:库/稿.md", "iCloud://库/图.png", "图.png"),
+            ("External:库/深/稿.md", "External://库/图.png", "../图.png"),
+            // 别的根文件夹里的怎么写都显示不出
+            ("日记/稿.md", inside, inside), ("iCloud:库/稿.md", inside, inside), ("库/稿.md", "Local://图.png", "Local://图.png"), ("External:甲/稿.md", "External://乙/图.png", "External://乙/图.png"),
+        ] {
+            XCTAssertEqual(paste(address, into: "![](|)", of: document), "![](\(written)|)", document)
+        }
+        // 表格里的竖线和插入点的记号撞了，单独写
+        let table = "| 甲 |\n| --- |\n| [文字]() |", caret = (table as NSString).range(of: "](").upperBound
+        let edit = FormatToggle.pasteLink(to: "Local://a%7Cb.md", replacing: NSRange(location: caret, length: 0), in: ParagraphIndex(text: table), of: "稿.md")
+        XCTAssertEqual(edit.map { apply($0, to: table) }, table.replacingOccurrences(of: "()", with: "(Local://a%7Cb.md)"))
+    }
 
-        // 粘贴普通文字或空选区不拦截
-        XCTAssertNil(FormatToggle.pasteURL("不是网址", replacing: sel, in: text))
-        XCTAssertNil(FormatToggle.pasteURL("https://example.com", replacing: NSRange(location: 0, length: 0), in: text))
+    func testRecognizingAPastedWebAddress() {
+        for text in ["https://a.com", " https://a.com/甲?b#c\n", "http://127.0.0.1:80/"] {
+            XCTAssertEqual(FormatToggle.webAddress(in: text), text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        for text in ["", "不是网址", "https://", "https://a.com 官网", "https://a.com\nhttps://b.com", "见https://a.com", "www.a.com", "mailto:a@b.com", "Local://甲.md", "[甲](https://a.com)"] {
+            XCTAssertNil(FormatToggle.webAddress(in: text), text)
+        }
     }
 
     func testFormatTablePreservesCaretCell() throws {
@@ -289,6 +343,12 @@ final class FormatToggleTests: XCTestCase {
             // 跨着链接的边、里面夹着链接的，插进去原来的就坏了
             ("[文字](a|.md)后|面", "不动"), ("[文|字](a.md)后|面", "不动"), ("见|[文|字](a.md)", "不动"), ("|见[文字](a.md)。|", "不动"), ("![图|](a.png)后|", "不动"),
             ("|[文字](a.md)\n下一行|", "[文字](a.md|)\n下一行"),
+            // 尖括号括着的地址没有文字，在里面点直接到后面；跨着它的边不行
+            ("见<iCloud://笔|记/甲.md>。", "见<iCloud://笔记/甲.md>|。"), ("|<https://a.com>|", "<https://a.com>|"), ("|见<https://a.com>|", "不动"), ("见<https://a|.com>吧|", "不动"),
+            // 标签的一截、粗体带着一边的标记，不行；粗体里面的字行
+            ("<span |class|=\"a\">x</span>", "不动"), ("|**粗|体**", "不动"), ("**粗|体**|", "不动"), ("**粗|体|**", "**粗[体](|)**"),
+            // 代码也一样：整个套得，只有一截的不行
+            ("|`代码`|", "[`代码`](|)"), ("见|字`代|码`", "不动"), ("`代|码|`", "不动"),
         ] {
             XCTAssertEqual(press(before), after, before.debugDescription)
         }
@@ -391,6 +451,8 @@ final class WorkspaceLogicTests: XCTestCase {
             ("icloud%EF%BC%9A%EF%BC%8F%EF%BC%8F%E7%AC%94%E8%AE%B0/", "iCloud://%E7%AC%94%E8%AE%B0/"), ("iCloud%3A//笔记", "iCloud://笔记"),
             ("iCloud:/笔记/甲.md", "iCloud://笔记/甲.md"), ("icloud:笔记/甲.md", "iCloud://笔记/甲.md"), ("Settings:外观", "Settings://外观"), ("External:", "External://"),
             ("iCloud://笔记/甲.md", nil), ("Settings://", nil), ("https://a.com", nil), ("icloud/甲.md", nil), ("obsidian://open", nil), ("localhost:3000", nil),
+            // 正文里没加反引号的泛型、命名空间
+            ("settings::Config", nil), ("Local:://甲.md", nil),
             ("笔记：甲//乙.md", nil), ("iCloud：甲.md", nil), ("iCloud：/甲.md", nil), ("iCloud%3A甲.md", nil), ("日记/iCloud://甲.md", nil), ("//iCloud://甲.md", nil),
         ] as [(String, String?)] {
             XCTAssertEqual(AddressInput.corrected(link), corrected, link)
@@ -400,14 +462,16 @@ final class WorkspaceLogicTests: XCTestCase {
 
     /// 开头改对了，后面的名字只差大小写的也一起改对，照着写就打得开。没有的、认不出的不动。
     func testCorrectionsReachTheRealName() {
-        let id = UUID(), files: Set<String> = ["iCloud:Notes/README.md", "iCloud:Notes/a b.md", "Work/甲.md"], folders: Set<String> = ["iCloud:Notes", "Work"]
+        let id = UUID(), files: Set<String> = ["iCloud:Notes/README.md", "iCloud:Notes/a b.md", "Work/甲.md", "真有／斜杠.md"], folders: Set<String> = ["iCloud:Notes", "Work"]
         let settings = SettingsMap(folders: [.init(target: .folder(id), name: "Work", section: "本地工作区")])
         let cases = [
             "iCloud://notes/readme.md?x#节": "iCloud://Notes/README.md?x#节", "iCloud://notes/readme": "iCloud://Notes/README.md", "iCloud://NOTES/A%20B.md": "iCloud://Notes/a%20b.md",
             "iCloud://notes/": "iCloud://Notes/", "Local://work": "Local://Work", "Local://work/甲.md": "Local://Work/甲.md",
             "Settings://附件/work": "Settings://附件/Work", "Settings://关于斟酌/法律信息/gpl-3.0": "Settings://关于斟酌/法律信息/GPL-3.0",
+            // 后面的斜杠也打成了全角的
+            "Local://Work／甲.md#节": "Local://Work/甲.md#节", "iCloud://notes%EF%BC%8Freadme.md": "iCloud://Notes/README.md", "Settings://附件／Work": "Settings://附件/Work",
         ]
-        let right: Set = ["iCloud://Notes/README.md", "Local://Work/", "Settings://附件", "iCloud://没有的/a.md", "Settings://没有的", "iCloud://", "https://a.com"]
+        let right: Set = ["Local://真有／斜杠.md", "iCloud://Notes/README.md", "Local://Work/", "Settings://附件", "iCloud://没有的/a.md", "Settings://没有的", "iCloud://", "https://a.com"]
         let found = LinkDestination.corrections(of: Set(cases.keys).union(right), files: files, folders: folders, settings: settings)
         XCTAssertEqual(found, cases)
         for link in found.values {
@@ -432,11 +496,27 @@ final class WorkspaceLogicTests: XCTestCase {
         }
     }
 
+    /// 百分号编码：不合法的那几截留着，不连累别处的。文稿里原样写的、预览编过码再交来的，解出来一样。
+    func testDecodingKeepsWhatIsNotEncoded() {
+        for (written, decoded) in [
+            ("a%20b%23.md", "a b#.md"), ("%E7%AC%94记", "笔记"), ("涨价50%分析%20v2.md", "涨价50%分析 v2.md"), ("占比30%90后.md", "占比30%90后.md"), ("100%", "100%"), ("100%2", "100%2"),
+            ("100%25%20", "100% "), ("%2520", "%20"), ("%E6%97.md", "%E6%97.md"), ("%e6%97%a5%zz", "日%zz"), ("%F0%9F%98%80%F0", "😀%F0"), ("", ""), ("日记/甲.md", "日记/甲.md"),
+        ] {
+            XCTAssertEqual(LinkAddress.decoded(written), decoded, written)
+            // markdown-it 的写法：合法的 `%XX` 留着，落单的 `%` 写成 `%25`，汉字编成字节
+            let handed = written.replacingOccurrences(of: "%(?![0-9A-Fa-f]{2})", with: "%25", options: .regularExpression).utf8
+                .map { $0 < 0x80 ? String(UnicodeScalar($0)) : "%" + String($0, radix: 16, uppercase: true) }.joined()
+            XCTAssertEqual(LinkAddress.decoded(handed), decoded, "预览交来的 \(handed)")
+        }
+    }
+
     /// 预览里拷出来的链接：汉字看得懂，贴回去还是同一个链接。
     func testReadableLinks() {
         for (link, readable) in [
             ("../%E6%97%A5%E8%AE%B0/a%20b%23.md?x#%E8%8A%82", "../日记/a%20b%23.md?x#节"), ("iCloud://%E7%AC%94%E8%AE%B0/%F0%9F%98%80.md", "iCloud://笔记/😀.md"),
             ("a%E3%80%80b.md", "a%E3%80%80b.md"), ("%E6%97.md", "%E6%97.md"), ("100%.md", "100%.md"), ("日记/甲.md", "日记/甲.md"),
+            // HTML 里、尖括号里原样写着的
+            ("我的 笔记/甲.md", "我的%20笔记/甲.md"), ("a(1).md", "a(1).md"), ("1)%20开始.md", "1%29%20开始.md"), ("附录(一.md", "附录%28一.md"), (")(.md", "%29%28.md"), ("<尖>\\_a.md", "%3C尖%3E%5C_a.md"),
         ] {
             XCTAssertEqual(LinkAddress.readable(link), readable)
             XCTAssertEqual(WorkspacePath.resolveLink(LinkAddress.readable(link), from: "库/稿.md"), WorkspacePath.resolveLink(link, from: "库/稿.md"), link)
@@ -484,6 +564,13 @@ final class WorkspaceLogicTests: XCTestCase {
             XCTAssertEqual(LocalLinkMatch.resolve(link, from: "笔记/稿.md", files: files, folders: folders), expected, link)
         }
         XCTAssertEqual(LocalLinkMatch.resolve("没有的/新稿.md", from: "草稿.md", files: files, folders: folders), .missing(suggestedPath: nil), "点了「新建并打开」只会失败")
+        // 新建成什么：名字里的点不是扩展名，省了的 `.md` 补上；斟酌不能编辑的不建
+        for (link, name) in [
+            ("2026.12.26", "2026.12.26.md"), ("版本1.2", "版本1.2.md"), ("第3.5节#一", "第3.5节.md"), ("www.a.com", "www.a.com.md"), ("甲", "甲.md"), ("说明.TXT", "说明.TXT"), ("甲.ts", "甲.ts"),
+            ("图.svg", nil), ("图.PNG", nil), ("附录.pdf", nil), ("信.rtf", nil), ("片.mov", nil), ("表.xlsx", nil),
+        ] as [(String, String?)] {
+            XCTAssertEqual(LocalLinkMatch.resolve(link, from: "笔记/稿.md", files: files, folders: folders), .missing(suggestedPath: name.map { "笔记/" + $0 }), link)
+        }
     }
 
     func testFileNameCollisionRulesPreferExactMatchAndSupportCaseOnlyRename() {

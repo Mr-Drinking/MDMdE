@@ -733,7 +733,7 @@ struct FolderContextMenuItems: View {
                 FavoriteMenuButton(path: path)
             }
             Button("拷贝路径", systemImage: "link") {
-                UIPasteboard.general.string = model.copyablePath(of: path)
+                model.copyPath(of: path)
             }
         } else {
             ControlGroup {
@@ -804,7 +804,7 @@ struct FolderContextMenuItems: View {
 
             Section {
                 Button("拷贝路径", systemImage: "link") {
-                    UIPasteboard.general.string = model.copyablePath(of: path)
+                    model.copyPath(of: path)
                 }
             }
 
@@ -859,7 +859,7 @@ struct FileContextMenuItems: View {
                 FavoriteMenuButton(path: path)
             }
             Button("拷贝路径", systemImage: "link") {
-                UIPasteboard.general.string = model.copyablePath(of: path)
+                model.copyPath(of: path)
             }
         } else {
             ControlGroup {
@@ -927,7 +927,7 @@ struct FileContextMenuItems: View {
 
             Section {
                 Button("拷贝路径", systemImage: "link") {
-                    UIPasteboard.general.string = model.copyablePath(of: path)
+                    model.copyPath(of: path)
                 }
             }
 

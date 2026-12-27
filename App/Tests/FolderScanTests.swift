@@ -351,6 +351,7 @@ final class FolderScanTests: XCTestCase {
             window.requestImportFiles(into: .folder(target))
             let importing = try XCTUnwrap(window.fileImporterRequest)
             window.openMarkdownLink("链接的.md", fromDocument: "\(target)/稿.md")
+            await window.linkLookup?.value
             let missing = try XCTUnwrap(window.pendingMissingLocalLink)
             WindowModel(shared: window.shared, isPrimaryWindow: false).removeWorkspace(named: "External:资料")
             try await waitUntil { names(store) == ["External:资料"] }

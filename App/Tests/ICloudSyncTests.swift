@@ -167,7 +167,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(WorkspacePath.displayPath(of: "\(mountedExternal.name)/GUIDE.md"), "External://ExternalRepo/GUIDE.md")
         XCTAssertEqual(WorkspacePath.displayParent(of: mountedExternal.name), "External://")
 
-        // 拷贝路径设置：相对路径 vs 绝对路径；地址栏胶囊显示相对路径，点进去编辑显示绝对路径
+        // 地址栏的胶囊显示从根文件夹里面写起的，点进去编辑显示写全的
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let win = WindowModel(shared: shared)
         win.openFile("iCloud:日记/今天.md")
@@ -198,15 +198,6 @@ final class ICloudSyncTests: XCTestCase {
             XCTAssertEqual(win.resolvePath(old), .notFound, old)
             XCTAssertEqual(win.searchFiles(old), [], old)
         }
-
-        win.copyPathStyle = .relative
-        XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "今天.md")
-        XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "README.md")
-        XCTAssertEqual(win.copyablePath(of: "\(mountedExternal.name)/GUIDE.md"), "GUIDE.md")
-        win.copyPathStyle = .absolute
-        XCTAssertEqual(win.copyablePath(of: "iCloud:日记/今天.md"), "iCloud://日记/今天.md")
-        XCTAssertEqual(win.copyablePath(of: "代码/README.md"), "Local://代码/README.md")
-        XCTAssertEqual(win.copyablePath(of: "\(mountedExternal.name)/GUIDE.md"), "External://ExternalRepo/GUIDE.md")
 
         // 本机「日记」与 iCloud「iCloud:日记」的附件设置相互独立，且改名跟随
         store.setAssetFolderSetting(AssetFolderSetting(placement: .topmost, folderName: "local-assets"), for: localDiary)
@@ -339,7 +330,7 @@ final class ICloudSyncTests: XCTestCase {
         sharedA.editorPreferences.theme = .dark
         sharedA.imagePasteFormat = .heif
         sharedA.defaultCreateLocation = .iCloud
-        sharedA.copyPathStyle = .absolute
+        sharedA.copyPathStyle = .short
         sharedA.replaceFavorites(["日记/私密.md", "iCloud:日记/今天.md"])
 
         // iPhone B（同类设备）：开启同步后同步到 iPhone A 的偏好和 iCloud 收藏，不含本机私密文件
@@ -357,7 +348,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(sharedB.editorPreferences.theme, .dark)
         XCTAssertEqual(sharedB.imagePasteFormat, .heif)
         XCTAssertEqual(sharedB.defaultCreateLocation, .iCloud)
-        XCTAssertEqual(sharedB.copyPathStyle, .absolute)
+        XCTAssertEqual(sharedB.copyPathStyle, .short)
         XCTAssertEqual(sharedB.favorites, ["iCloud:日记/今天.md"])
 
         // iPad C（跨类别设备）：绝不拉取 iPhone 的设置，但照常同步 iCloud 个人收藏

@@ -429,8 +429,8 @@ extension DefaultCreateLocation {
 extension CopyPathStyle {
     var displayTitle: String {
         switch self {
-        case .relative: "相对路径"
-        case .absolute: "绝对路径"
+        case .long: "长路径"
+        case .short: "短路径"
         }
     }
 
@@ -473,7 +473,7 @@ private struct FileSettings: View {
         } header: {
             SettingsHeading("拷贝路径")
         } footer: {
-            Text("相对路径从根文件夹里面写起。绝对路径可以粘贴到地址栏里打开。")
+            Text("长路径可以粘贴到地址栏或链接里打开。选短路径时，粘贴到链接里的仍是长路径。要在链接里写相对路径，在括号里输入“./”，再从列出的文件中选。")
         }
     }
 }

@@ -86,12 +86,14 @@ final class LinksPanel {
         var last: Listing?
         for await listing in Observations({ Listing(target, in: shared.store) }) where listing != last {
             // 上一遍还看不到那里有哪些文稿，没找到的不算数，从头列
-            if last?.isKnown == false { isSearching = true }
+            let startsOver = last?.isKnown != true
+            // 别处刚扫到的，里面也可能有引用它的：找完以前不能说没有
+            if startsOver || last?.unlisted.contains(where: { $0.value == .waiting && listing.unlisted[$0.key] != .waiting }) == true { isSearching = true }
             last = listing
             var latest = Backlinks.Report()
             await shared.findBacklinks(to: target) { found in
                 latest = found
-                if isSearching { references = found }
+                if startsOver { references = found }
             }
             guard !Task.isCancelled else { return }
             references = latest

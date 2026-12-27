@@ -31,8 +31,8 @@ public enum DocumentSweep {
     ///   - isFirst: 哪些先看，找到的也排在前面，它们之间照路径的先后。前面的都开始读了，才轮到剩下的。
     ///   - size: 一个算 `limit` 里的几个。算 0 个的有多少交多少。
     ///   - time: 最多看这么久，到时限就交出已经找到的、马上结束，不等在读、在看的那几篇。不给就等到都看完。
-    ///   - patience: 一篇最多等这么久，还没读到的当作读不出。一处（`WorkspacePath.location(of:)`）这么久一篇都没读到，
-    ///     那里剩下的也当作读不出，不再去读。不给就一直等。
+    ///   - patience: 一处（`WorkspacePath.location(of:)`）这么久没有回应，在等的都当作读不出；要是开始等以后一篇都没读到，那里剩下的也不再去读。
+    ///     一直有回应的不算，读得多慢都等：排在后面的要等前面的读完。不给就一直等。两个时限都不算 App 挂起的时候（`AwakeTime`）。
     ///   - read: 读一篇的正文，读不出为空，取消了要马上返回。
     ///   - look: 从一篇的正文里找要的东西。读不出的，正文是空的。
     public static func results<Item: Sendable>(
@@ -44,6 +44,21 @@ public enum DocumentSweep {
         AsyncStream { continuation in
             let task = Task { await run(sources, isFirst, limit, size, time, patience, read, look, continuation) }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// 醒着过了多久，靠一直有人来报时。App 挂起时钟照走，读却停着，照钟算的话一回来就当成等够了，好好的几处全都放弃。
+    /// `SuspendingClock` 只在整台设备睡眠时才停。
+    struct AwakeTime {
+        private(set) var elapsed = Duration.zero
+        private var last: ContinuousClock.Instant
+
+        init(at now: ContinuousClock.Instant) { last = now }
+
+        /// 隔得比这还久的，是挂起了，或者忙得顾不上，不全算。
+        mutating func tick(at now: ContinuousClock.Instant) {
+            elapsed += min(last.duration(to: now), .seconds(1))
+            last = now
         }
     }
 
@@ -59,7 +74,7 @@ public enum DocumentSweep {
         _ read: @escaping @Sendable (String) async -> String?,
         _ look: @escaping @Sendable (String, String?) async -> [Item], _ results: AsyncStream<[Item]>.Continuation
     ) async {
-        let start = ContinuousClock.now
+        var timeAwake = AwakeTime(at: .now)
         let ordered = sources.map { (source: $0, isFirst: isFirst($0.path)) }.sorted {
             $0.isFirst == $1.isFirst ? $0.source.path.localizedStandardCompare($1.source.path) == .orderedAscending : $0.isFirst
         }.map(\.source)
@@ -77,23 +92,23 @@ public enum DocumentSweep {
             var total = 0
             // 第一次交出的可能是空的：上一次的结果到此为止
             var hasNews = true
-            /// 还没有回应的；等不及、当作读不出的
-            var unanswered: Set<Int> = [], givenUp: Set<Int> = []
-            /// 每一处最近一次有回应是什么时候；`patience` 这么久都没有回应的几处
-            var lastAnswers: [String: ContinuousClock.Instant] = [:], silent: Set<String> = []
+            /// 还没有回应的，各从什么时候开始等；等不及、当作读不出的
+            var waiting: [Int: Duration] = [:], givenUp: Set<Int> = []
+            /// 每一处最近一次有回应是什么时候；整个不回应的几处
+            var lastAnswers: [String: Duration] = [:], silent: Set<String> = []
             func giveUp(on index: Int) {
                 let path = ordered[index].path
-                unanswered.remove(index)
+                waiting[index] = nil
                 givenUp.insert(index)
                 group.addTask { feed.yield(.looked(index, await look(path, nil), isGivenUp: true)) }
             }
-            func giveUpOnSlowReads() {
+            func giveUpOnSilentPlaces() {
                 guard let patience else { return }
-                let now = ContinuousClock.now
-                for index in unanswered {
-                    guard let start = reading[index], start.duration(to: now) >= patience else { continue }
-                    let place = WorkspacePath.location(of: ordered[index].path)
-                    if (lastAnswers[place] ?? start).duration(to: now) >= patience { silent.insert(place) }
+                for (index, start) in waiting {
+                    let place = WorkspacePath.location(of: ordered[index].path), answer = lastAnswers[place]
+                    guard timeAwake.elapsed - max(start, answer ?? start) >= patience else { continue }
+                    // 开始等它以后，别的有回应的，只是这一篇卡住了
+                    if answer.map({ $0 < start }) ?? true { silent.insert(place) }
                     giveUp(on: index)
                 }
             }
@@ -111,7 +126,7 @@ public enum DocumentSweep {
                     }
                     reading[index] = now
                     busy += 1
-                    if source.text == nil { unanswered.insert(index) }
+                    if source.text == nil { waiting[index] = timeAwake.elapsed }
                     group.addTask {
                         var text = source.text
                         if text == nil {
@@ -138,11 +153,12 @@ public enum DocumentSweep {
                 for await event in events {
                     switch event {
                     case .tick:
-                        giveUpOnSlowReads()
+                        timeAwake.tick(at: .now)
+                        giveUpOnSilentPlaces()
                         publishNews()
                     case .answered(let index):
-                        unanswered.remove(index)
-                        lastAnswers[WorkspacePath.location(of: ordered[index].path)] = .now
+                        waiting[index] = nil
+                        lastAnswers[WorkspacePath.location(of: ordered[index].path)] = timeAwake.elapsed
                     // 等不及以后才读到的，不算了
                     case .looked(let index, _, isGivenUp: false) where givenUp.contains(index): break
                     case .looked(let index, let items, _):
@@ -153,7 +169,7 @@ public enum DocumentSweep {
                             hasNews = true
                         }
                     }
-                    if let time, start.duration(to: .now) >= time { break }
+                    if let time, timeAwake.elapsed >= time { break }
                     readMore()
                     // 够数了：开着的不用读盘，等它们看完，留下的总是排在前面的那几篇；在读的不等
                     if reading.isEmpty || total >= limit && !reading.keys.contains(where: { ordered[$0].text != nil }) { break }

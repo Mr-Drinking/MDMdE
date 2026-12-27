@@ -91,7 +91,7 @@ extension WindowModel {
         let texts = shared.documentTexts(of: store.files.lazy.filter { [store] in store.isEditableTextFile($0) })
         // 查的时候文件夹可能换了名字
         let names = store.folderNames()
-        for await report in TextSearch.reports(for: needle, in: texts.sources, reading: texts.read) {
+        for await report in TextSearch.reports(for: needle, in: texts.sources, patience: shared.linkCheckLimit, reading: texts.read) {
             guard !Task.isCancelled else { return }
             if searchedText != needle { expandedHits = [] }
             searchedText = needle

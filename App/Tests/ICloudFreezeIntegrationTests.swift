@@ -49,6 +49,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         let index = "iCloud:索引.md"
         _ = try await open(index, in: d.win)
         d.win.openMarkdownLink("新.md", fromDocument: index)
+        await d.win.linkLookup?.value
         let stale = try XCTUnwrap(d.win.pendingMissingLocalLink)
         XCTAssertNotNil(stale.cloudPermit)
 
@@ -58,6 +59,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
 
         d.win.toastMessage = nil
         d.win.openMarkdownLink("另.md", fromDocument: index)
+        await d.win.linkLookup?.value
         XCTAssertEqual(d.win.toastMessage, "iCloud不可用，无法打开链接")
         XCTAssertEqual(d.win.dialogs.all.map(\.id), [stale.id])
 
@@ -1168,6 +1170,7 @@ extension ICloudFreezeIntegrationTests {
         let path = "iCloud:笔记/index.md"
         _ = try await open(path, in: d.win)
         d.win.openMarkdownLink("new.md", fromDocument: path)
+        await d.win.linkLookup?.value
         let suggestion = try XCTUnwrap(d.win.pendingMissingLocalLink?.suggestedPath)
         XCTAssertEqual(suggestion, "iCloud:笔记/new.md")
         try await secondSwitchToB(d)

@@ -219,7 +219,7 @@ struct PendingMissingLink: Identifiable, Equatable {
     }
 
     /// 给用户看的写法。预览交过来的是百分号编码的，中文会变成一长串 `%E6…`。
-    var shownLink: String { rawLink.removingPercentEncoding ?? rawLink }
+    var shownLink: String { LinkAddress.decoded(rawLink) }
 }
 
 /// 关标签页或切走文稿时这一篇离不开（改动存不进原件、有冲突没处理、原件已在别处被删、iCloud 用不了）：

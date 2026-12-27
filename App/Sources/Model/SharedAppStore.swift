@@ -261,7 +261,7 @@ final class SharedAppStore {
         }
     }
 
-    /// 「拷贝路径」写入剪贴板的格式（作者定，2026-12-14：相对路径 / 绝对路径，默认相对路径）。
+    /// 「拷贝路径」拷长的还是短的（作者定），默认长的。
     var copyPathStyle: CopyPathStyle {
         didSet {
             defaults.set(copyPathStyle.rawValue, forKey: Self.copyPathStyleKey)
@@ -390,7 +390,7 @@ final class SharedAppStore {
         remoteMedia = RemoteMediaPolicy(fromStored: defaults.string(forKey: Self.remoteMediaKey))
         imagePasteFormat = Self.saved(Self.imagePasteFormatKey, in: defaults, or: .original)
         defaultCreateLocation = Self.saved(Self.defaultCreateLocationKey, in: defaults, or: .local)
-        copyPathStyle = Self.saved(Self.copyPathStyleKey, in: defaults, or: .relative)
+        copyPathStyle = Self.saved(Self.copyPathStyleKey, in: defaults, or: .long)
 
         let editorPrefsData = defaults.data(forKey: Self.editorPrefsKey)
         if let editorPrefsData, let decoded = try? JSONDecoder().decode(EditorPreferencesCodable.self, from: editorPrefsData) {
@@ -1136,7 +1136,7 @@ final class SharedAppStore {
             let nextCreateLocation = DefaultCreateLocation(rawValue: payload.defaultCreateLocationRaw) ?? .local
             if defaultCreateLocation != nextCreateLocation { defaultCreateLocation = nextCreateLocation }
 
-            let nextCopyStyle = CopyPathStyle(rawValue: payload.copyPathStyleRaw) ?? .relative
+            let nextCopyStyle = CopyPathStyle(rawValue: payload.copyPathStyleRaw) ?? .long
             if copyPathStyle != nextCopyStyle { copyPathStyle = nextCopyStyle }
         }
     }

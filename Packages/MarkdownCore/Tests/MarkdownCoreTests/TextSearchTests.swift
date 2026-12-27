@@ -135,6 +135,23 @@ final class TextSearchTests: XCTestCase {
         XCTAssertEqual(cancelled.withLock { $0 }, stuck.count, "不要了，在读的一起取消")
     }
 
+    /// 一处整个不回应，排在它后面的不用一批一批等过去，搜索也结束得了。
+    func testSilentPlaceDoesNotHoldTheSearch() async {
+        let dead = (0..<200).map { "External:停住的/\($0).md" }, start = ContinuousClock.now
+        var last = TextSearch.Report()
+        for await report in TextSearch.reports(
+            for: "苹果", in: (dead + ["iCloud:笔记/甲.md"]).map { .init(path: $0, text: nil) }, patience: .seconds(1),
+            reading: { path in
+                if path.hasPrefix("iCloud") { return "一个苹果" }
+                try? await Task.sleep(for: .seconds(60))
+                return nil
+            }
+        ) { last = report }
+        XCTAssertEqual(last.hits.map(\.path), ["iCloud:笔记/甲.md"])
+        XCTAssertEqual(last.unread, dead.count)
+        XCTAssertLessThan(start.duration(to: .now), .seconds(8))
+    }
+
     /// 一次只读几篇，不把两万篇一起排上。
     func testReadsAFewAtATime() async {
         let state = Mutex((now: 0, most: 0))

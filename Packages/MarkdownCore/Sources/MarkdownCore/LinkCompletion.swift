@@ -60,7 +60,7 @@ public enum LinkCompletion {
         let settled = String(unsettled.unicodeScalars.dropLast(unfinished)), caret = range.location + settled.utf16.count
         let line = text.lineRange(for: range)
         let before = text.substring(with: NSRange(location: line.location, length: range.location - line.location)) + settled
-        guard let address = Address(endingAt: before, allowsSpaces: allowsSpaces) else { return nil }
+        guard let address = Address(endingAt: before, allowsSpaces: allowsSpaces) ?? Address(autolinkEndingAt: before, allowsSpaces: allowsSpaces) else { return nil }
         let written = address.written
         guard !written.isEmpty else { return nil }
         // 写全的路径（`iCloud://笔记/`）照样列，网址、别的 App、设置不列
@@ -84,11 +84,18 @@ public enum LinkCompletion {
         let start = caret - written.utf16.count
         let after = text.substring(with: NSRange(location: NSMaxRange(range), length: NSMaxRange(line) - NSMaxRange(range)))
         return Place(
-            start: start, caret: caret, request: request, typed: typed.removingPercentEncoding ?? typed,
+            start: start, caret: caret, request: request, typed: LinkAddress.decoded(typed),
             settled: settled, composing: String(unsettled.unicodeScalars.suffix(unfinished)),
             replaceStart: request == .allHeadings ? start : caret - typed.utf16.count, rest: address.rest(in: after), isMedia: address.isImage,
             after: after.utf16.count, syntax: address.syntax
         )
+    }
+
+    /// 光标停在一个链接的地址里，地址还一个字都没写：是不是图片、音视频的，外面是什么括着。`line` 是这一行到光标为止的字。
+    static func emptyAddress(endingAt line: String) -> (isMedia: Bool, syntax: Place.Syntax)? {
+        if let address = Address(endingAt: line, allowsSpaces: false) { return address.written.isEmpty ? (address.isImage, address.syntax) : nil }
+        // `<地址>`
+        return line.hasSuffix("<") ? (false, .angled) : nil
     }
 
     /// 写到一半的地址，到光标为止。
@@ -98,6 +105,10 @@ public enum LinkCompletion {
         var isImage = false
         /// 收尾的是右括号。不是的，写到空白或者行末为止。
         var endsWithBracket = true
+        /// `<iCloud://…>`，收尾的是尖括号，里面不能有空白。
+        var isAutolink = false
+        /// 链接前面，这一行里还有几个左括号没有收尾，全角的也算。
+        var openedOutside = 0
 
         /// HTML 里写的，别的属性不算。和 `Web/Preview/src/links.mjs` 认的一样。
         private static let attribute = pattern(#"<([a-z]+)\b[^<>]*\s([a-z]+)\s*=\s*(?:"([^"]*)|'([^']*))$"#)
@@ -105,14 +116,18 @@ public enum LinkCompletion {
             "a": ["href"], "area": ["href"], "img": ["src"], "video": ["src", "poster"], "audio": ["src"], "source": ["src"], "track": ["src"],
         ]
         /// `[标签]: 地址`，脚注 `[^1]: ` 不是。
-        private static let definition = pattern(#"^ {0,3}\[(?!\^)(?:\\.|[^\[\]\\])+\]:[ \t]*(<[^<>]*|[^\s<]\S*)$"#)
+        private static let definition = pattern(#"^ {0,3}\[(?!\^)(?:\\.|[^\[\]\\])+\]:[ \t]*(<[^<>]*|[^\s<]\S*|)$"#)
 
         /// 地址后面到右括号为止：空白，也许还有标题。
         private static let ending = pattern(#"^[ \t]+(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))?[ \t]*\)"#)
+        /// `<iCloud://…`，写全的地址不带文字的写法。
+        private static let autolink = pattern("<((?:" + AddressInput.schemes.joined(separator: "|") + #")://[^\s<>]*)$"#, options: [])
+        /// 有逗号、句号，又没有扩展名：是后面的正文，不是地址。「你好，世界.md」是地址。
+        private static let prose = pattern(#"[，。；！？](?!.*\.[a-z0-9]{1,8}(?:[#?].*)?$)"#)
 
-        private static func pattern(_ source: String) -> NSRegularExpression {
+        private static func pattern(_ source: String, options: NSRegularExpression.Options = .caseInsensitive) -> NSRegularExpression {
             // 写死的，错了一跑测试就知道
-            try! NSRegularExpression(pattern: source, options: .caseInsensitive)
+            try! NSRegularExpression(pattern: source, options: options)
         }
 
         init?(endingAt line: String, allowsSpaces: Bool) {
@@ -134,6 +149,7 @@ public enum LinkCompletion {
             } else if let link = Self.inlineLink(in: before.utf16Units) {
                 written = text.substring(from: link.address)
                 isImage = link.isImage
+                openedOutside = Self.unpairedBrackets(in: text.substring(to: link.start)).left
             } else {
                 return nil
             }
@@ -146,6 +162,13 @@ public enum LinkCompletion {
             }
         }
 
+        init?(autolinkEndingAt line: String, allowsSpaces: Bool) {
+            let text = line as NSString, before = allowsSpaces ? Self.hidingSpaces(in: line) : line
+            guard let match = Self.autolink.firstMatch(in: before, range: NSRange(location: 0, length: text.length)) else { return nil }
+            written = text.substring(with: match.range(at: 1))
+            (syntax, endsWithBracket, isAutolink) = (.angled, false, true)
+        }
+
         /// 最后一个 `/`、`#` 后面的，都没有就是 `](` 后面的。
         private static func hidingSpaces(in line: String) -> String {
             let text = line as NSString
@@ -155,8 +178,8 @@ public enum LinkCompletion {
             return text.replacingOccurrences(of: " ", with: "_", range: NSRange(location: NSMaxRange(start), length: text.length - NSMaxRange(start)))
         }
 
-        /// 最后一个 `[文字](`，返回括号后面第几个是地址的开头。前面配不上方括号的不是链接。
-        private static func inlineLink(in units: [UInt16]) -> (address: Int, isImage: Bool)? {
+        /// 最后一个 `[文字](`：整个链接从第几个字开始，括号后面第几个是地址的开头。前面配不上方括号的不是链接。
+        private static func inlineLink(in units: [UInt16]) -> (start: Int, address: Int, isImage: Bool)? {
             let open: UInt16 = 0x5B, close: UInt16 = 0x5D, bracket: UInt16 = 0x28, backslash: UInt16 = 0x5C, mark: UInt16 = 0x21
             func isEscaped(_ index: Int) -> Bool { !units[..<index].reversed().prefix { $0 == backslash }.count.isMultiple(of: 2) }
             guard let end = units.indices.dropLast().last(where: { units[$0] == close && units[$0 + 1] == bracket }), !isEscaped(end) else { return nil }
@@ -165,7 +188,7 @@ public enum LinkCompletion {
                 depth += units[index] == close ? 1 : -1
                 guard depth == 0 else { continue }
                 let blanks = units[(end + 2)...].prefix { $0 == 0x20 || $0 == 0x09 }.count
-                return (end + 2 + blanks, index > 0 && units[index - 1] == mark && !isEscaped(index - 1))
+                return (index, end + 2 + blanks, index > 0 && units[index - 1] == mark && !isEscaped(index - 1))
             }
             return nil
         }
@@ -192,22 +215,50 @@ public enum LinkCompletion {
             return depth
         }
 
-        /// 光标后面还有多长是这个地址的，`after` 是这一行后面的字。没有收尾的不算：中文没有空格，会把后面的正文一直算进来。
+        /// 两头配不上对的圆括号各有几个，全角的也算：中文里常一边全角一边半角。
+        private static func unpairedBrackets(in text: String) -> (left: Int, right: Int) {
+            text.unicodeScalars.reduce(into: (0, 0)) { count, scalar in
+                switch scalar {
+                case "(", "（": count.0 += 1
+                case ")", "）": if count.0 > 0 { count.0 -= 1 } else { count.1 += 1 }
+                default: break
+                }
+            }
+        }
+
+        /// 光标后面还有多长是这个地址的，`after` 是这一行后面的字。没有收尾的、看不准的都不算：选中以后这一截会一起换掉，不能把后面的正文删了。
         func rest(in after: String) -> Int {
+            let line = after as NSString, length = lengthToEnd(in: line), left = line.substring(to: length)
+            // 引号、尖括号没有收尾的，会一直找到后面正文里的那一个
+            if syntax != .plain, left.contains(where: { $0 == "<" || $0 == ">" }) { return 0 }
+            return Self.prose.firstMatch(in: left, range: NSRange(location: 0, length: length)) == nil ? length : 0
+        }
+
+        private func lengthToEnd(in after: NSString) -> Int {
+            /// 这个右括号是不是链接自己的。外面还开着几个括号，它后面就要还有那么多个，不够的是外面那一层的，链接还没有收尾。
+            func isOwn(_ bracket: Int) -> Bool { Self.unpairedBrackets(in: after.substring(from: bracket)).right > openedOutside }
             var length = 0, depth = Self.openBrackets(in: written) ?? 0
             var isEscaped = !written.unicodeScalars.reversed().prefix { $0 == "\\" }.count.isMultiple(of: 2)
-            for scalar in after.unicodeScalars {
+            for scalar in (after as String).unicodeScalars {
                 switch syntax {
                 case .attribute(let quote): if Character(scalar) == quote { return length }
-                case .angled: if scalar == ">", !isEscaped { return length }
+                case .angled:
+                    if isAutolink, Self.isBlank(scalar) { return 0 }
+                    if scalar == ">", !isEscaped {
+                        // 外面还有圆括号的，后面紧跟着右括号或者标题才是收尾
+                        let left = after.substring(from: length + 1), whole = NSRange(location: 0, length: left.utf16.count)
+                        return !endsWithBracket || left.hasPrefix(")") || Self.ending.firstMatch(in: left, range: whole) != nil ? length : 0
+                    }
                 case .plain:
                     if Self.isBlank(scalar) {
+                        guard endsWithBracket else { return length }
                         // 后面还有标题：`[文字](地址 "标题")`。不是这样的没有收尾
-                        let left = (after as NSString).substring(from: length)
-                        return !endsWithBracket || Self.ending.firstMatch(in: left, range: NSRange(location: 0, length: left.utf16.count)) != nil ? length : 0
+                        let left = after.substring(from: length)
+                        guard let ending = Self.ending.firstMatch(in: left, range: NSRange(location: 0, length: left.utf16.count)) else { return 0 }
+                        return isOwn(length + NSMaxRange(ending.range) - 1) ? length : 0
                     }
                     if !isEscaped { depth += scalar == "(" ? 1 : scalar == ")" ? -1 : 0 }
-                    if depth < 0, endsWithBracket { return length }
+                    if depth < 0, endsWithBracket { return isOwn(length) ? length : 0 }
                 }
                 isEscaped = scalar == "\\" && !isEscaped
                 length += String(scalar).utf16.count
@@ -258,8 +309,11 @@ public enum LinkCompletion {
     /// 名字里带冒号的不列：链接里怎么写都指不到（`WorkspacePath.resolveLink`）。`node_modules` 和里面的也不列，同 VS Code。
     /// - Parameters:
     ///   - folders: 索引里的全部文件夹。
+    ///   - looseFiles: 这一处散在根文件夹外面的文件。
     ///   - sectionTitle: 这一处在文件列表里叫什么（「本地工作区」），放着根文件夹的那一层自己没有名字。
-    public static func items(for children: [String], folders: Set<String>, sectionTitle: String = "", at place: Place, in document: String) -> [Item] {
+    public static func items(
+        for children: [String], folders: Set<String>, looseFiles: [String] = [], sectionTitle: String = "", at place: Place, in document: String
+    ) -> [Item] {
         let listed = children.filter { !WorkspacePath.name(of: $0).contains(":") && !isDependency($0) }.map { path in
             let name = WorkspacePath.name(of: path), isFolder = folders.contains(path)
             return Item(
@@ -269,16 +323,16 @@ public enum LinkCompletion {
         }
         guard case .folder(let written) = place.request, let address = parentAddress(of: written),
               let parent = folder(writtenAs: address, in: document, isMedia: place.isMedia),
-              let current = folder(at: place, in: document), isWorthListing(parent, from: current, in: document, folders: folders) else { return listed }
+              let current = folder(at: place, in: document),
+              isWorthListing(parent, from: current, folders: folders, looseFiles: looseFiles) else { return listed }
         let name = WorkspacePath.name(of: parent)
         return [Item(kind: .parent, title: "..", source: name.isEmpty ? sectionTitle : PathIdentity.nfc(name), insertion: address, slug: nil)] + listed
     }
 
-    /// 从 `current` 回到上一级，有没有东西可选。根文件夹上面那一层只有这一个根文件夹时没有，除非文稿自己也在那一层。
-    private static func isWorthListing(_ parent: String, from current: String, in document: String, folders: Set<String>) -> Bool {
+    /// 从 `current` 回到上一级，有没有东西可选。根文件夹上面那一层只有这一个根文件夹时没有。
+    private static func isWorthListing(_ parent: String, from current: String, folders: Set<String>, looseFiles: [String]) -> Bool {
         let scope = WorkspacePath.displayScope(of: parent)
-        guard parent == WorkspacePath.logicalPath("", in: scope) else { return true }
-        return WorkspacePath.parent(of: document).isEmpty && WorkspacePath.displayScope(of: document) == scope
+        return parent != WorkspacePath.logicalPath("", in: scope) || !looseFiles.isEmpty
             || folders.contains { !$0.contains("/") && $0 != current && WorkspacePath.displayScope(of: $0) == scope }
     }
 

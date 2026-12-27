@@ -126,8 +126,17 @@ final class WindowModel {
         WorkspacePath.displayParent(of: path)
     }
 
-    func copyablePath(of path: String) -> String {
-        WorkspacePath.copyablePath(of: path, style: copyPathStyle)
+    /// 「拷贝路径」。
+    func copyPath(of path: String) {
+        // 链接里的文件夹要用 `/` 收尾：旁边有同名的文稿时，不写就指到那一篇去了
+        let address = LinkAddress.encoded(displayPath(of: path)) + (store.isFolder(path) ? "/" : "")
+        CopiedPath.copy(WorkspacePath.copyablePath(of: path, style: copyPathStyle), address: address)
+    }
+
+    /// 设置的总是写全的：不写开头打不开。
+    func copyPath(of place: SettingsPlace) {
+        let path = settingsMap.path(to: place)
+        CopiedPath.copy(path, address: LinkAddress.encoded(path))
     }
     var expanded: Set<String> {
         get { shared.expanded }
@@ -354,6 +363,8 @@ final class WindowModel {
     @ObservationIgnored var pendingQuickLookTask: Task<Void, Never>?
     /// 点了带 `#标题` 的链接，等那一篇载入完再跳。又点了别的链接就取消。
     @ObservationIgnored var fragmentJump: Task<Void, Never>?
+    /// 链接指着的索引里没有，正到磁盘上看。再点一个链接就换成那一个。
+    @ObservationIgnored var linkLookup: Task<Void, Never>?
     private var pendingTabClosures: Set<UUID> = []
     @ObservationIgnored private var fileChangeSubscription: UUID?
 
@@ -690,9 +701,10 @@ final class WindowModel {
         showFileTree(usesSidebar: usesSidebar)
     }
 
-    /// 展开这一节。
+    /// 展开这一节，滚到它的第一行：本来就展开着的，不滚过去看不出点了有反应。
     func revealSection(_ section: WorkspaceSection) {
         setLocationSectionExpanded(section, true)
+        revealTarget = store.displayedWorkspaces(in: section).first?.name ?? store.displayedRootLooseFiles(in: section).first
         showFileTree(usesSidebar: usesSidebarLayout)
     }
 

@@ -587,6 +587,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(model.revealTarget, docs)
         // 没有这个文件夹：说的是文件夹，不建议新建一篇同名的文稿
         model.openMarkdownLink("%E6%B2%A1%E6%9C%89/", fromDocument: index)
+        await model.linkLookup?.value
         let missing = try XCTUnwrap(model.pendingMissingLocalLink), dialog = WindowDialog.missingLink(missing)
         XCTAssertNil(missing.suggestedPath)
         XCTAssertEqual(dialog.title(in: model), "找不到文件夹")

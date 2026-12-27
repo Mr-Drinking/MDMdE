@@ -606,6 +606,7 @@ final class WindowModelTests: XCTestCase {
             for (inNewTab, name) in [(true, "新开的"), (false, "换上的")] {
                 let before = win.tabs.count
                 win.openMarkdownLink("\(name).md", fromDocument: named, inNewTab: inNewTab)
+                await win.linkLookup?.value
                 win.confirmMissingLink(try XCTUnwrap(win.pendingMissingLocalLink))
                 try await waitUntil(name) { win.currentDocument == "\(self.folder)/\(name).md" }
                 XCTAssertEqual(win.tabs.count, inNewTab ? before + 1 : before, "\(name)，\(placement)")
@@ -1404,6 +1405,7 @@ final class WindowModelTests: XCTestCase {
         let editorA = session.editorController(for: winA.windowID, preferences: EditorPreferences())
         winA.openPlacement = .newTab
         editorA.onOpenLink?("不存在.md", false)
+        await winA.linkLookup?.value
         let missing = try XCTUnwrap(winA.pendingMissingLocalLink)
         XCTAssertEqual(missing.rawLink, "不存在.md")
         XCTAssertEqual(missing.suggestedPath, "\(folder)/不存在.md")

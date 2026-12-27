@@ -81,6 +81,10 @@ final class SettingsMapTests: XCTestCase {
         XCTAssertEqual(twins.match("附件/Notes（本地工作区）"), .exact(.assetFolder(upper)))
         XCTAssertEqual(twins.match("附件/notes（本地工作区）"), .exact(.assetFolder(lower)))
         XCTAssertEqual(map.match("附件/没有的"), .missing)
+        // 照页面上看到的名字写的：几个都叫这个，不去猜；别的只差大小写的，说的就是这一个
+        XCTAssertEqual(map.match("附件/斟酌笔记"), .ambiguous([.assetFolder(local), .assetFolder(cloud)]))
+        XCTAssertEqual(map.match("附件/Notes/"), .caseMismatch(.assetFolder(upper)))
+        XCTAssertEqual(twins.match("附件/notes"), .caseMismatch(.assetFolder(lower)))
         let partial = SettingsMap(areFoldersListed: false)
         XCTAssertEqual(partial.match("附件/没有的"), .unknown)
         XCTAssertEqual(partial.match("附件"), .exact(.attachments))

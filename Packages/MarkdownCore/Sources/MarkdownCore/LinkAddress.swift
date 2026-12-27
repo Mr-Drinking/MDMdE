@@ -22,6 +22,59 @@ public enum LinkAddress {
         }
     }
 
+    /// 解开百分号编码。落单的 `%`、成不了字的字节照原样留着，不连累别处的（markdown-it 也这样）：`涨价50%分析%20v2.md` 里的 `%20` 照样解。
+    ///
+    /// 编辑区交来的是文稿里原样写的，预览交来的已经编过码，两种解出来要一样，不能用 `removingPercentEncoding`：有一处不合法它就整串不解。
+    public static func decoded(_ text: String) -> String {
+        let percent = UInt8(ascii: "%")
+        guard text.utf8.contains(percent) else { return text }
+        let units = Array(text.utf8)
+        func hex(_ index: Int) -> UInt8? { index < units.count ? Character(UnicodeScalar(units[index])).hexDigitValue.map(UInt8.init) : nil }
+        // 每个字节，和它在原文里是哪一截
+        var bytes: [UInt8] = [], sources: [Range<Int>] = [], index = 0
+        while index < units.count {
+            var byte = units[index], length = 1
+            if byte == percent, let high = hex(index + 1), let low = hex(index + 2) { (byte, length) = (high << 4 | low, 3) }
+            bytes.append(byte)
+            sources.append(index..<index + length)
+            index += length
+        }
+        var result: [UInt8] = [], parser = UTF8.ForwardParser(), rest = bytes.makeIterator(), position = 0
+        while true {
+            switch parser.parseScalar(from: &rest) {
+            case .valid(let scalar):
+                result += scalar
+                position += scalar.count
+            case .error(let length):
+                for source in sources[position..<position + length] { result += units[source] }
+                position += length
+            case .emptyInput: return String(decoding: result, as: UTF8.self)
+            }
+        }
+    }
+
+    /// 拷贝一个链接该给什么：斟酌自己的、相对的，汉字看得懂；网址照原样。贴进 `[文字](…)` 还是这个链接。
+    public static func copyable(_ link: String) -> String {
+        LinkDestination(href: link, in: "") == .external ? pasteable(link) : readable(link)
+    }
+
+    /// 会把圆括号里的地址断开的换成编码：空白、尖括号、反斜杠，和配不上对的圆括号。
+    private static func pasteable(_ link: String) -> String {
+        var depth = 0, isPaired = true
+        for scalar in link.unicodeScalars {
+            depth += scalar == "(" ? 1 : scalar == ")" ? -1 : 0
+            if depth < 0 { isPaired = false }
+        }
+        return link.unicodeScalars.reduce(into: "") { result, scalar in
+            let isUnsafe = switch scalar {
+            case "(", ")": !isPaired || depth != 0
+            case "<", ">", "\\": true
+            default: scalar.value < 0x20 || scalar.value == 0x7F || scalar.properties.isWhitespace
+            }
+            if isUnsafe { result += encoded(String(scalar)) } else { result.unicodeScalars.append(scalar) }
+        }
+    }
+
     /// 预览交来的链接，汉字都成了百分号编码，换回看得懂的。`%20`、`%23` 这些留着：解开了，贴回文稿里就不是这个链接了。
     public static func readable(_ link: String) -> String {
         var result = "", rest = link[...]
@@ -31,7 +84,15 @@ public enum LinkAddress {
             result += rest[..<range.lowerBound] + (bytes.removingPercentEncoding.map { encoded($0) } ?? bytes)
             rest = rest[range.upperBound...]
         }
-        return result + rest
+        return pasteable(result + rest)
+    }
+
+    /// 写全的地址，在 `document` 里放进图片、音视频时该写成什么：它们只认所在根文件夹里的，也不能写全，换成相对的。
+    /// 不在那里面的怎么写都显示不出，照原样，断链检查会说为什么。
+    static func forMedia(_ address: String, in document: String) -> String {
+        guard let path = WorkspacePath.resolveLink(address, from: document), let relative = relativePath(from: document, to: path).map({ encoded($0) }),
+              WorkspacePath.resolveLink(relative, from: document, isMedia: true) == path else { return address }
+        return relative
     }
 
     /// 从这一篇写到 `target` 的相对路径，没有编码。不在同一处的、别的外部文件夹里的、名字里带冒号的，相对路径指不到，为空（`WorkspacePath.resolveLink`）。

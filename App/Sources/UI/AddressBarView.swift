@@ -428,7 +428,7 @@ private struct AddressCapsule: View {
                 }
                 DocumentShareMenuItems(path: doc, anchor: anchor)
                 Button("拷贝路径", systemImage: "link") {
-                    UIPasteboard.general.string = model.copyablePath(of: doc)
+                    model.copyPath(of: doc)
                 }
                 Button(
                     model.isFavorite(doc) ? "从个人收藏中移除" : "添加到个人收藏",
@@ -439,9 +439,8 @@ private struct AddressCapsule: View {
             }
         } else if let place = model.currentPage.settingsPlace {
             Section {
-                // 总是写全的：设置的路径不写开头打不开
                 Button("拷贝路径", systemImage: "link") {
-                    UIPasteboard.general.string = model.settingsMap.path(to: place)
+                    model.copyPath(of: place)
                 }
             }
         }
@@ -775,6 +774,7 @@ struct QuickOpenOverlay: View {
                             } icon: {
                                 Image(systemName: "doc.badge.plus").foregroundStyle(.tint)
                             }
+                            .wholeRowTappable()
                         }
                         .buttonStyle(.plain)
                     }
@@ -798,39 +798,44 @@ struct QuickOpenOverlay: View {
                 }
             } else if activeMode == .files, let places = model.searchSettings(searchNeedle) {
                 let map = model.settingsMap
-                Section {
-                    if places.isEmpty {
-                        Text("没有匹配的设置")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(places, id: \.self) { place in
-                            Button { model.presentSettings(at: place) } label: {
-                                PageListLabel(title: map.title(of: place), folder: place.parent.map(map.path), symbol: "gearshape")
+                if !places.isEmpty || resolution == .notFound {
+                    Section {
+                        if places.isEmpty {
+                            Text("没有匹配的设置")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(places, id: \.self) { place in
+                                Button { model.presentSettings(at: place) } label: {
+                                    PageListLabel(title: map.title(of: place), folder: place.parent.map(map.path), symbol: "gearshape")
+                                }
+                                .documentRowInsets()
                             }
-                            .documentRowInsets()
                         }
+                    } header: {
+                        ResultsHeader(count: "已找到\(places.count)项")
                     }
-                } header: {
-                    ResultsHeader(count: "已找到\(places.count)项")
                 }
             } else if activeMode == .files {
                 let matches = model.searchFiles(searchNeedle)
-                Section {
-                    if matches.isEmpty {
-                        Text("没有匹配的文件")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(matches, id: \.self) { path in
-                            DocumentRow(path: path) {
-                                model.endAddressEditing()
-                                model.openFile(path)
+                // 最上面已经写着打开哪一个，就不再说一项都没有：从链接里拷来的地址编过码，按名字是找不到的
+                if !matches.isEmpty || resolution == .notFound {
+                    Section {
+                        if matches.isEmpty {
+                            Text("没有匹配的文件")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(matches, id: \.self) { path in
+                                DocumentRow(path: path) {
+                                    model.endAddressEditing()
+                                    model.openFile(path)
+                                }
                             }
                         }
+                    } header: {
+                        ResultsHeader(count: "已找到\(matches.count)项")
                     }
-                } header: {
-                    ResultsHeader(count: "已找到\(matches.count)项")
                 }
             } else {
                 let hits = model.searchHits
@@ -870,6 +875,13 @@ struct QuickOpenOverlay: View {
     }
 }
 
+private extension View {
+    /// 列表里的 `.plain` 按钮只有文字和图标处点得到，不加的话空白处没有反应。
+    func wholeRowTappable() -> some View {
+        frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+    }
+}
+
 /// 输入的正好是一条路径：列表最上面的一行，回车就到。
 private struct PathHitRow: View {
     let title: String
@@ -905,6 +917,7 @@ private struct PathHitRow: View {
                         .background(Color.accentColor.opacity(0.14), in: Capsule())
                         .foregroundStyle(.tint)
                 }
+                .wholeRowTappable()
             }
             .buttonStyle(.plain)
         }

@@ -144,6 +144,19 @@ public struct ParagraphIndex: Sendable {
 
     private static let maxRanges = 64
 
+    /// 插入点停在 `location`，写的是不是代码、公式：代码块、YAML 头里的，和行内的。正好在行内代码两头的不算。
+    public func isCode(at location: Int) -> Bool {
+        let line = lineIndex.zeroBasedLine(atUTF16Offset: location)
+        // 在行末、文末的看前面那个字
+        if codeBlocks.isCode(at: location) || location > lineIndex.lineStarts[line] && codeBlocks.isCode(at: location - 1) { return true }
+        return structure.inlineSpans(around: line).contains { span in
+            switch span.kind {
+            case .codeSpan, .mathSpan, .htmlCode: span.wholeRange.location < location && location < NSMaxRange(span.wholeRange)
+            default: false
+            }
+        }
+    }
+
     /// 从 `location` 开始的一段是什么样。`text` 是这一段的字，和正文对不上时当它单独一段。
     public mutating func parsedParagraph(text: String, at location: Int) -> ParsedParagraph {
         let units = text.utf16Units

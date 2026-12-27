@@ -10,7 +10,7 @@
 //   · 输入法组字中、光标在代码块或 YAML 头里时格式按钮不可用（不把拼音包进标记，不改写代码）；
 //   · 格式按钮全部调用 MarkdownCore.FormatToggle（读取 DocumentStructureModule 的结构层，支持切换去除、中文标点改插 HTML、互斥块级切换、保留表格光标格）；
 //   · 点击表格按钮弹出原生行列选择器（支持交互式网格与微调步进器新建任意行列数表格；光标已在表格内时额外提供一键对齐）；
-//   · 接管粘贴：选中文字粘贴网址自动变 `[选中文字](网址)`；剪贴板是图片时自动保存到文稿旁 `assets/` 并插入相对链接。
+//   · 接管粘贴：选中文字粘贴网址、「拷贝路径」拷的路径，变成 `[选中的文字](地址)`；路径粘进链接的地址里，写成链接认的（`FormatToggle.pasteLink`）。
 
 import GameController
 import MarkdownCore
@@ -25,6 +25,8 @@ extension Notification.Name {
 final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationControllerDelegate {
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
+    /// 正在写的是哪一篇（逻辑路径）。
+    private let documentPath: () -> String
     private let onDidProgrammaticEdit: () -> Void
     private let isHardwareKeyboardConnected: () -> Bool
 
@@ -48,12 +50,14 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView: EditorTextView,
         structure: DocumentStructureModule,
         preferences: EditorPreferences,
+        documentPath: @escaping () -> String,
         isHardwareKeyboardConnected: @escaping () -> Bool = { GCKeyboard.coalesced != nil },
         onDidProgrammaticEdit: @escaping () -> Void
     ) {
         self.textView = textView
         self.structure = structure
         self.theme = preferences.theme
+        self.documentPath = documentPath
         self.isHardwareKeyboardConnected = isHardwareKeyboardConnected
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         super.init()
@@ -453,15 +457,15 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         applyDocumentEdit(edit)
     }
 
-    // MARK: - 选中文字时将粘贴的网址转换为链接
+    // MARK: - 粘贴网址、路径时写成链接
 
     private func handleCustomPaste() -> Bool {
-        guard isFormattingAllowed, textView.selectedRanges.count == 1 else { return false }
+        let board = UIPasteboard.general, selection = textView.primarySelectedRange
         // 网页图片往往同时携带图片地址；剪贴板里有图片时交给 ClipboardModule 按图片处理（与 PasteContentRule 一致）
-        guard !UIPasteboard.general.hasImages else { return false }
-        let selection = textView.primarySelectedRange
-        guard selection.length > 0, let text = UIPasteboard.general.string,
-              let edit = FormatToggle.pasteURL(text, replacing: selection, in: textView.textStorage.string)
+        guard isFormattingAllowed, textView.selectedRanges.count == 1, !board.hasImages else { return false }
+        // 网址在哪儿都照原样写，没有选中字就不用读
+        guard let address = CopiedPath.address ?? (selection.length > 0 ? board.string.flatMap(FormatToggle.webAddress) : nil),
+              let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: structure.index, of: documentPath())
         else { return false }
         applyDocumentEdit(edit)
         return true

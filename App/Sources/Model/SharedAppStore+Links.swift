@@ -22,13 +22,14 @@ extension SharedAppStore {
         fileprivate(set) var sources: [DocumentSweep.Source] = []
         /// 没有列进来的有几篇：没下载的，不触发下载；不知道在磁盘上哪儿的。
         fileprivate(set) var skipped = 0
-        fileprivate var urls: [String: URL] = [:]
+        /// 没打开的各在磁盘上哪儿，排哪一队读。
+        fileprivate var files: [String: (url: URL, lane: String)] = [:]
 
         /// 读一篇没打开的。各处各排各的队：一处的盘停住，占不满保存、新建要用的（`FileCoordination`）。
         var read: @Sendable (String) async -> String? {
-            { [urls] path in
-                guard let url = urls[path] else { return nil }
-                return try? await WorkspaceStore.loadText(from: url, lane: WorkspacePath.location(of: path))
+            { [files] path in
+                guard let file = files[path] else { return nil }
+                return try? await WorkspaceStore.loadText(from: file.url, lane: file.lane)
             }
         }
     }
@@ -39,7 +40,7 @@ extension SharedAppStore {
             if let session = sessions.existingSession(for: path), session.isLoaded {
                 texts.sources.append(.init(path: path, text: session.currentText))
             } else if !store.isCloudOnlyFile(path), let url = store.url(for: path) {
-                texts.urls[path] = url
+                texts.files[path] = (url, store.indexPart(of: path).readingLane)
                 texts.sources.append(.init(path: path, text: nil))
             } else {
                 texts.skipped += 1
@@ -127,7 +128,8 @@ extension SharedAppStore {
             guard isTop || store.isFolder(folder) else { return .ready([]) }
             let children = isTop ? store.workspaces(in: section).map(\.name) + store.rootLooseFiles(in: section) : store.children(of: folder)
             return .ready(LinkCompletion.items(
-                for: children, folders: store.folders, sectionTitle: section.sectionTitle(localDeviceName: store.localDeviceName), at: place, in: document
+                for: children, folders: store.folders, looseFiles: store.rootLooseFiles(in: section),
+                sectionTitle: section.sectionTitle(localDeviceName: store.localDeviceName), at: place, in: document
             ))
         case .headings(let written):
             var path: String? = document

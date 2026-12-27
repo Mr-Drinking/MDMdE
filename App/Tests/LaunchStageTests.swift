@@ -110,6 +110,7 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertNil(follow("iCloud://云稿.md"))
         XCTAssertEqual(app.window.currentDocument, "iCloud:云稿.md")
         XCTAssertNil(follow("iCloud://没有.md"))
+        await app.window.linkLookup?.value
         XCTAssertEqual(app.window.pendingMissingLocalLink?.suggestedPath, "iCloud:没有.md")
     }
 
@@ -118,6 +119,8 @@ final class LaunchStageTests: XCTestCase {
         let env = try makeEnvironment(), path = "斟酌笔记/本机.md"
         try Data("[坏](External://网盘/没有.md)\n".utf8).write(to: env.documents.appending(path: path))
         let drive = try makeFolder(env, "外面/网盘", ["引.md": "[本机](Local://斟酌笔记/本机.md)\n"])
+        // 多放一些，重新找要花一会儿
+        for index in 0..<600 { try Data("说到了本机，没有链接。\n".utf8).write(to: drive.appending(path: "\(index).md")) }
         try await firstRun(env) { window in try await self.pick(drive, in: window) }
         let stuck = try await StuckFolder(drive), app = makeApp(env), panel = LinksPanel()
         app.window.openFile(path)
@@ -129,8 +132,14 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertEqual(panel.references.links, [])
         let reading = "有的文件夹正在读取，里面的文稿还没有查找。"
         XCTAssertTrue(SearchGap.unlisted(in: app.store).contains(reading))
+        // 那里刚扫到、还在重新找的那一会儿，「正在读取」已经不说了，不能只剩下一句「没有引用」
+        var saidNone = false
         stuck.release()
-        try await waitUntil { counts() == [1, 0] && panel.references.links.map(\.path) == ["External:网盘/引.md"] }
+        try await waitUntil {
+            if !panel.isSearching, panel.references.links.isEmpty, !SearchGap.unlisted(in: app.store).contains(reading) { saidNone = true }
+            return counts() == [1, 0] && panel.references.links.map(\.path) == ["External:网盘/引.md"] && !panel.isSearching
+        }
+        XCTAssertFalse(saidNone)
         XCTAssertFalse(SearchGap.unlisted(in: app.store).contains(reading))
         for task in tasks { task.cancel() }
         for task in tasks { await task.value }

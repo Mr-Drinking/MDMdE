@@ -72,6 +72,37 @@ final class RichTextAndStatsTests: XCTestCase {
         XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("> 甲\r\n> 乙\r\n"), "<blockquote><p>甲<br>乙</p></blockquote>")
     }
 
+    #if canImport(JavaScriptCore)
+    /// 正文里的 HTML 实体拷出去是它说的那个字，和预览显示的一样；代码、公式里的，转义过的，不成实体的照原样。预期取自预览渲染出来的文字。
+    func testRichTextShowsTheCharactersEntitiesStandFor() throws {
+        let entities = [
+            "&copy;", "&nbsp;", "&amp;", "&lt;b&gt;", "&quot;", "&NotEqualTilde;", "&Afr;", "&#169;", "&#xA9;", "&#x1F600;", "&amp;copy;", "&copy;&reg;", "&ast;甲&ast;", "&bsol;&copy;",
+            // 不成实体的；编号不成字的换成 U+FFFD
+            "&copy", "&Copy;", "&没有;", "&foo;", "&;", "&#;", "a&b;c", "&#0;", "&#xD800;", "&#150;", "&#00000169;", "&#x00000A9;", #"\&copy;"#, #"&copy\;"#,
+        ]
+        let places = [
+            "甲|乙", "# 甲|乙", "- 甲|乙", "**甲|乙**", "[甲|乙](b.md)", "甲`|`乙", "| 甲 |\n| --- |\n| |乙 |", "甲<b>|</b>乙", "> 甲|乙", "```\n甲|乙\n```", "甲$|$乙", "<https://a.com/|>",
+        ]
+        let cases = places.flatMap { place in entities.map { (place: place, text: place.replacingOccurrences(of: place.hasPrefix("| 甲") ? "| |乙" : "|", with: place.hasPrefix("| 甲") ? "| \($0)乙" : $0)) } }
+        let shown: [String] = try PreviewParser.run("(sources) => JSON.stringify(sources.map((s) => MDLinks.md.render(s)))", cases.map(\.text))
+        /// 一段 HTML 显示出来的字，空白不计。
+        func words(_ html: String) -> String {
+            let text = html.replacing(/<[^>]*>/, with: "")
+            return [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&amp;", "&")].reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .literal) }
+                .filter { $0 != "\n" && $0 != " " }
+        }
+        for ((place, text), html) in zip(cases, shown) {
+            XCTAssertEqual(Array(words(RichTextHTMLRenderer.renderBodyFragment(text)).unicodeScalars), Array(words(html).unicodeScalars), "\(place)：\(text)")
+        }
+        // 解出来的 `<b>` 是字，不能变成标签
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("甲&lt;b&gt;乙"), "甲&lt;b&gt;乙")
+        // 图片换成文字，说明里的实体、转义也解开
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment(#"![甲&copy;\*\&reg;](a.png)"#), "[图片：甲©*&amp;reg;]")
+        // YAML 头照原样，它不是 Markdown
+        XCTAssertTrue(RichTextHTMLRenderer.renderBodyFragment("---\ntitle: A&copy;B\n---\n").contains("<td>A&amp;copy;B</td>"))
+    }
+    #endif
+
     /// 表格的列对齐和 GitHub 一样。右边是 GitHub 的 Markdown 接口（mode: gfm）对左边这段的回答，只抄单元格：写了对齐的列每一格都带 `align`，
     /// 缺的格子也带，没写的什么都不带。
     func testRichTextKeepsColumnAlignment() {

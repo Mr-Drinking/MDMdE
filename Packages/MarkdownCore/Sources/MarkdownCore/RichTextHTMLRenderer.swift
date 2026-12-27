@@ -201,7 +201,7 @@ public enum RichTextHTMLRenderer {
         var pos = range.location
         for span in topLevel {
             if span.wholeRange.location > pos {
-                html += escapeHTML(ns.substring(with: NSRange(location: pos, length: span.wholeRange.location - pos)))
+                html += plain(ns.substring(with: NSRange(location: pos, length: span.wholeRange.location - pos)))
             }
             let innerSpans = inside.filter {
                 $0.wholeRange.location >= span.contentRange.location
@@ -240,7 +240,7 @@ public enum RichTextHTMLRenderer {
             case .link(let url, let isImage):
                 let label = renderSlice(ns: ns, range: span.contentRange, spans: innerSpans)
                 if isImage {
-                    let alt = escapeHTML(ns.substring(with: span.contentRange))
+                    let alt = escapeHTML(LinkAddress.unescaped(ns.substring(with: span.contentRange)))
                     html += alt.isEmpty ? "[图片]" : "[图片：\(alt)]"
                 } else if isSafeHref(url) {
                     html += "<a href=\"\(escapeHTML(url))\">\(label)</a>"
@@ -258,7 +258,7 @@ public enum RichTextHTMLRenderer {
             pos = NSMaxRange(span.wholeRange)
         }
         if pos < end {
-            html += escapeHTML(ns.substring(with: NSRange(location: pos, length: end - pos)))
+            html += plain(ns.substring(with: NSRange(location: pos, length: end - pos)))
         }
         return html
     }
@@ -284,6 +284,9 @@ public enum RichTextHTMLRenderer {
         }
         return true
     }
+
+    /// 正文里没有标记的字：实体先解开（`&nbsp;` 是空格），再写成 HTML。
+    private static func plain(_ text: String) -> String { escapeHTML(HTMLEntity.decoded(text)) }
 
     private static func escapeHTML(_ text: String) -> String {
         text

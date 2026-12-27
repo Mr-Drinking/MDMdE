@@ -22,7 +22,7 @@ public enum LinkAddress {
         }
     }
 
-    /// 文稿里写的地址，转义（`\(`）和 HTML 实体（`&amp;`、`&copy;`）解开以后是什么，同 markdown-it 的 `unescapeAll`。
+    /// 文稿里写的地址、图片说明，转义（`\(`）和 HTML 实体（`&amp;`、`&copy;`）解开以后是什么，同 markdown-it 的 `unescapeAll`。
     static func unescaped(_ text: String) -> String {
         guard text.utf8.contains(where: { $0 == UInt8(ascii: "\\") || $0 == UInt8(ascii: "&") }) else { return text }
         let scalars = Array(text.unicodeScalars)

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import AppKit
 import XCTest
 @testable import MarkdownCore
 
@@ -69,6 +70,42 @@ final class RichTextAndStatsTests: XCTestCase {
             ("[^1]: 甲\n\n    乙", "<p>[^1]: 甲</p>\n<p>乙</p>"), ("---\n没有收尾", "<hr>\n<p>没有收尾</p>"),
         ] { XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment(text), html, text.debugDescription) }
         XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("> 甲\r\n> 乙\r\n"), "<blockquote><p>甲<br>乙</p></blockquote>")
+    }
+
+    /// 表格的列对齐和 GitHub 一样。右边是 GitHub 的 Markdown 接口（mode: gfm）对左边这段的回答，只抄单元格：写了对齐的列每一格都带 `align`，
+    /// 缺的格子也带，没写的什么都不带。
+    func testRichTextKeepsColumnAlignment() {
+        for (text, github) in [
+            ("| 左 | 中 | 右 | 无 |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |\n| 5 |", """
+                <th align="left">左</th><th align="center">中</th><th align="right">右</th><th>无</th><td align="left">1</td><td align="center">2</td><td align="right">3</td><td>4</td>\
+                <td align="left">5</td><td align="center"></td><td align="right"></td><td></td>
+                """),
+            // 两头不写竖线、格子里有转义的竖线、分隔行里有 Tab、一列的表格分隔行没有竖线
+            ("甲\\|乙 | 丙 | 丁\n:-: | -: | :-\n\\| | 2", """
+                <th align="center">甲|乙</th><th align="right">丙</th><th align="left">丁</th><td align="center">|</td><td align="right">2</td><td align="left"></td>
+                """),
+            ("|甲|乙|\n|\t:-:\t|-:|  \n|1|2|3|", #"<th align="center">甲</th><th align="right">乙</th><td align="center">1</td><td align="right">2</td>"#),
+            ("| 甲 |\n:-:\n| 1 |", #"<th align="center">甲</th><td align="center">1</td>"#),
+            // 套在引用、列表里，分隔行前面有 `>` 和缩进
+            ("> - | 甲 | 乙 |\n>   | --: | :-: |\n>   | 1 | 2 |", #"<th align="right">甲</th><th align="center">乙</th><td align="right">1</td><td align="center">2</td>"#),
+            ("1. 甲\n\n   > | 乙 | 丙 |\n   > | --- | --: |\n   > | 1 | 2 |", #"<th>乙</th><th align="right">丙</th><td>1</td><td align="right">2</td>"#),
+            ("> > | 甲 | 乙 |\n>> | :-: | --- |\n> > | 1 | 2 |", #"<th align="center">甲</th><th>乙</th><td align="center">1</td><td>2</td>"#),
+        ] {
+            let cells = RichTextHTMLRenderer.renderBodyFragment(text).matches(of: /<(t[hd])\b.*?<\/\1>/).map { String($0.output.0) }
+            XCTAssertEqual(cells.joined(), github, text.debugDescription)
+        }
+    }
+
+    /// 只有 `align` 不够，样式表会盖掉它。粘贴到别的 App 要先转成富文本，照系统转出来的看每一格靠哪边；没写对齐的，表头和正文都靠左。
+    func testRichTextColumnAlignmentSurvivesTheStyleSheet() throws {
+        let html = RichTextHTMLRenderer.renderDocument("| 左头 | 中头 | 右头 | 无头 |\n| :-- | :-: | --: | --- |\n| 左 | 中 | 右 | 无 |")
+        let text = try NSAttributedString(data: Data(html.utf8), options: [.documentType: NSAttributedString.DocumentType.html], documentAttributes: nil)
+        let names: [NSTextAlignment: String] = [.left: "靠左", .center: "居中", .right: "靠右"]
+        var shown: [String: String] = [:]
+        text.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: text.length)) { style, range, _ in
+            shown[text.attributedSubstring(from: range).string.trimmingCharacters(in: .whitespacesAndNewlines)] = (style as? NSParagraphStyle).flatMap { names[$0.alignment] }
+        }
+        XCTAssertEqual(shown, ["左头": "靠左", "中头": "居中", "右头": "靠右", "无头": "靠左", "左": "靠左", "中": "居中", "右": "靠右", "无": "靠左"])
     }
 
     func testRichTextMathStaysCleanWithoutKaTeXDuplication() {

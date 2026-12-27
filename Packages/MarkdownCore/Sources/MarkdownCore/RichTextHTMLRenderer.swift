@@ -30,7 +30,8 @@ public enum RichTextHTMLRenderer {
         pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #f3f4f6; padding: 10px 12px; border-radius: 6px; overflow-x: auto; }
         pre code { background: none; padding: 0; }
         table { border-collapse: collapse; margin: 0.8em 0; }
-        th, td { border: 1px solid #d0d7de; padding: 6px 10px; text-align: left; }
+        th, td { border: 1px solid #d0d7de; padding: 6px 10px; }
+        th:not([align]), td:not([align]) { text-align: left; }
         th { background: #f6f8fa; font-weight: 600; }
         ul, ol { padding-left: 1.5em; margin: 0.5em 0; }
         hr { border: none; border-top: 1px solid #d0d7de; margin: 1em 0; }
@@ -124,7 +125,8 @@ public enum RichTextHTMLRenderer {
             case .listItem:
                 return "<li>\(renderItem(contents))</li>"
             case .table:
-                let rows = contents.map { row(document.blocks[$0], tag: $0 == contents.lowerBound ? "th" : "td") }
+                let alignments = alignments(of: block)
+                let rows = contents.map { row(document.blocks[$0], tag: $0 == contents.lowerBound ? "th" : "td", alignments) }
                 return "<table><thead>\(rows[0])</thead><tbody>\(rows.dropFirst().joined())</tbody></table>"
             case .tableRow:
                 return ""
@@ -143,9 +145,22 @@ public enum RichTextHTMLRenderer {
             return box + inline(lines) + render(first + 1..<contents.upperBound).joined()
         }
 
-        private func row(_ block: Block, tag: String) -> String {
-            // 格子里的 `\|` 就是竖线
-            let cells = lines(of: block).map { "<\(tag)>\(inline([$0.replacingOccurrences(of: "\\|", with: "|")]))</\(tag)>" }
+        /// 每一列写的对齐，看表头下面那一行。认表格时核对过：每格都是 `:?-+:?`，格数和表头一样。
+        private func alignments(of table: Block) -> [TableFormatter.Alignment] {
+            let line = table.start + 1
+            // 前面只可能有引用的 `>` 和缩进
+            let start = document.markers(on: line).last?.end ?? document.lineStarts[line]
+            return String(decoding: units[start..<document.lines[line].eMark], as: UTF16.self).split(separator: "|")
+                .compactMap { TableFormatter.alignment(of: $0.trimmingCharacters(in: .whitespaces)) }
+        }
+
+        /// 写了对齐的列每一格都带 `align`，和 GitHub 一样。样式表里不能再给这些格写 `text-align`，会盖掉它。
+        private func row(_ block: Block, tag: String, _ alignments: [TableFormatter.Alignment]) -> String {
+            let cells = zip(lines(of: block), alignments).map { text, alignment in
+                let align = alignment == .none ? "" : " align=\"\(alignment.rawValue)\""
+                // 格子里的 `\|` 就是竖线
+                return "<\(tag)\(align)>\(inline([text.replacingOccurrences(of: "\\|", with: "|")]))</\(tag)>"
+            }
             return "<tr>\(cells.joined())</tr>"
         }
     }

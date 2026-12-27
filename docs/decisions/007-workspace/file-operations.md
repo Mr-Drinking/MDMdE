@@ -75,6 +75,6 @@
 ## 剪贴板
 
 - 看正在编辑的这一篇显不显示行号。关闭行号（写作模式）时默认复制富文本：同时放干净的语义HTML和纯文本源码，粘贴到备忘录、邮件等直接保留格式。开启行号（源码模式）时默认复制Markdown源码。「更多」菜单的「导出」里两种都能选，拷的是整篇；编辑菜单里不另放。
-- 富文本HTML由纯Swift的`MarkdownCore.RichTextHTMLRenderer`同步生成，不拷KaTeX渲染出的双份DOM（粘贴后会重复、版面乱），公式以源码形式保留。
+- 富文本HTML由纯Swift的`MarkdownCore.RichTextHTMLRenderer`同步生成，不拷KaTeX渲染出的双份DOM（粘贴后会重复、版面乱），公式以源码形式保留。表格的列对齐写成`align`属性，和GitHub、预览一样。
 - 在预览里选中复制，得到WKWebView自带的富文本。深色模式下从预览复制出去的文字会不会带着浅色，**未验证**。
 - 剪贴板和拖入的代码在`ClipboardModule`（ADR-012）。

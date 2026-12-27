@@ -50,7 +50,7 @@ public enum DisplayWidth {
 
 public enum TableFormatter {
 
-    public enum Alignment: Equatable, Sendable { case none, left, center, right }
+    public enum Alignment: String, Sendable { case none, left, center, right }
 
     /// 把一行拆成单元格：去掉首尾的竖线，按未转义的竖线切分。
     static func cells(of line: String) -> [String]? {

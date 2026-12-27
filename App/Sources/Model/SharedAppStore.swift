@@ -319,7 +319,7 @@ final class SharedAppStore {
 
     /// 存着的选项。没存过、认不出的用 `fallback`。
     private static func saved<Option: RawRepresentable<String>>(_ key: String, in defaults: UserDefaults, or fallback: Option) -> Option {
-        defaults.string(forKey: key).flatMap(Option.init(rawValue:)) ?? fallback
+        defaults.string(forKey: key).flatMap { Option(rawValue: $0) } ?? fallback
     }
 
     init(

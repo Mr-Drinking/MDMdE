@@ -28,6 +28,10 @@
   页面停在屏幕外面时拍，虚化在不在说不准（`PagePictureView`）。
 - 网页说「换上了」不等于上了屏：刚建的 `WKWebView` 换好字以后还要两三百毫秒才看得见（iOS 27.3 模拟器），按固定的几十毫秒算，撤掉盖着的画面会白一下。
   让网页自己 `requestAnimationFrame` 两次再报（`GFMPreviewWebView.Coordinator.reachScreen`）。
+- `makeUIViewController`、`updateUIViewController`、`dismantleUIViewController` 途中不能改界面跟着看的状态，放进 `Task` 晚一轮再改的话，这一轮里来问的都拿到旧答案。
+  主线程忙时这一轮有几十毫秒：预览关掉马上又打开，新网页还是空的，`isCurrentPageDrawn` 却答「画好了」（iOS 27.3 模拟器量到 32 毫秒）。
+  能晚的只有通知：事实当场记进 `@ObservationIgnored` 的属性，晚一轮再 `withMutation(keyPath:) {}`（`WorkspaceScreen.previewRendered`）。
+  同一个回合里连着换两次页，中间也会更新一次视图，不要以为只看得到最后的样子（`testAPreviewIsNotDrawnFromTheMomentItIsReplaced`）。
 - `withAnimation` 按 `.logicallyComplete` 收尾时，弹簧还剩一点尾巴（宽屏上约 1pt）。这时关掉动画把值设回原位，尾巴照样接着放，
   页面先偏一点再归位。要在修饰符里当场截住（`PageSwipe.swift` 的 `PageShift.isStill`）。
   起动速度大的弹簧，`.logicallyComplete` 来的时候还差将近一个百分点，宽屏上有 10pt，截住会看见跳一下，要等 `.removed`（`PagePush.depart`）。

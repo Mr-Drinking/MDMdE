@@ -53,6 +53,9 @@
 - 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报
   `sending value of non-Sendable type 'MarkdownDocument' risks causing data races`，同一句在 App 目标里能编译。
   测试里用带完成回调的那个重载，外面包一层 `withCheckedContinuation`（`testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads`）。
+- 用例没接住 `callAsyncJavaScript` 抛出的错时，XCTest 报成 `failed: caught error: "InvalidTransition { phase: idle … }"`（iOS 27.3 模拟器）。
+  那是系统私有框架 `Gestures` 的内部错误，和用例、网页都没有关系；在用例里 `do`/`catch` 打出来才是真的，多半是网页还没载入完，`Can't find variable: MDPreview`。
+  直接抛的 `NSError`、Swift 错误都照实报。为什么会报错对象**未验证**。
 - `CharacterSet.controlCharacters` 不只是控制符：Foundation 把 Unicode 一般类别 Cc（控制符）和 Cf（格式字符）都算在里面。
   拿它过滤文件名，会把组合表情用的零宽连接符 U+200D（👨‍💻、🏳️‍🌈）、波斯文和印地文用的 U+200C、软连字符 U+00AD 一起拦掉或剥掉。
   只想拦控制符就按标量看 `properties.generalCategory == .control`，换行另外用 `CharacterSet.newlines`

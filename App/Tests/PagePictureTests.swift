@@ -310,6 +310,37 @@ final class PagePictureTests: SwipeTestCase {
         XCTAssertGreaterThan(ink(), 200, "网页还是一片白")
     }
 
+    /// 离开预览马上又回来：网页拆了重建，还是空的；或者还是那个网页，却已经在换另一篇的字。从那一刻起就不算画好了，
+    /// 晚一会儿才改口的话，画面撤早了，露出来、拍下来的是白页或者另一篇。
+    func testAPreviewIsNotDrawnFromTheMomentItIsReplaced() async throws {
+        let app = try await openInAWindow(.phone, inNewTab: true, texts: Array(texts.prefix(2)), displays: [.preview, .preview]), win = app.win
+        let sessions = try app.docs.map { try XCTUnwrap(win.documentSession(for: $0)) }
+        func web(_ index: Int) -> UIView? { sessions[index].pageViews(display: .preview, windowID: win.windowID)?.first }
+        /// 停在视图刚更新完的那一刻：在这里转运行循环，排着队的任务轮不到
+        func updateViews(until isUpdated: () -> Bool) {
+            for _ in 0..<200 where !isUpdated() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005)) }
+        }
+        let old = try XCTUnwrap(web(1))
+        XCTAssertTrue(win.isCurrentPageDrawn)
+        win.tabs[1].display = .edit
+        updateViews { web(1) == nil }
+        win.tabs[1].display = .preview
+        updateViews { web(1) != nil }
+        let new = try XCTUnwrap(web(1))
+        XCTAssertNotIdentical(new, old, "前提：拆了重建")
+        XCTAssertFalse(win.isCurrentPageDrawn, "新网页还是空的")
+        try await waitUntil("新网页画好") { win.isCurrentPageFinished }
+
+        win.selectTab(win.tabs[0].id, animated: false)
+        updateViews { web(0) != nil }
+        XCTAssertIdentical(web(0), new, "前提：还是那个网页，换给了另一篇")
+        win.selectTab(win.tabs[1].id, animated: false)
+        updateViews { web(1) != nil }
+        XCTAssertIdentical(web(1), new)
+        XCTAssertFalse(win.isCurrentPageDrawn, "正在换成另一篇的字，要重新画回来")
+        try await waitUntil("换回来画好") { win.isCurrentPageFinished }
+    }
+
     /// 还盖着的时候手指一开始滚，当场撤：真页面已经在底下跟着滚了，上面那一张不动。网页还一个字都没画出来时不撤，撤了是一片白。
     func testScrollingTakesThePictureAway() async throws {
         let app = try await coveredPreview(finishes: false, longest: .seconds(30))

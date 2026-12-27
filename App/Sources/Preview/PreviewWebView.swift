@@ -741,7 +741,7 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
     /// 问网页此刻停在源码哪一行（带小数）；还没画出这一篇时答 nil
     var onRegisterTopLineReader: ((@escaping () async -> Double?) -> Void)?
     var onRegisterView: ((@escaping () -> UIView?) -> Void)?
-    /// 画好了哪一篇；网页没了、重新载入、拆掉时为 nil。第二个参数是哪个网页视图。同一个网页换文稿要重新渲染，这之前还是上一篇
+    /// 画好了哪一篇；网页没了、重新载入、换文稿、拆掉时为 nil，当场就报，可能正在更新视图。第二个参数是哪个网页视图
     var onRendered: ((_ document: ObjectIdentifier?, _ view: ObjectIdentifier) -> Void)?
     /// 开始重排时报 false；公式和图都补上了，也没有更新的一版等着画，报 true
     var onTypeset: ((Bool) -> Void)?
@@ -869,11 +869,10 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ page: PreviewPageController, coordinator: Coordinator) {
-        let webView = page.web, parent = coordinator.parent, view = ObjectIdentifier(coordinator)
-        Task { @MainActor in
-            parent.onRendered?(nil, view)
-            parent.onCrashLimitReached?(false)
-        }
+        let webView = page.web, parent = coordinator.parent
+        parent.onRendered?(nil, ObjectIdentifier(coordinator))
+        // 正在更新视图，等这一轮过了再报
+        Task { @MainActor in parent.onCrashLimitReached?(false) }
         coordinator.webView = nil
         coordinator.cancelPendingRender()
         webView.stopLoading()
@@ -1041,6 +1040,9 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
             lastSyncedLine = nil
             lastReportedTopLine = parent.initialLine()
             crashLimit.startOver()
+            // 这就要换成另一篇的字了。不作废的话，马上又换回来时会当成还画着这一篇，其实屏幕上是另一篇
+            shownDocumentIdentity = nil
+            parent.onRendered?(nil, ObjectIdentifier(self))
             return true
         }
 
@@ -1068,9 +1070,9 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
             lastBaseURL = ""
             lastRenderedDocumentIdentity = nil
             shownDocumentIdentity = nil
+            parent.onRendered?(nil, ObjectIdentifier(self))
             // 可能正在更新视图，等这一轮过了再报
             Task { @MainActor in
-                self.parent.onRendered?(nil, ObjectIdentifier(self))
                 // 停下以后改了设置也会载入，画好了横幅才收：没画好又没了，不能只剩一片空白
                 self.parent.onCrashLimitReached?(self.crashLimit.hasStopped)
             }
@@ -1360,7 +1362,8 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                 shownDocumentIdentity = identity
                 Task {
                     await self.reachScreen()
-                    if self.webView != nil, self.lastRenderedDocumentIdentity == identity {
+                    // 等的时候换走又换回来的不算，字还没换回来。同一篇又画了一版的照样算，不然一直打字就一直不算画好
+                    if self.webView != nil, self.lastRenderedDocumentIdentity == identity, self.shownDocumentIdentity == identity {
                         self.parent.onRendered?(identity, ObjectIdentifier(self))
                     }
                 }

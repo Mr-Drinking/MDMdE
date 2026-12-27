@@ -870,6 +870,38 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(texts, ["第2版。", "另一篇。", "另一篇改过。"])
     }
 
+    /// 切走又切回来：离开以前画的那一遍这时才上屏，不能算画好了，网页上还是另一篇的字。
+    func testALateDrawingDoesNotCountAfterComingBack() async throws {
+        let first = PreviewPage(), second = PreviewPage()
+        second.text = "另一篇。"
+        let shown = ShownPage(first)
+        let window = try host(SwitchingPreviewHost(shown: shown))
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "第一版")
+        try await waitUntil { first.isTypeset }
+        try await holdDrawing(in: web)
+        first.write("第2版。")
+        try await waitForHeldFrames(3, in: web)
+        shown.page = second
+        try await waitForHeldFrames(6, in: web)
+
+        // 换回来的这一遍网页迟迟没画
+        try await run("window.draw = MDPreview.render; MDPreview.render = () => {}", in: web)
+        first.isDrawn = false
+        let reads = first.textReads
+        shown.page = first
+        try await waitUntil("发出去") { first.textReads == reads + 1 }
+        try await releaseFrames(3, in: web)
+        _ = try await waitForPreview(in: window, containing: "另一篇")
+        XCTAssertFalse(first.isDrawn, "上屏的是切走以前那一遍")
+
+        try await run("MDPreview.render = draw", in: web)
+        first.write("第3版。")
+        try await releaseFrames(in: web)
+        _ = try await waitForPreview(in: window, containing: "第3版")
+        try await waitUntil("画好") { first.isDrawn && first.isTypeset }
+    }
+
     /// 公式和图画得慢，字不等它们；画出错了，下一版照常画。
     func testSlowDiagramsAndErrorsDoNotHoldBackTheNextText() async throws {
         let page = PreviewPage()

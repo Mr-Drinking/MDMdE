@@ -31,20 +31,29 @@ final class WorkspaceScreen {
     @ObservationIgnored var settingsPositions: [SettingsPageID: ListPageController.Position] = [:]
     /// 各个设置标签页的「第三方组件」里筛着的字，点进一个组件再回来还在
     var componentQueries: [UUID: String] = [:]
-    /// 预览里画好的是哪一篇（会话的标识），由哪个网页视图画的。换文稿要重新渲染，画好以前还是上一篇
-    private(set) var renderedPreview: (document: ObjectIdentifier, view: ObjectIdentifier)?
+    /// 预览里画好的是哪一篇（会话的标识），由哪个网页视图画的。没画好、正在换成另一篇时为 nil
+    var renderedPreview: (document: ObjectIdentifier, view: ObjectIdentifier)? {
+        access(keyPath: \.renderedPreview)
+        return drawnPreview
+    }
+    @ObservationIgnored private var drawnPreview: (document: ObjectIdentifier, view: ObjectIdentifier)?
     /// 预览里网页接连没了两次、停下了的是哪一篇（会话的标识）。屏幕上只剩横幅，不会自己再画
     private(set) var stoppedPreview: ObjectIdentifier?
     /// 预览里公式和图也补上了。不参与观察：并排打字时停一次笔就重排一遍
     @ObservationIgnored var isPreviewTypeset = false
 
-    /// 网页视图报上来的：画好了哪一篇；网页没了、重新载入、拆掉时报 nil，只作废它自己画的
+    /// 网页视图报上来的：画好了哪一篇；网页没了、重新载入、换文稿、拆掉时报 nil，只作废它自己画的。
+    /// 多半报在更新视图的途中，那时不能惊动界面：当场记下，晚一轮再通知。记也晚一轮的话，旧网页拆了、
+    /// 新的还是空的，这几十毫秒里来问，答的还是「画好了」
     func previewRendered(_ document: ObjectIdentifier?, in view: ObjectIdentifier) {
         if let document {
-            if renderedPreview?.document != document || renderedPreview?.view != view { renderedPreview = (document, view) }
-        } else if renderedPreview?.view == view {
-            renderedPreview = nil
+            guard drawnPreview?.document != document || drawnPreview?.view != view else { return }
+            drawnPreview = (document, view)
+        } else {
+            guard drawnPreview?.view == view else { return }
+            drawnPreview = nil
         }
+        Task { withMutation(keyPath: \.renderedPreview) {} }
     }
 
     /// 网页视图报上来的：停下了的是哪一篇，没停下、又载入了为 nil

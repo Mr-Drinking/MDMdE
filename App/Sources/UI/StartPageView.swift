@@ -144,18 +144,19 @@ struct StartPageView: View {
             Text(title).accessibilityAddTraits(.isHeader)
             Spacer()
             if let clear {
-                // 点按区盖满标题这一条，不小于 44pt（审计第四节 P2）。多出来的伸进留白里，不把标题撑高
+                // 点按区盖满标题这一条，不小于 44pt（审计第四节 P2）。多出来的伸进留白里，不把标题撑高；
+                // 字比点按区窄，要靠右放，居中的话离卡片右边就比标题离左边远
                 Button("清除") { withAnimation(.snappy(duration: 0.2), clear) }
                     .font(.body)
-                    .frame(minWidth: 44, minHeight: 48)
+                    .frame(minWidth: 44, minHeight: 48, alignment: .trailing)
                     .contentShape(Rectangle())
                     .padding(.vertical, -14)
                     .accessibilityLabel("清除\(title)")
             }
         }
         .frame(minHeight: 24)
-        // 系统默认往里缩 20pt
-        .listRowInsets(.leading, Self.headingIndent)
+        // 系统默认两边都往里缩 20pt
+        .listRowInsets(.horizontal, Self.headingIndent)
     }
 
     private func startAction(_ title: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {

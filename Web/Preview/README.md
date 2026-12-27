@@ -44,8 +44,8 @@ npm test
 6. **`mermaid.initialize` 是全局配置。**（同上）要和 `mermaid.render` 放在同一个串行任务里，否则画到一半换深浅色，
    排着队的图按新主题画、却存进旧主题的缓存键（`test/verify.mjs` 第 9 节）。
 
-7. **强调能否生效照 GitHub，不照 markdown-it。** `src/emphasis.mjs` 重写了 markdown-it 的 `scanDelims`，规则见
-   [ADR-003](../../docs/decisions/003-preview-pipeline.md#结论)。升级 markdown-it 后它若不再起作用，`test/emphasis.test.mjs` 会失败。
+7. **强调、`www.`网址照 GitHub，不照 markdown-it。** `src/emphasis.mjs` 重写了 markdown-it 的 `scanDelims` 和配对，`src/bare-links.mjs` 补上 `www.` 开头的网址，规则见
+   [ADR-003](../../docs/decisions/003-preview-pipeline.md#结论)。升级 markdown-it 后它们若不再起作用，`test/emphasis.test.mjs` 会失败。
    对照用例和编辑区共用，在 `Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/`，用 `node scripts/gen-github-fixtures.mjs` 重新取。
 8. **编辑区切块、认公式照这里。** `MarkdownCore`的`BlockParser`是照markdown-it和`src/markdown.mjs`移植的。升级markdown-it、改了块的认法，重新生成产物以后在`Packages/MarkdownCore`里跑`swift test --filter BlockParityTests`，不过就跟着改。
    改了`mathPlugin`，还要在仓库根目录跑`node scripts/gen-math-fixtures.mjs`重新取答案，改到`MathParityTests`通过。

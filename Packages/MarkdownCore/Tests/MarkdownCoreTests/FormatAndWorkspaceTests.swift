@@ -80,6 +80,14 @@ final class FormatToggleTests: XCTestCase {
             (.strong, "还有«别的»**“重点”**，后文", "还有<strong>«别的»</strong>**“重点”**，后文"),
             // 网址后面紧跟着中文
             (.strong, "见https://a.com/b«后文»", "见https://a.com/b<strong>«后文»</strong>"), (.strong, "见«https://a.com/b»后文", "见<strong>«https://a.com/b»</strong>后文"),
+            // 单个的 `~` 在 GitHub 上也是删除线，和新插的 `~~` 配不上
+            (.strong, "工期3~5天，返工6~10天，还有«别的»", "工期3~5天，返工6~10天，还有**«别的»**"), (.strikethrough, "工期3~5天，还有«别的»", "工期3~5天，还有~~«别的»~~"),
+            (.strikethrough, "工期«3~5天»，", "工期~~«3~5天»~~，"),
+            (.strong, "看 «www.a.com» 吧", "看 **«www.a.com»** 吧"), (.strikethrough, "«看 www.a.com»", "~~«看 www.a.com»~~"),
+            // `<strong>www.` 在 GitHub 上不是链接，把前面的空格也圈进来
+            (.strong, "访问 «www.a.com»即可，谢谢", "访问<strong> «www.a.com»</strong>即可，谢谢"), (.strikethrough, "看 «www.a.com。»后文", "看<del> «www.a.com。»</del>后文"),
+            // 不和前面的链接交错
+            (.strong, "看«[官网](u) www.a.com»即可", "看<strong>«[官网](u) www.a.com»</strong>即可"), (.strong, "看«[官网](u) https://a.com»即可", "看<strong>«[官网](u) https://a.com»</strong>即可"),
             // HTML 块里 `**` 就是星号
             (.strong, "<div>\n甲«乙»\n</div>", "<div>\n甲<strong>«乙»</strong>\n</div>"),
         ] { check(marker, before, after) }
@@ -103,6 +111,17 @@ final class FormatToggleTests: XCTestCase {
             ("价格**«¥100»**元", "价格«¥100»元"), ("温度**30‸℃**以上", "温度30‸℃以上"), ("中**«~~重点~~»**中", "中«~~重点~~»中"),
             ("> **甲\n> 乙«丙»\n> 丁** 戊", "> 甲\n> 乙«丙»\n> 丁 戊"), ("**甲\n乙‸丙**", "甲\n乙‸丙"), ("- **甲\n«  乙»**", "- 甲\n  «乙»"),
         ] { check(.strong, before, after) }
+        for (before, after) in [
+            ("中~«重点»~中", "中«重点»中"), ("中~~重‸点~~中", "中重‸点中"), ("“~重‸点~”", "“重‸点”"),
+        ] { check(.strikethrough, before, after) }
+        // 单个的 `~` 挨着数字、`/` 的是正文，删掉意思就变了
+        for (before, after) in [
+            ("工期3~5天，«返工»6~10天", "工期3\\~5天，«返工»6\\~10天"), ("工期3~‸5天，返工6~10天", "工期3\\~‸5天，返工6\\~10天"), ("~/a，«重点»，~/b", "\\~/a，«重点»，\\~/b"),
+            ("工期3«~»5天，返工6~10天", "工期3\\~«5天，返工6»\\~10天"),
+        ] {
+            let (text, selection) = FormatBar.read(before)
+            XCTAssertEqual(FormatBar.press(.strikethrough, on: text, selecting: selection).map { FormatBar.write($0.text, $0.selection) }, after)
+        }
     }
 
     /// 没有选中时插一对空的，光标在中间；接下来打的字会让别的变样，就插标签。夹在空的一对中间再点，拿掉这一对。
@@ -119,12 +138,15 @@ final class FormatToggleTests: XCTestCase {
     /// 插进去只会变成字的地方不动：代码、公式、网址、标签、注释里的一截，提示块的标题；没有选中字的也不动。
     func testLeavesTheTextAloneWhereNothingWorks() {
         for before in [
-            "甲`乙«丙»`", "甲`乙‸丙`", "$a«b»c$", "[官网](https://a.com/«b»)", "见 https://a.com/«b»c", "<https://a.com/«b»>", "<a href=\"«b»\">", "<!-- 甲«乙»\n丙 -->",
+            "甲`乙«丙»`", "甲`乙‸丙`", "$a«b»c$", "[官网](https://a.com/«b»)", "见 https://a.com/«b»c", "见 www.a.com/«b»c", "<https://a.com/«b»>", "<a href=\"«b»\">", "<!-- 甲«乙»\n丙 -->",
             "> «[!NOTE]»", "[甲]: «https»://a.com", "```\n甲«乙»\n```", "甲« »乙", "«- »甲", "«\n»甲", "| 甲«|»乙 |\n| - | - |",
         ] {
             let (text, selection) = FormatBar.read(before)
             for marker in InlineMarker.allCases { XCTAssertNil(FormatBar.press(marker, on: text, selecting: selection)?.text, before) }
         }
+        // 只能插标签，可是 `<strong>www.` 在 GitHub 上不是链接，前面又没有空格可圈
+        let (text, selection) = FormatBar.read("«www.a.com»即可")
+        XCTAssertNil(FormatBar.press(.strong, on: text, selecting: selection)?.text)
     }
 
     func testToggleInlineCodeHandlesBackticksInside() {

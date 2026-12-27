@@ -18,7 +18,7 @@ final class InlineParserTests: XCTestCase {
         let hasImage: Bool
     }
 
-    /// 逐条对照 GitHub 的实际渲染结果（scripts/gen-github-fixtures.mjs 生成）。有意不一样的那条另带 `github` 一项，这里按现在的行为核对。
+    /// 逐条对照 GitHub 的实际渲染结果（scripts/gen-github-fixtures.mjs 生成）。
     func testMatchesGitHubInlineFixtures() throws {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "inline-cases", withExtension: "json", subdirectory: "Fixtures"))
         let cases = try JSONDecoder().decode([FixtureCase].self, from: Data(contentsOf: url))
@@ -213,6 +213,11 @@ final class InlineParserTests: XCTestCase {
             ("[https://a.com/a[1]](b.md)", [], ["b.md"]), ("[https://a.com]", ["https://a.com"], []), ("[a https://a.com", ["https://a.com"], []),
             ("https://a.com/[x]", ["https://a.com/[x]"], []), ("https://a.com/[x]y", ["https://a.com/[x]y"], []), ("https://a.com/a_[b](c)", ["https://a.com/a_[b](c)"], []),
             ("https://a.com/x]y", ["https://a.com/x"], []), ("https://a.com/x].", ["https://a.com/x"], []),
+            ("https://a.com/x[y", ["https://a.com/x"], []), ("https://a.com/(x)(y", ["https://a.com/(x)"], []),
+            // 末尾的标记是正文的
+            ("**https://a.com/b**", ["https://a.com/b"], []), ("~~见 https://a.com/b.~~", ["https://a.com/b"], []),
+            // 到中文标点为止
+            ("他说“见https://a.com/b”，然后", ["https://a.com/b"], []), ("https://a.com/b…后", ["https://a.com/b"], []), ("https://a.com/b——后", ["https://a.com/b"], []), ("https://a.com/b～后", ["https://a.com/b"], []), ("~https://a.com/b~。", ["https://a.com/b"], []), ("_https://a.com/b_c_", ["https://a.com/b_c"], []),
             // 尖括号括着的写在链接文字里，照样是一个链接
             ("[<https://a.com>](b.md)", ["https://a.com"], ["b.md"]),
         ] as [(String, [String], [String])] {
@@ -224,6 +229,22 @@ final class InlineParserTests: XCTestCase {
             RichTextHTMLRenderer.renderDocument("[https://a.com](https://a.com/b)").components(separatedBy: "<a href=\"").dropFirst().map { $0.prefix { $0 != "\"" } },
             ["https://a.com/b"], "拷贝成富文本也只有一个链接"
         )
+    }
+
+    /// 超过两万字、没有空行的一段每行只看前后几行：单个的 `~` 只在同一行里配，不然相邻几行各数各的，每行都从 `~` 划到行尾。
+    func testSingleTildesInAVeryLongParagraph() {
+        func struck(_ line: String) -> [String] {
+            let text = (0..<1200).map { _ in line }.joined(separator: "\n"), source = text as NSString
+            XCTAssertGreaterThan(source.length, 20_000)
+            var index = ParagraphIndex(text: text)
+            return [0, 1, 30, 31, 32, 1199].map { number in
+                let range = NSRange(location: number * (line.utf16.count + 1), length: line.utf16.count + (number == 1199 ? 0 : 1)), row = source.substring(with: range)
+                return index.parsedParagraph(text: row, at: range.location).spans.filter { $0.kind == .strikethrough }.map { (row as NSString).substring(with: $0.contentRange) }.joined(separator: "|")
+            }
+        }
+        XCTAssertEqual(struck("工期3~5天，正文正文正文正文正文正文"), Array(repeating: "", count: 6))
+        XCTAssertEqual(struck("工期3~5天，返工6~10天，正文正文正文"), Array(repeating: "5天，返工6", count: 6))
+        XCTAssertEqual(struck("划掉的~~两个~~照旧，正文正文正文正文"), Array(repeating: "两个", count: 6))
     }
 
     func testNoNestedLinks() {

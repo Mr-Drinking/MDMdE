@@ -2,13 +2,14 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 问 GitHub 的 Markdown 接口：`*`、`_`、`~~` 在哪些地方能变成粗体、斜体、删除线。答案存成编辑区（swift test）和预览
+// 问 GitHub 的 Markdown 接口：`*`、`_`、`~` 在哪些地方能变成粗体、斜体、删除线，`www.` 在哪些地方是网址。答案存成编辑区（swift test）和预览
 // （Web/Preview/test/emphasis.test.mjs）共用的对照用例，放在 Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/：
 //   emphasis-cases.json  格式栏的「定界符+选区+定界符」：github 是在 GitHub 上生不生效，commonMark 是在 markdown-it（CommonMark 0.31）里
 //   inline-cases.json    行内样例里各有没有粗体、链接这些
-//   styled-cases.json    符号、`~~` 挨着 `*` 和 `_`、换行、随机串，每条是 [源码, GitHub 渲染的样子]，样子的写法见 styled()
+//   styled-cases.json    符号、`~` 和 `~~`、换行、网址两头的标记、随机串，每条是 [源码, GitHub 渲染的样子]，样子的写法见 styled()
+//   www-cases.json       `www.` 开头的网址到哪儿为止，每条是 [源码, GitHub 认出来的网址]
 //   punctuation.json     逐个码位问出来的标点和空白，写法和 EmphasisRules.swift、emphasis.mjs 里的表一样
-// 和 GitHub 不一样的样例，现在怎么显示就怎么记，GitHub 的结果另列一项，原因写在 DIFFERENT 里。
+// 和 GitHub 不一样的样例，现在怎么显示就怎么记在第三项，原因写在 DIFFERENT 里。
 //
 // 用法：node scripts/gen-github-fixtures.mjs [存回应的目录]
 // 不登录，每个 IP 一小时只能调 60 次，跑一趟用 3 次。给了目录就把问的和答的存在那里，再跑时内容没变的不重发。
@@ -69,10 +70,16 @@ const INLINE = [
   '维基 [Markdown](https://en.wikipedia.org/wiki/Markdown_(markup)) 链接',
   '图片 ![架构图](assets/arch.png "说明") 正文',
   '自动链接 <https://example.com/a> 与 <user@example.com>',
+  '没有协议的 //a.com/b 和 //www.a.com',
   // 删除线边界
   '~~有效删除~~',
-  '~单波浪不是删除~',
+  '~单波浪也是删除~',
   '~~~三波浪不是删除~~~',
+  // 代码里的、链接文字里的不和外面的配对
+  '`a~b`~中~',
+  '[甲~乙](b.md)~丙',
+  '中~[甲~乙](b.md)',
+  '[中~中](b.md)和[中~中](b.md)',
   // Rule of 3
   'a***b***c',
   '***a**b*',
@@ -90,13 +97,18 @@ const INLINE = [
 
 // 编辑区和预览跟 GitHub 不一样的。GitHub 改了、或者两边改成一致了，生成时就会报错，提醒把这里删掉
 const DIFFERENT = {
-  inline: {
-    // GitHub 把单个 ~ 也当删除线，要不要跟，作者没定
-    '~单波浪不是删除~': { hasStrike: false },
-  },
-  styled: {
-    // 开合的判断一样，配对不一样：GitHub 的 cmark-gfm 找开头时记的下界不分「这一个能不能也当开头」，后来的 CommonMark 改成分开记
-    '文（~~*a**a**。+→**': '文（~~[em:a][em+strong:a][em:。+→]*',
+  www: {
+    // GitHub 把网址后面的中文标点、连着的正文都算进地址，点开是错的。这里到标点为止，和 `https://` 开头的一样
+    'www.a.com，谢谢': ['www.a.com'],
+    'www.a.com。': ['www.a.com'],
+    'www.a.com/a、www.b.com': ['www.a.com/a'],
+    'www.a.com/a…': ['www.a.com/a'],
+    'www.a.com”': ['www.a.com'],
+    'www.a.com/甲）乙': ['www.a.com/甲'],
+    '(www.a.com）': ['www.a.com'],
+    'www.a.com＋': ['www.a.com'],
+    'www.a.com\u00a0甲': ['www.a.com'],
+    'www.，甲': ['www'],
   },
 };
 
@@ -147,23 +159,58 @@ function tildeCases() {
       `中~~~~${m}“中”${m}~~~~中`, `“~~~~${m}“中”${m}~~~~”`, `中~~ ${m}“中”${m} ~~中`, `中\\~\\~${m}“中”${m}`, `中${m}\\~中${m}中`);
   }
   all.push('中~~~~中~~~~中', '中~~~~~中~~~~~中', '中~~中~~~~中~~中');
-  return all;
+  // 单个的
+  for (const m of ['**', '*', '***', '_', '__', '~~']) {
+    all.push(`中~${m}中${m}~中`, `中${m}~中~${m}中`, `~${m}中${m}~`, `${m}~中~${m}`, `~${m}中~${m}`, `${m}~中${m}~`, `~中${m}中~中${m}`, `${m}中~中${m}中~中`,
+      `中${m}中~中${m}`, `中~中${m}中${m}中~中`, `“~${m}“中”${m}~”`, `~${m}“中”${m}`, `中~${m}“中”${m}`);
+  }
+  all.push('工期3~5天，返工6~10天', '3~5天', '2020~2026，1~9', '¥1~2¥，3~4℃', '~中~', '中~中~中', '中~“中”~中', '中~“中”~”', '中 ~中~ 中', '中 ~ 中 ~ 中',
+    '~ 中~', '~中 ~', '用 ~/Library 和 ~/Downloads 两处', '~/a/b~', 'H~2~O', '~中~中~中~', '~中\n中~', '中\\~中~中~', '中~中\\~中~',
+    // 一个和两个配不上，还会把中间的一起作废
+    '~中~~', '~~中~', '~~中~~中~', '~中~~中~~', '~中~中~~', '~~中~中~~', '~~3~5天，6~7天~~', 'a~b~~c~d~~e', 'a~~b~c~~d~e', '1~2~~3~~4~5', '“~中~~”中~~',
+    '“~中~~”~中~', '~a~~b~~c~', '~~a~b~c~~', '~a ~b~ c~', '中~中~~中~~中~中', '中~~~中~中', '中~中~~~中');
+  // 三个开头的是代码围栏，不在这里问
+  return all.filter((text) => !text.startsWith('~~~'));
 }
+
+// `*` 和 `**` 紧挨着混写，开头要跳过配不上的往前找
+const NESTED = ['文（~~*a**a**。+→**', '（*a**a**）**', '（*a**a**。a**', '*a**a**a**', '**a*a**a*', '（**a*a*）*', '（*a*a**）**a**', '“*a**a**”**a*', '***a**a*a**',
+  '（_a__a__）__', '（*a**a**）**a**', '（**a**a*）**a***', '*（**a*a**）a**', '（*中**中**。→**中', '（*a***a***）***', '（***a*a**）***a*', '*a**a***a**a*'];
+
+// 网址两头的标记是正文的，不算进网址
+const ADDRESS_EDGES = ['**', '*', '***', '_', '__', '~', '~~'].flatMap((m) => ['https://a.com', 'https://a.com/b', 'www.a.com', 'www.a.com/b'].flatMap((address) => [
+  `${m}${address}${m}`, `甲 ${m}${address}${m} 乙`, `${m}${address} 甲${m}`, `${m}甲 ${address}${m}`, `甲 ${address}${m} 乙`,
+]));
+
+const WWW = ['www.a.com', '甲 www.a.com 乙', '甲www.a.com', '甲，www.a.com', '（www.a.com）', '(www.a.com)', '"www.a.com"', "'www.a.com'", '“www.a.com”', 'awww.a.com', '-www.a.com',
+  '/www.a.com', ':www.a.com', '甲\nwww.a.com\n乙', '　www.a.com', '甲\u00a0www.a.com', '&nbsp;www.a.com', '\\www.a.com', '\\*www.a.com', '甲\\ www.a.com', 'www\\.a.com',
+  '*www.a.com*', '**www.a.com**', '_www.a.com_', '_www.a.com_ 甲', '__www.a.com__', '~www.a.com~', '~~www.a.com~~', '甲**www.a.com**', '**甲www.a.com**',
+  // 到哪儿为止
+  'www.a.com.', 'www.a.com!!)', 'www.a.com?', 'www.a.com:', 'www.a.com;', 'www.a.com,b', "www.a.com'", 'www.a.com"', 'www.a.com/"a"', 'www.a.com/a*', 'www.a.com/a**b**', 'www.a.com/*a*b',
+  'www.a.com/a_b_c', 'www.a.com/~a/~b', 'www.a.com/(a)', '(www.a.com/(a))', '(www.a.com/a))', 'www.a.com/(a', 'www.a.com/a)b', 'www.a.com/a?b=1&c=2', 'www.a.com/a?b=1&amp;',
+  'www.a.com/a&copy;', 'www.a.com/a&1;', 'www.a.com/;;', 'www.a.com/a;b', 'www.a.com/a[b]c', 'www.a.com]', 'www.a.com/`a`', 'www.a.com/$a$', 'www.a.com/a\\_b', 'www.a.com\\*', 'www.a.com\\',
+  'www.a.com<b>甲</b>', 'www.a.com/a<b', 'www.a.com甲', 'www.a.com/甲/乙 丙', 'www.a.com//', 'www.a.com/a--b', 'www.a.com:80/a', 'www.a.com/a:b', 'www.a.com/a|b', 'www.a.com🎉',
+  // 域名
+  'www.', 'www', 'www.a', 'www.a b', '甲 www. 乙', 'www.甲.com', 'www.a..b', 'www.-a.com', 'WWW.a.com', 'Www.a.com', 'www.a_b.com', 'www.a.b_c', 'www.a.com_b', 'www.a_b.c.d', 'www.a.com_', 'www.a.com_ 甲',
+  'www.a_b.甲', 'www.甲_a.com', 'www._', 'www.a.b.c.d.e.f.g.h.i.j_k', 'www.a.b.c.d.e.f.g.h.i.j.k_l', 'www.www.a.com', 'www.a.com/www.b.com', 'www.a.com www.b.com',
+  // 别的写法旁边、里面
+  'https://www.a.com', 'https://a.com/www.b.com', 'https://a.com www.b.com', '`www.a.com`', '`a`www.a.com', '`a` www.a.com', '$www.a.com$', '<www.a.com>', '<b>www.a.com</b>', '<b> www.a.com</b>', '甲</a> www.a.com', '<a name="x"/> www.a.com', '<a name="x"> www.a.com', '<a name="x"></a> www.a.com',
+  '[www.a.com', '[甲 www.a.com]', '[甲 [乙] www.a.com]', '[甲] www.a.com', '[甲]] www.a.com', '甲] [乙 www.a.com', '\\[甲 www.a.com', '![甲 www.a.com', '[甲](b.md)www.a.com', '[甲](b.md) www.a.com',
+  '[甲 www.a.com](b.md)', '[甲 www.a.com](b.md) www.b.com', '[甲 [乙](b.md) www.a.com', '![甲 www.a.com](b.png)', '- [ ] www.a.com', '# www.a.com', '> www.a.com', '1. www.a.com',
+  '| 甲 |\n| --- |\n| www.a.com |\n| 乙 www.a.com/a\\|b |', ...Object.keys(DIFFERENT.www)];
+
 
 const LINE_BREAKS = ['中**\n中**中', '中**中**\n中', '中**“中”**\n中', '中\n**“中”**中', '中\n**“中”**\n中', '中~~“中”~~\n中', '中\n~~“中”~~\n中'];
 
 // 固定种子，每次生成的都一样（mulberry32）
-function randomCases(count) {
-  let state = 20261225;
+function randomCases(count, seed, pieces, isWanted) {
+  let state = seed;
   const random = () => {
     state = (state + 0x6D2B79F5) >>> 0;
     let t = Math.imul(state ^ (state >>> 15), state | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
   };
-  // 片段和权重。没有单个的 ~：见 DIFFERENT
-  const pieces = [['中', 5], ['a', 3], ['1', 2], [' ', 3], ['¥', 2], ['℃', 2], ['→', 2], ['“', 2], ['”', 2], ['。', 2], ['、', 1], ['（', 1.5],
-    ['）', 1.5], ['+', 1.5], ['😀', 1.5], ['*', 4], ['**', 7], ['***', 2], ['_', 4], ['__', 3], ['~~', 6]];
   const total = pieces.reduce((sum, [, weight]) => sum + weight, 0);
   const pick = () => {
     let at = random() * total;
@@ -173,10 +220,17 @@ function randomCases(count) {
   while (all.size < count) {
     const length = 4 + Math.floor(random() * 12);
     const text = `文${Array.from({ length }, pick).join('')}`.trimEnd();
-    if (/[*_~]/.test(text)) all.add(text);
+    if (isWanted(text)) all.add(text);
   }
   return [...all];
 }
+
+// 片段和权重
+const MARKS = [['中', 5], ['a', 3], ['1', 2], [' ', 3], ['¥', 2], ['℃', 2], ['→', 2], ['“', 2], ['”', 2], ['。', 2], ['、', 1], ['（', 1.5],
+  ['）', 1.5], ['+', 1.5], ['😀', 1.5], ['*', 4], ['**', 7], ['***', 2], ['_', 4], ['__', 3], ['~~', 5], ['~', 5]];
+// 没有会断开网址的中文标点（见 DIFFERENT）。`https://` 开头的后面留空格：它到哪儿为止照 linkify-it，不照 GitHub
+const ADDRESSES = [['www.', 6], [' www.a.com', 5], [' https://a.com/a ', 2], ['a', 3], ['中', 2], ['.', 2], ['/', 2], [' ', 4], ['*', 2], ['**', 3], ['_', 3], ['~', 2], ['~~', 2],
+  ['(', 1.5], [')', 1.5], ['[', 1], [']', 1], ['?', 1], ['!', 1], [':', 0.5], ['-', 1], ["'", 0.5]];
 
 // 要问的码位：标点、符号、空白、格式符各类的全部，控制符，再加几个字母、数字、附加符号作对照。
 // 换行会断行，在 LINE_BREAKS 里问（回车读进来就换成换行了，不问）；`*`、`\`、`~` 挨着标记时有别的意思，问不出来
@@ -251,6 +305,11 @@ export function styled(html) {
   return runs.map((run) => (run.styles ? `[${run.styles}:${run.text}]` : run.text)).join('');
 }
 
+/** 一段 HTML 里 `www.` 开头的网址，照显示的写 */
+export function wwwLinks(html) {
+  return [...html.matchAll(/<a [^>]*href="http:\/\/www[^>]*>([^<]*)<\/a>/g)].map(([, text]) => text.replace(/&(#?\w+);/g, (_, name) => ENTITIES[name]));
+}
+
 /** 一段 HTML 里各有没有粗体、链接这些 */
 export function inlineFlags(html) {
   // GitHub 给标题加的锚点、给图片套的链接，不是文稿里写的
@@ -284,8 +343,14 @@ async function main() {
   const emphasis = EMPHASIS.markers.flatMap((marker) => EMPHASIS.befores.flatMap((before) => EMPHASIS.inners.flatMap((inner) =>
     EMPHASIS.afters.map((after) => ({ marker, before, inner, after })))));
   const source = ({ marker, before, inner, after }) => before + marker + inner + marker + after;
-  const groups = { symbols: symbolCases(), tildes: tildeCases(), lineBreaks: LINE_BREAKS, random: randomCases(1000) };
-  const github = await renderEach([...emphasis.map(source), ...INLINE, ...Object.values(groups).flat()]);
+  const groups = {
+    symbols: symbolCases(), tildes: tildeCases(), nested: NESTED, lineBreaks: LINE_BREAKS, addressEdges: ADDRESS_EDGES,
+    random: randomCases(2000, 20261225, MARKS, (text) => /[*_~]/.test(text)),
+    // 碰巧拼成 [中](a) 的，两边对相对链接的写法不归这里管
+    randomAddresses: randomCases(1000, 20261227, ADDRESSES, (text) => text.includes('www.') && !text.includes('](')),
+  };
+  const www = [...new Set([...WWW, ...groups.randomAddresses])];
+  const github = await renderEach([...emphasis.map(source), ...INLINE, ...Object.values(groups).flat(), ...www]);
 
   const MarkdownIt = createRequire(new URL('../Web/Preview/package.json', import.meta.url))('markdown-it');
   const commonMark = new MarkdownIt('commonmark').enable('strikethrough');
@@ -300,22 +365,20 @@ async function main() {
     ...c, github: isEmphasized(github.get(source(c)), c), commonMark: isEmphasized(commonMark.render(source(c)), c),
   })))}\n`);
 
-  write('inline-cases.json', `${lines(INLINE.map((input) => {
-    const flags = inlineFlags(github.get(input));
-    const ours = DIFFERENT.inline[input];
-    if (!ours) return { input, ...flags };
-    for (const key of Object.keys(ours)) assert.notEqual(ours[key], flags[key], `${input}：和 GitHub 已经一致，从 DIFFERENT 里删掉`);
-    return { input, ...flags, ...ours, github: Object.fromEntries(Object.keys(ours).map((key) => [key, flags[key]])) };
+  write('inline-cases.json', `${lines(INLINE.map((input) => ({ input, ...inlineFlags(github.get(input)) })))}\n`);
+
+  write('www-cases.json', `${lines(www.map((input) => {
+    const [links, ours] = [wwwLinks(github.get(input)), DIFFERENT.www[input]];
+    assert.notDeepEqual(ours, links, `${input}：和 GitHub 已经一致，从 DIFFERENT 里删掉`);
+    return ours ? [input, links, ours] : [input, links];
   }))}\n`);
 
   const rows = (inputs) => [...new Set(inputs)].map((input) => {
     const shown = styled(github.get(input));
     // 标记以外的字一个不多、一个不少，免得切串了
     const bare = (text) => text.replace(/[*_~\\]/g, '');
-    assert.equal(bare(styled(github.get(input).replace(/<\/?(strong|em|del)>/g, ''))), bare(input));
-    const ours = DIFFERENT.styled[input];
-    assert.notEqual(ours, shown, `${input}：和 GitHub 已经一致，从 DIFFERENT 里删掉`);
-    return ours ? [input, shown, ours] : [input, shown];
+    assert.equal(bare(styled(github.get(input).replace(/<\/?(strong|em|del|a)\b[^>]*>/g, ''))), bare(input));
+    return [input, shown];
   });
   write('styled-cases.json', `{\n${Object.entries(groups).map(([name, inputs]) => `"${name}": ${lines(rows(inputs))}`).join(',\n')}\n}\n`);
 
@@ -328,7 +391,7 @@ async function main() {
   }, null, 2)}\n`);
 
   const count = Object.values(groups).flat().length;
-  console.log(`格式栏 ${emphasis.length} 条，行内 ${INLINE.length} 条，符号等 ${count} 条；问了 ${asked.length} 个码位`);
+  console.log(`格式栏 ${emphasis.length} 条，行内 ${INLINE.length} 条，符号等 ${count} 条，网址 ${www.length} 条；问了 ${asked.length} 个码位`);
 }
 
 // 比真实路径，理由见 docs/pitfalls/preview-and-language-service.md

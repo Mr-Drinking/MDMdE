@@ -44,7 +44,9 @@
 - App传输安全不拦本机地址：预览里`http://127.0.0.1`的图片，去掉`project.yml`里的`NSAllowsArbitraryLoadsInWebContent`照样能加载，换成真实域名才被拦（iOS 27.3模拟器）。
   用本机服务写的用例证明不了这一项有没有用，所以`PreviewTabTests`另外直接核对`Info.plist`。手动对照时要先清掉App的WebKit缓存，否则上一轮加载过的图会从缓存里出来，看着像没拦。
 - 改 markdown-it 判断强调的规则，换`md.utils`里的`isPunctChar`没用：`StateInline.scanDelims`直接调模块里的函数。要换成`md.inline.State`的子类、重写`scanDelims`，
-  它挂在每个实例上，不影响别的实例（15.0.3，`Web/Preview/src/emphasis.mjs`）。脚注、任务列表、提示块、YAML头这几个插件自己不判断标点。
+  它挂在每个实例上，不影响别的实例（15.0.3，`Web/Preview/src/emphasis.mjs`）。配对在`ruler2`的`balance_pairs`里，要一起换：只换`scanDelims`，配上谁还是照CommonMark 0.31。脚注、任务列表、提示块、YAML头这几个插件自己不判断标点。
+- linkify-it 6起`fuzzyLink`默认关着，`www.`开头的不变成链接。打开它，`a.com`这样光写域名的也会变，GitHub不会；所以另写了一条行内规则（`Web/Preview/src/bare-links.mjs`）。
+  markdown-it取字的规则一口气取到下一个标记，夹在中间的`www.`轮不到别的规则看，要让它在那里停一下。
 - 语言服务用的 Markdown 解析器必须识别 YAML 头，否则它会被当成二级标题。
 - `vscode-markdown-languageservice`（0.5.0）的断链检查用正则找链接，只管 CommonMark：正文里的`write[s]`、脚注`[^1]`、YAML 头里的列表都报成断链。
   App 的断链检查不用它，用预览的解析（[ADR-004](../decisions/004-language-service.md)）。
@@ -59,4 +61,5 @@
   （Node 26 实测）。用 `fs.realpathSync(process.argv[1])` 去比（`scripts/third-party-notices.mjs` 的 `isMain`）。
 - MPL-2.0 标准全文自带 Exhibit B 的模板，正文好几处也写着「Incompatible With Secondary Licenses」：按关键词查 Exhibit B，凡附了标准全文的包都会被误拦（[ADR-009](../decisions/009-license/notices.md#构建时拦什么)）。
 - 拿GitHub的Markdown接口（`POST https://api.github.com/markdown`）核对渲染，要传`mode: gfm`。`markdown`模式不渲染提示块、任务列表和公式，标准写法也原样返回，会误当成GitHub不支持。`gfm`是评论用的规则，单个换行会变成`<br>`，文件里不会。不登录一小时只能调60次。
+  要比几万条时，用cmark-gfm的源码在本机编一份当标准，先拿取回来的样例核对。0.29.0.gfm.6和GitHub现在的差三处：`~`和`~~`配不上时两头都要作废，往回找开头的下界按位置比，十节以上的域名可以带下划线。
 - 网页在移动的途中头一次画好，旁白记着的元素位置就停在半路：停稳以后量到的还是差着一截，圈出来一直偏着，滚一下才重算（iOS 27.3 模拟器）。过场停稳后替它滚一丝再滚回来（`PreviewPageWebView.nudge`）。

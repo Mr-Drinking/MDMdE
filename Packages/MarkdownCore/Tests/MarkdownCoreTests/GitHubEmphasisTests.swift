@@ -6,7 +6,7 @@ import XCTest
 import Foundation
 @testable import MarkdownCore
 
-/// 编辑区里哪些 `*`、`_`、`~~` 生效，要和 GitHub 一样。答案是 scripts/gen-github-fixtures.mjs 向 GitHub 取回来的，
+/// 编辑区里哪些 `*`、`_`、`~` 生效、哪些 `www.` 是网址，要和 GitHub 一样。答案是 scripts/gen-github-fixtures.mjs 向 GitHub 取回来的，
 /// 预览用同一份（Web/Preview/test/emphasis.test.mjs）。
 final class GitHubEmphasisTests: XCTestCase {
 
@@ -55,14 +55,50 @@ final class GitHubEmphasisTests: XCTestCase {
         }.joined(separator: "\n"), line: line)
     }
 
-    /// 符号、`~~` 挨着 `*` 和 `_`、换行、随机串
+    /// 符号、`~` 和 `~~`、`*` 和 `**` 混写、换行、网址两头的标记、随机串
     func testStyledCases() throws {
         let groups = try fixture("styled-cases", as: [String: [[String]]].self)
-        XCTAssertEqual(groups.keys.sorted(), ["lineBreaks", "random", "symbols", "tildes"])
-        for (name, cases) in groups {
-            // 第三项是有意和 GitHub 不一样的，原因写在生成脚本里
-            check(cases.map { ($0[0], $0.count > 2 ? $0[2] : $0[1]) }, name)
+        XCTAssertEqual(groups.keys.sorted(), ["addressEdges", "lineBreaks", "nested", "random", "randomAddresses", "symbols", "tildes"])
+        for (name, cases) in groups { check(cases.map { ($0[0], $0[1]) }, name) }
+    }
+
+    /// `www.` 开头的在哪里是网址、到哪儿为止
+    func testWWWAddresses() throws {
+        struct Case: Decodable {
+            let input: String, github: [String], ours: [String]?
+            init(from decoder: Decoder) throws {
+                var row = try decoder.unkeyedContainer()
+                input = try row.decode(String.self)
+                github = try row.decode([String].self)
+                // 有意和 GitHub 不一样的，原因写在生成脚本里
+                ours = try row.decodeIfPresent([String].self)
+            }
         }
+        /// 整篇切好块再认，表格、标题里的也看得到
+        func addresses(_ text: String) -> [(shown: String, url: String)] {
+            var index = ParagraphIndex(text: text)
+            let ns = text as NSString
+            var all: [(String, String)] = [], at = 0
+            while at < ns.length {
+                let range = ns.paragraphRange(for: NSRange(location: at, length: 0))
+                for span in index.parsedParagraph(text: ns.substring(with: range), at: range.location).spans {
+                    guard case .autolink(let url) = span.kind, url.hasPrefix("http://www") else { continue }
+                    all.append(((ns.substring(with: range) as NSString).substring(with: span.contentRange), url))
+                }
+                at = NSMaxRange(range)
+            }
+            return all
+        }
+        let cases = try fixture("www-cases", as: [Case].self)
+        XCTAssertGreaterThan(cases.count, 1000)
+        let wrong = cases.filter { c in addresses(c.input).map(\.shown) != (c.ours ?? c.github).map { c.input.contains("\\|") ? $0.replacingOccurrences(of: "|", with: "\\|") : $0 } }
+        XCTAssertTrue(wrong.isEmpty, "\(cases.count)条里有\(wrong.count)条不对\n" + wrong.prefix(12).map {
+            "「\($0.input)」应为\($0.ours ?? $0.github)，现在\(addresses($0.input).map(\.shown))"
+        }.joined(separator: "\n"))
+        // 长按打开、拷贝的地址补上协议；表格里的竖线照格子里的写
+        XCTAssertEqual(addresses("甲 www.a.com/b 乙").map(\.url), ["http://www.a.com/b"])
+        XCTAssertEqual(addresses("| 甲 |\n| --- |\n| www.a.com/a\\|b |").map(\.url), ["http://www.a.com/a|b"])
+        XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("看 **www.a.com**，~完~"), "看 <strong><a href=\"http://www.a.com\">www.a.com</a></strong>，<del>完</del>")
     }
 
     func testFormatBarCombinations() throws {

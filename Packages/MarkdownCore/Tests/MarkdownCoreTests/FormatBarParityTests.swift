@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 格式栏加粗、斜体、划掉的正好是选中的字。对不对不问格式栏自己用的扫描器：插之前、插之后各拿预览的 markdown-it 渲染一遍，一个字一个字地比。
-// 预览照 GitHub 的口径，再换回 markdown-it 原来的口径（CommonMark 0.31）比一遍。
+// 预览照 GitHub 的口径，再拿强调换回 markdown-it 原来那几条规则的（CommonMark 0.31）比一遍。
 #if canImport(JavaScriptCore)
 import XCTest
 @testable import MarkdownCore
@@ -26,10 +26,16 @@ final class FormatBarParityTests: XCTestCase {
     /// 文稿里不是 ASCII 的字每个只出现一次，渲染以后也认得出哪个是选中的。
     private static let compare = #"""
     (presses) => {
-      const { md } = MDLinks, styles = { strong: 1, b: 1, em: 2, i: 2, del: 4, s: 4, strike: 4 };
-      const states = [md.inline.State, Object.getPrototypeOf(md.inline.State)];
+      const { md, createMarkdown } = MDLinks, styles = { strong: 1, b: 1, em: 2, i: 2, del: 4, s: 4, strike: 4 };
+      const commonMark = createMarkdown(), original = new md.constructor().inline;
+      commonMark.inline.State = original.State;
+      for (const [key, names] of [['ruler', ['strikethrough', 'emphasis']], ['ruler2', ['balance_pairs', 'strikethrough', 'emphasis']]]) {
+        for (const name of names) commonMark.inline[key].at(name, original[key].__rules__.find((rule) => rule.name === name).fn);
+        commonMark.inline[key].enable(names);
+      }
+      if (commonMark.renderInline('甲**¥1**乙 ~丙~ ~~丁~~') !== '甲**¥1**乙 ~丙~ <s>丁</s>') throw new Error('没有换回 CommonMark 0.31');
       // 显示出来的样子：一个字一项，带着样式；别的块、链接也各占一项
-      const shown = (source) => md.parse(source, {}).flatMap((token) => {
+      const shown = (parser, source) => parser.parse(source, {}).flatMap((token) => {
         if (token.type !== 'inline') return [[`${token.type} ${token.tag} ${token.content}`, 0]];
         const items = [], open = { 1: 0, 2: 0, 4: 0 };
         const add = (text, more = 0) => { for (const word of text) items.push([word, more + (open[1] && 1) + (open[2] && 2) + (open[4] && 4)]); };
@@ -45,10 +51,9 @@ final class FormatBarParityTests: XCTestCase {
         return items;
       });
       return JSON.stringify(presses.map(({ before, after, selected, bit }) => {
-        const answers = states.map((State) => {
-          md.inline.State = State;
+        const answers = [md, commonMark].map((parser) => {
           const isUnique = (word) => word.length === 1 && word > '\x7F';
-          const old = shown(before), chosen = old.filter(([word]) => isUnique(word) && selected.includes(word)), views = after.map(shown);
+          const old = shown(parser, before), chosen = old.filter(([word]) => isUnique(word) && selected.includes(word)), views = after.map((source) => shown(parser, source));
           const right = views.map((now) => chosen.length > 0 && now.length === old.length && old.every(([word, style], i) => {
             const styled = style | bit;
             if (now[i][0] !== word) return false;
@@ -170,8 +175,8 @@ final class FormatBarParityTests: XCTestCase {
                 }) { found.append(found.last! + step * mark.utf16.count) }
                 return found
             }
-            return reach(letters[0], ["**", "~~", "*", "`", "<b>", "</b>", "[", "\\"], -1).flatMap { start in
-                reach(letters[letters.count - 1] + 1, ["**", "~~", "*", "`", "<b>", "</b>", "](u)"], 1).map { end in
+            return reach(letters[0], ["**", "~~", "~", "*", "`", "<b>", "</b>", "[", "\\"], -1).flatMap { start in
+                reach(letters[letters.count - 1] + 1, ["**", "~~", "~", "*", "`", "<b>", "</b>", "](u)"], 1).map { end in
                     wrapped(NSRange(location: start, length: end - start), "<\(press.marker.htmlTag)>", "</\(press.marker.htmlTag)>")
                 }
             }
@@ -206,10 +211,11 @@ final class FormatBarParityTests: XCTestCase {
             case 11..<14: return mark
             case 14..<17: return "**"
             case 17, 18: return "*"
-            case 19, 20: return "~~"
+            case 19: return "~~"
+            case 20: return "~"
             // 标点挨着标记，中间是字：最容易失效的写法
-            case 21, 22: return ["**", "*", "~~"].randomElement(using: &random).map { $0 + mark + letter + $0 }!
-            case 23: return ["**", "*", "~~", "`"].randomElement(using: &random).map { $0 + letter + $0 }!
+            case 21, 22: return ["**", "*", "~~", "~"].randomElement(using: &random).map { $0 + mark + letter + $0 }!
+            case 23: return ["**", "*", "~~", "~", "`"].randomElement(using: &random).map { $0 + letter + $0 }!
             case 24: return " "
             case 25: return "a"
             case 26: return "[\(letter)](u)"

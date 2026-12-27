@@ -3,8 +3,9 @@
  * Copyright (c) 2026 Mr. Drinking.
  * Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
  */
-// `*`、`_`、`~~` 能不能开合，照 GitHub 判定，和编辑区的 MarkdownCore.EmphasisRules 同一口径。
-// markdown-it 照 CommonMark 0.31，把 ¥、℃、→ 这类符号也算标点，`价格**¥100**元` 在它那里是失效的，GitHub 上是粗体。
+// `*`、`_`、`~`、`~~` 能不能开合、和哪一个配对，照 GitHub 的 cmark-gfm，和编辑区的 MarkdownCore（EmphasisRules、InlineParser）同一口径。
+// markdown-it 照 CommonMark 0.31，有三处不一样：¥、℃、→ 这类符号也算标点，`价格**¥100**元` 在它那里是失效的；单个的 `~` 不算；
+// `*` 和 `**` 紧挨着混写时，偶尔配到别的上面去。所以判断和配对都换掉，只留它的记号。
 
 // GitHub 当标点、当空白的字，写成十六进制区间。标点表和 EmphasisRules.swift 里的一字不差，空白在那边按系统类别判断，结果相同；
 // 两边都拿 GitHub 的真实结果核对（scripts/gen-github-fixtures.mjs 生成的 punctuation.json）。GitHub 的标点表停在旧版 Unicode，不能换成 \p{P}。
@@ -34,6 +35,9 @@ function codePoints(table) {
 const punctuation = codePoints(PUNCTUATION);
 const whitespace = codePoints(WHITESPACE);
 
+/** 正文里的网址到这个字为止：中文标点、全角符号、特殊的空白。ASCII 的另外判断。 */
+export const endsAddress = (code) => code > 0x7F && (punctuation.has(code) || whitespace.has(code) || (code >= 0xFF00 && code <= 0xFFEF));
+
 export function githubEmphasis(md) {
   // markdown-it 的判断写死在 scanDelims 里，换 utils 没用。State 挂在每个实例上，换成子类只管这一个实例。
   // 升级 markdown-it 以后这里若不再起作用，test/emphasis.test.mjs 会失败
@@ -45,10 +49,10 @@ export function githubEmphasis(md) {
       let end = start;
       while (src[end] === marker) end += 1;
       const length = end - start;
-      // GitHub 上只有两个连着的 ~ 是删除线，三个以上照原样显示。单个的在 markdown-it 里走不到这里
-      if (marker === '~' && length !== 2) return { can_open: false, can_close: false, length };
+      // 一个、两个连着的 ~ 是删除线，三个以上照原样显示
+      if (marker === '~' && length > 2) return { can_open: false, can_close: false, length };
 
-      // 看紧挨着的字。GitHub 扫 `*`、`_` 时当 ~ 不存在，再往外看一个；扫 ~~ 时照常看。到头了算空白
+      // 看紧挨着的字。GitHub 扫 `*`、`_` 时当 ~ 不存在，再往外看一个；扫 ~ 时照常看。到头了算空白
       let left = start;
       let right = end;
       if (marker !== '~') {
@@ -68,4 +72,83 @@ export function githubEmphasis(md) {
       };
     }
   };
+
+  md.inline.ruler.at('strikethrough', readRun);
+  md.inline.ruler.at('emphasis', readRun);
+  md.inline.ruler2.at('balance_pairs', (state) => {
+    pairRuns(state.tokens, state.delimiters);
+    // 链接文字里的自成一份，不和外面的配对
+    for (const meta of state.tokens_meta) if (meta?.delimiters) pairRuns(state.tokens, meta.delimiters);
+  });
+  md.inline.ruler2.disable(['strikethrough', 'emphasis']);
+}
+
+// 一串标记：`*`、`_` 一个字一个记号，`~` 整串一个记号。配上以后再改成开头、结尾，没配上的就是字
+function readRun(state, silent) {
+  const marker = state.src[state.pos];
+  if (silent || (marker !== '*' && marker !== '_' && marker !== '~')) return false;
+  const { can_open: opens, can_close: closes, length } = state.scanDelims(state.pos, marker !== '_');
+  state.pos += length;
+  if (!opens && !closes) {
+    state.pending += marker.repeat(length);
+    return true;
+  }
+  const pieces = marker === '~' ? [marker.repeat(length)] : Array(length).fill(marker);
+  for (const content of pieces) state.push('text', '', 0).content = content;
+  const to = state.tokens.length;
+  // 还没用掉的记号是 from 到 to
+  state.delimiters.push({ marker, length, opens, closes, from: to - pieces.length, to });
+  return true;
+}
+
+function turnInto(tokens, open, close, type, tag, markup) {
+  Object.assign(tokens[open], { type: `${type}_open`, tag, nesting: 1, markup, content: '' });
+  Object.assign(tokens[close], { type: `${type}_close`, tag, nesting: -1, markup, content: '' });
+}
+
+// 从左往右，每个能收尾的往回找最近一个配得上的开头（cmark-gfm 的 process_emphasis）。编辑区的 processEmphasis 是同一套，改一边就改另一边
+function pairRuns(tokens, runs) {
+  const openers = [];
+  // 往回找过、没找到的，下次不再往前找，不然会慢成平方。GitHub 按「标记、串长除以 3 的余数」记，不看这一串能不能也当开头；
+  // CommonMark 0.31 分开记，配对因此不同
+  const searched = new Map();
+  runs.forEach((closer, index) => {
+    while (closer.closes && closer.from < closer.to) {
+      const key = closer.marker + (closer.length % 3);
+      const bottom = searched.get(key) ?? 0;
+      let at = openers.length - 1;
+      while (at >= 0 && openers[at].index >= bottom && !matches(openers[at].run, closer)) at -= 1;
+      if (at < 0 || openers[at].index < bottom) {
+        searched.set(key, index);
+        break;
+      }
+      const opener = openers[at].run;
+      // 夹在中间没配上的都不算了
+      openers.length = at + 1;
+      if (closer.marker === '~') {
+        // 一头一个、一头两个的不成对，两头都不再算
+        if (opener.length === closer.length) turnInto(tokens, opener.from, closer.from, 's', 's', '~'.repeat(closer.length));
+        opener.to = opener.from;
+        closer.from = closer.to;
+      } else {
+        const isStrong = opener.to - opener.from >= 2 && closer.to - closer.from >= 2;
+        if (isStrong) {
+          turnInto(tokens, opener.to - 2, closer.from + 1, 'strong', 'strong', closer.marker.repeat(2));
+          tokens[opener.to - 1].content = tokens[closer.from].content = '';
+        } else {
+          turnInto(tokens, opener.to - 1, closer.from, 'em', 'em', closer.marker);
+        }
+        opener.to -= isStrong ? 2 : 1;
+        closer.from += isStrong ? 2 : 1;
+      }
+      if (opener.from === opener.to) openers.pop();
+    }
+    if (closer.opens && closer.from < closer.to) openers.push({ index, run: closer });
+  });
+}
+
+function matches(opener, closer) {
+  if (opener.marker !== closer.marker) return false;
+  // 两头里有一头开合都行时，长度加起来不能是 3 的倍数，除非各自都是
+  return !(opener.closes || closer.opens) || closer.length % 3 === 0 || (opener.length + closer.length) % 3 !== 0;
 }

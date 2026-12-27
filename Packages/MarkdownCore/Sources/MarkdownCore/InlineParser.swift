@@ -4,7 +4,7 @@
 
 // 手写轻量 GFM 行内扫描器（ADR-002）。一行是什么块由 BlockParser 定，这里只管里面的强调、代码、链接。
 // 坐标一律是 UTF-16 偏移（NSRange），与 NSTextStorage、NSString 保持一致。
-// 强调照 EmphasisRules 的 GitHub 口径，和预览一致；格式栏插标记之前，另拿 CommonMark 0.31 的口径也扫一遍。
+// 强调、`www.` 开头的网址照 GitHub 的 cmark-gfm，和预览一致；格式栏插标记之前，另拿 CommonMark 0.31 的口径也扫一遍。
 
 import Foundation
 
@@ -152,12 +152,13 @@ public enum InlineParser {
     }
 
     /// `pieces` 是一个块里的字，一行一截，行首的 `>`、缩进已经去掉。交回的坐标是 `units` 里的；跨行的，中间那些行首也算在区间里。
-    /// 强调的开合照 `rule`。编辑区一律照 GitHub，和预览的 `Web/Preview/src/emphasis.mjs` 一致。
+    /// 强调的开合、配对照 `rule`。编辑区一律照 GitHub，和预览的 `Web/Preview/src/emphasis.mjs` 一致。
+    /// `isExcerpt` 是说这个块太长，`pieces` 只是其中几行。
     static func spans(
-        in units: [UInt16], pieces: some Collection<Piece>, syntax: Syntax = .markdown, rule: PunctuationRule = .spec029
+        in units: [UInt16], pieces: some Collection<Piece>, syntax: Syntax = .markdown, rule: PunctuationRule = .spec029, isExcerpt: Bool = false
     ) -> [InlineSpan] {
         let table = ScalarTable(units, pieces: pieces, readsEscapedPipes: syntax == .tableCell)
-        var scanner = Scanner(table: table, syntax: syntax, rule: rule)
+        var scanner = Scanner(table: table, syntax: syntax, rule: rule, isExcerpt: isExcerpt)
         return scanner.scan()
     }
 
@@ -230,11 +231,14 @@ public enum InlineParser {
 
     private struct DelimiterRun {
         let scalar: Unicode.Scalar
-        let originalCount: Int
+        /// 一开始有几个。后面的 `start`、`end` 是还没用掉的。
+        let length: Int
         var start: Int
         var end: Int
         let canOpen: Bool
         let canClose: Bool
+        /// 要在同一行里才配得上的，在第几行；不用管的都是 0。
+        let line: Int
         var remaining: Int { end - start }
     }
 
@@ -259,8 +263,11 @@ public enum InlineParser {
         let table: ScalarTable
         let syntax: Syntax
         let rule: PunctuationRule
+        let isExcerpt: Bool
         let start = 0
         let end: Int
+        /// 末尾的空白不算，到哪儿为止。
+        let contentEnd: Int
 
         var spans: [InlineSpan] = []
         var delimiters: [DelimiterRun] = []
@@ -269,13 +276,16 @@ public enum InlineParser {
         /// 最后一个 `\)`、`\]` 在哪儿，没有是 -1。头一次用到才找。
         private var lastBackslashed: [Unicode.Scalar: Int] = [:]
 
-        init(table: ScalarTable, syntax: Syntax, rule: PunctuationRule) {
-            (self.table, self.syntax, self.rule, end) = (table, syntax, rule, table.count)
+        init(table: ScalarTable, syntax: Syntax, rule: PunctuationRule, isExcerpt: Bool) {
+            (self.table, self.syntax, self.rule, self.isExcerpt, end) = (table, syntax, rule, isExcerpt, table.count)
+            contentEnd = table.scalars.lastIndex { !isASCIISpace($0) }.map { $0 + 1 } ?? 0
         }
 
         mutating func scan() -> [InlineSpan] {
             let s = table.scalars
             var i = start
+            // 数到哪儿了，前面有几个换行。只有几行的时候才数
+            var counted = (index: start, lines: 0)
 
             while i < end {
                 let ch = s[i]
@@ -404,7 +414,8 @@ public enum InlineParser {
                     var runEnd = i
                     while runEnd < end && s[runEnd] == ch { runEnd += 1 }
                     let runLen = runEnd - i
-                    if ch != "~" || runLen == 2 {
+                    // GitHub 上一个 `~` 也是删除线，别的软件多半只认两个；三个以上都不是
+                    if ch != "~" || runLen == 2 || runLen == 1 && rule == .spec029 {
                         let sees = { EmphasisRules.sees($0, from: ch, rule: rule) }
                         let before = s[start..<i].last(where: sees)
                         let after = s[runEnd..<end].first(where: sees)
@@ -420,13 +431,20 @@ public enum InlineParser {
                             canClose = right
                         }
                         if canOpen || canClose {
+                            // 夹在字中间的 `~` 既能开又能合，和谁配对要从块的开头数起。只有其中几行时数不准，每行各数各的就互相矛盾，
+                            // 所以只在同一行里配
+                            if isExcerpt, ch == "~", runLen == 1 {
+                                counted.lines += s[counted.index..<i].count { $0 == "\n" }
+                                counted.index = i
+                            }
                             delimiters.append(DelimiterRun(
                                 scalar: ch,
-                                originalCount: runLen,
+                                length: runLen,
                                 start: i,
                                 end: runEnd,
                                 canOpen: canOpen,
-                                canClose: canClose
+                                canClose: canClose,
+                                line: isExcerpt && ch == "~" && runLen == 1 ? counted.lines : 0
                             ))
                         }
                     }
@@ -434,8 +452,8 @@ public enum InlineParser {
                     continue
                 }
 
-                // 7. 裸网址自动链接（与预览的 markdown-it linkify 保持一致，方便编辑菜单「打开链接」）
-                if (ch == "h" || ch == "H"), let bare = parseBareURL(from: i) {
+                // 7. 裸网址自动链接（与预览保持一致，方便编辑菜单「打开链接」）
+                if let bare = ch == "h" || ch == "H" ? parseBareURL(from: i) : ch == "w" ? parseWWW(from: i) : nil {
                     spans.append(bare.span)
                     i = bare.nextIndex
                     continue
@@ -958,49 +976,90 @@ public enum InlineParser {
                 return nil
             }
             var j = index + schemeLen
-            var openParens = 0, openBrackets = 0
+            // 还没合上的括号
+            var open: [(closer: Unicode.Scalar, index: Int)] = []
             while j < end {
                 let c = s[j]
                 if c == " " || c == "\t" || c == "\n" || c == "\r" || c == "<" || c == ">" || c == "\"" || c == "'" {
                     break
                 }
-                // 中文标点或全角字符通常不是裸网址正文
-                if c.value >= 0x3000 && c.value <= 0x303F { break }
-                if c.value >= 0xFF00 && c.value <= 0xFFEF { break }
-                if c == "(" { openParens += 1 }
-                if c == ")" {
-                    if openParens == 0 { break }
-                    openParens -= 1
-                }
-                // 方括号也要成对：`[https://a.com](b.md)` 里的网址到 `]` 为止（同预览）
-                if c == "[" { openBrackets += 1 }
-                if c == "]" {
-                    if openBrackets == 0 { break }
-                    openBrackets -= 1
+                if EmphasisRules.endsAddress(c) { break }
+                // 圆括号、方括号要成对：`[https://a.com](b.md)` 里的网址到 `]` 为止（同预览）
+                if c == "(" || c == "[" { open.append((c == "(" ? ")" : "]", j)) }
+                if c == ")" || c == "]" {
+                    guard let pair = open.lastIndex(where: { $0.closer == c }) else { break }
+                    open.remove(at: pair)
                 }
                 j += 1
             }
-            // 去掉末尾常见的句末标点
-            while j > index + schemeLen {
-                let last = s[j - 1]
-                if last == "." || last == "," || last == ";" || last == ":" || last == "!" || last == "?" {
-                    j -= 1
-                } else {
-                    break
-                }
-            }
+            if let first = open.first { j = first.index }
+            // 去掉末尾常见的句末标点，和正文的标记：`**https://a.com/b**`
+            while j > index + schemeLen, ".,;:!?*_~".unicodeScalars.contains(s[j - 1]) { j -= 1 }
             guard j > index + schemeLen else { return nil }
             let url = table.string(index, j)
             guard url.contains(".") else { return nil }
-            let range = table.range(index, j)
-            let span = InlineSpan(
+            return (bareLink(url, index, j), j)
+        }
+
+        private func bareLink(_ url: String, _ from: Int, _ to: Int) -> InlineSpan {
+            let range = table.range(from, to)
+            return InlineSpan(
                 kind: .autolink(url: url),
                 wholeRange: range,
                 openMarkerRange: NSRange(location: range.location, length: 0),
                 contentRange: range,
                 closeMarkerRange: NSRange(location: NSMaxRange(range), length: 0)
             )
-            return (span, j)
+        }
+
+        /// `www.` 开头的网址，照 GitHub 的 cmark-gfm。预览的 `Web/Preview/src/bare-links.mjs` 是同一套，改一边就改另一边。
+        private func parseWWW(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
+            let s = table.scalars, prefix = 4
+            // 还开着的方括号里不认，成不成链接都一样
+            guard brackets.isEmpty, index + prefix < end, s[index + 1] == "w", s[index + 2] == "w", s[index + 3] == "." else { return nil }
+            guard index == start || isASCIISpace(s[index - 1]) || "*_~(".unicodeScalars.contains(s[index - 1]) else { return nil }
+            let end = contentEnd
+
+            // 域名：一直看到头一个不能写在域名里的字。最后两节里不能有下划线，节数很多的除外；整段的末一个字不看
+            var dots = 0, underscores = (0, 0), i = index + 1
+            while i < end - 1 {
+                if s[i] == "\\", i < end - 2 { i += 1 }
+                if s[i] == "_" {
+                    underscores.1 += 1
+                } else if s[i] == "." {
+                    underscores = (underscores.1, 0)
+                    dots += 1
+                } else if s[i] != "-", !isASCIIAlpha(s[i]), !isASCIIDigit(s[i]) {
+                    break
+                }
+                i += 1
+            }
+            guard dots > 0, dots > 10 || underscores == (0, 0) else { return nil }
+
+            // 后面一直算到空白或 `<`。GitHub 连中文标点也算进去，点开是错的，这里到标点为止
+            var to = index + prefix, opening = 0, closing = 0
+            while to < end, !isASCIISpace(s[to]), s[to] != "<", !EmphasisRules.endsAddress(s[to]) {
+                if s[to] == "(" { opening += 1 }
+                if s[to] == ")" { closing += 1 }
+                to += 1
+            }
+            // 末尾的标点、多出来的右括号、`&amp;` 这样的都不算
+            trimming: while true {
+                switch s[to - 1] {
+                case ")" where closing > opening:
+                    closing -= 1
+                case ";":
+                    var name = to - 2
+                    while isASCIIAlpha(s[name]) { name -= 1 }
+                    if name < to - 2, s[name] == "&" { to = name + 1 }
+                case "?", "!", ".", ",", ":", "*", "_", "~", "'", "\"":
+                    break
+                default:
+                    break trimming
+                }
+                to -= 1
+            }
+            return (bareLink("http://" + table.string(index, to), index, to), to)
         }
 
         private struct OpenerBottomKey: Hashable {
@@ -1009,99 +1068,58 @@ public enum InlineParser {
             let canOpen: Bool
         }
 
+        /// 从左往右，每个能收尾的往回找最近一个配得上的开头（cmark-gfm 的 process_emphasis）。
+        /// 预览的 `Web/Preview/src/emphasis.mjs`（`pairRuns`）是同一套，改一边就改另一边。
         private mutating func processEmphasis(from stackBottom: Int) {
-            guard stackBottom < delimiters.count else { return }
-
-            // CommonMark 规范的 openers_bottom 剪枝表，防止无匹配闭合定界符退化为 O(N²)
-            var openersBottom: [OpenerBottomKey: Int] = [:]
-            var closerIdx = stackBottom
-            while closerIdx < delimiters.count {
-                guard delimiters[closerIdx].canClose && delimiters[closerIdx].remaining > 0 else {
-                    closerIdx += 1
-                    continue
-                }
-
-                let closer = delimiters[closerIdx]
-                let closerChar = closer.scalar
-                let bottomKey = OpenerBottomKey(
-                    scalar: closerChar.value,
-                    mod3: closer.originalCount % 3,
-                    canOpen: closer.canOpen
-                )
-                let minOpener = max(stackBottom, (openersBottom[bottomKey] ?? (stackBottom - 1)) + 1)
-                var openerIdx = closerIdx - 1
-                var foundOpener: Int?
-
-                while openerIdx >= minOpener {
-                    let opener = delimiters[openerIdx]
-                    if opener.canOpen && opener.remaining > 0 && opener.scalar == closerChar {
-                        // CommonMark Rule of 3（* 与 _）
-                        if closerChar != "~" {
-                            let eitherBoth = (opener.canOpen && opener.canClose) || (closer.canOpen && closer.canClose)
-                            if eitherBoth
-                                && (opener.originalCount + closer.originalCount) % 3 == 0
-                                && !(opener.originalCount % 3 == 0 && closer.originalCount % 3 == 0)
-                            {
-                                openerIdx -= 1
-                                continue
-                            }
-                        }
-                        foundOpener = openerIdx
+            // 往回找过、没找到的，下次不再往前找，不然会慢成平方
+            var searched: [OpenerBottomKey: Int] = [:]
+            var openers: [Int] = []
+            for index in stackBottom..<max(stackBottom, delimiters.count) {
+                while delimiters[index].canClose, delimiters[index].remaining > 0 {
+                    let closer = delimiters[index]
+                    // GitHub 不分这一串能不能也当开头，CommonMark 0.31 分开记，配对因此不同
+                    let key = OpenerBottomKey(scalar: closer.scalar.value, mod3: closer.length % 3, canOpen: rule == .spec031 && closer.canOpen)
+                    let bottom = searched[key] ?? stackBottom
+                    guard let at = openers.lastIndex(where: { $0 < bottom || Self.matches(delimiters[$0], closer) }), openers[at] >= bottom else {
+                        searched[key] = index
                         break
                     }
-                    openerIdx -= 1
-                }
-
-                guard let matchOpenerIdx = foundOpener else {
-                    openersBottom[bottomKey] = closerIdx - 1
-                    if !delimiters[closerIdx].canOpen {
-                        delimiters[closerIdx].end = delimiters[closerIdx].start
+                    let openerIndex = openers[at], opener = delimiters[openerIndex]
+                    // 夹在中间没配上的都不算了
+                    openers.removeSubrange((at + 1)...)
+                    guard closer.scalar != "~" || opener.length == closer.length else {
+                        // 一头一个、一头两个的不成对，两头都不再算
+                        openers.removeLast()
+                        delimiters[index].start = closer.end
+                        break
                     }
-                    closerIdx += 1
-                    continue
-                }
-
-                let opener = delimiters[matchOpenerIdx]
-                let useCount: Int
-                let kind: InlineSpanKind
-                if closerChar == "~" {
-                    useCount = 2
-                    kind = .strikethrough
-                } else if opener.remaining >= 2 && closer.remaining >= 2 {
-                    useCount = 2
-                    kind = .strong
-                } else {
-                    useCount = 1
-                    kind = .emphasis
-                }
-
-                let openMarkerStart = opener.end - useCount
-                let openMarkerEnd = opener.end
-                let closeMarkerStart = closer.start
-                let closeMarkerEnd = closer.start + useCount
-
-                spans.append(InlineSpan(
-                    kind: kind,
-                    wholeRange: table.range(openMarkerStart, closeMarkerEnd),
-                    openMarkerRange: table.range(openMarkerStart, openMarkerEnd),
-                    contentRange: table.range(openMarkerEnd, closeMarkerStart),
-                    closeMarkerRange: table.range(closeMarkerStart, closeMarkerEnd)
-                ))
-
-                delimiters[matchOpenerIdx].end -= useCount
-                delimiters[closerIdx].start += useCount
-
-                // 清除夹在开闭之间的未配对定界符，避免产生交叉强调
-                if matchOpenerIdx + 1 < closerIdx {
-                    for mid in (matchOpenerIdx + 1)..<closerIdx {
-                        delimiters[mid].end = delimiters[mid].start
+                    let kind: InlineSpanKind, used: Int
+                    if closer.scalar == "~" {
+                        (kind, used) = (.strikethrough, closer.length)
+                    } else if opener.remaining >= 2, closer.remaining >= 2 {
+                        (kind, used) = (.strong, 2)
+                    } else {
+                        (kind, used) = (.emphasis, 1)
                     }
+                    spans.append(InlineSpan(
+                        kind: kind,
+                        wholeRange: table.range(opener.end - used, closer.start + used),
+                        openMarkerRange: table.range(opener.end - used, opener.end),
+                        contentRange: table.range(opener.end, closer.start),
+                        closeMarkerRange: table.range(closer.start, closer.start + used)
+                    ))
+                    delimiters[openerIndex].end -= used
+                    delimiters[index].start += used
+                    if delimiters[openerIndex].remaining == 0 { openers.removeLast() }
                 }
-
-                if delimiters[closerIdx].remaining == 0 {
-                    closerIdx += 1
-                }
+                if delimiters[index].canOpen, delimiters[index].remaining > 0 { openers.append(index) }
             }
+        }
+
+        private static func matches(_ opener: DelimiterRun, _ closer: DelimiterRun) -> Bool {
+            guard opener.scalar == closer.scalar, opener.line == closer.line else { return false }
+            // 两头里有一头开合都行时，长度加起来不能是 3 的倍数，除非各自都是
+            return !(opener.canClose || closer.canOpen) || closer.length % 3 == 0 || (opener.length + closer.length) % 3 != 0
         }
     }
 
@@ -1109,6 +1127,10 @@ public enum InlineParser {
 
     private static func isASCIIAlpha(_ scalar: Unicode.Scalar) -> Bool {
         (scalar.value >= 0x41 && scalar.value <= 0x5A) || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+    }
+
+    private static func isASCIISpace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == " " || (0x09...0x0D).contains(scalar.value)
     }
 
     private static func isASCIIDigit(_ scalar: Unicode.Scalar) -> Bool {

@@ -111,15 +111,20 @@ public enum FormatToggle {
 
     /// 去掉这一层的标记，选中的还是那几个字。
     private static func removing(_ span: InlineSpan, selection: NSRange, in text: ParagraphIndex.Structure) -> FormatEdit {
-        let content = span.contentRange, shift = span.openMarkerRange.length
+        let content = span.contentRange
+        // `3~5天，返工6~10天`、`~/a，~/b` 里的 `~` 是正文，删掉意思就变了：前面加反斜杠，字一个不少
+        let isText = span.openMarkerRange.length == 1 && span.kind == .strikethrough && [span.openMarkerRange, span.closeMarkerRange].contains { mark in
+            [mark.location - 1, NSMaxRange(mark)].contains { text.units.indices.contains($0) && (0x2F...0x39).contains(text.units[$0]) }
+        }
+        let mark = isText ? "\\~" : "", shift = span.openMarkerRange.length - mark.utf16.count
         let start = min(max(selection.location, content.location), NSMaxRange(content))
         let end = min(max(NSMaxRange(selection), content.location), NSMaxRange(content))
         var kept = NSRange(location: start - shift, length: end - start)
         // 选中的只有标记，去掉以后就选中里面的字
-        if selection.length > 0, kept.length == 0 { kept = NSRange(location: span.wholeRange.location, length: content.length) }
+        if selection.length > 0, kept.length == 0 { kept = NSRange(location: content.location - shift, length: content.length) }
         return FormatEdit(
             replaceRange: span.wholeRange,
-            replacement: String(decoding: text.units[content.location..<NSMaxRange(content)], as: UTF16.self),
+            replacement: mark + String(decoding: text.units[content.location..<NSMaxRange(content)], as: UTF16.self) + mark,
             newSelection: kept
         )
     }
@@ -133,13 +138,16 @@ public enum FormatToggle {
         private let kind: Block.Kind
         private let pieces: Range<Int>
         private let start: Int
+        /// 块太长，`pieces` 只是其中几行。
+        private let isExcerpt: Bool
         /// 现在是什么样，两种口径各一份。两种都要对：插出来的放到别的 Markdown 软件里也认。
         private let before: [(rule: PunctuationRule, looks: [Look])]
 
         init(_ text: ParagraphIndex.Structure, _ line: Int, _ kind: Block.Kind) {
             let pieces = text.pieces(around: line)
             (self.text, self.line, self.kind, self.pieces, start) = (text, line, kind, pieces, text.document.pieces[pieces.lowerBound].start)
-            before = [.spec029, .spec031].map { ($0, looks(kind, text.document.pieces[pieces], in: text.units, rule: $0)) }
+            isExcerpt = text.isExcerpt(around: line)
+            before = [.spec029, .spec031].map { [isExcerpt] in ($0, looks(kind, text.document.pieces[pieces], in: text.units, rule: $0, isExcerpt: isExcerpt)) }
         }
 
         /// 从头一个字到末一个字，两头的标记去掉。全是标记时没有。
@@ -158,11 +166,14 @@ public enum FormatToggle {
             var starts = [seen.location], ends = [NSMaxRange(seen)]
             while starts.count < 4, let next = markers.first(where: { NSMaxRange($0) == starts.last }) { starts.append(next.location) }
             while ends.count < 4, let next = markers.first(where: { $0.location == ends.last }) { ends.append(NSMaxRange(next)) }
+            // `<strong>www.a.com` 在 GitHub 上不是链接，前面得有空格：把空格也圈进来
+            if seen.location > start, text.units[seen.location - 1] == 0x20, text.units[seen.location...].starts(with: "www.".utf16) { starts.append(seen.location - 1) }
             let places = starts.flatMap { start in ends.map { NSRange(location: start, length: $0 - start) } }
             func isCrossed(_ place: NSRange) -> Bool {
                 spans.contains {
+                    // 裸网址没有标记，后面紧跟着的中文也算在里面，不看
                     let shared = NSIntersectionRange($0.wholeRange, place)
-                    return shared.length > 0 && shared != $0.wholeRange && NSIntersectionRange($0.contentRange, place) != place
+                    return $0.openMarkerRange.length > 0 && shared.length > 0 && shared != $0.wholeRange && NSIntersectionRange($0.contentRange, place) != place
                 }
             }
             return places.filter { !isCrossed($0) } + places.filter(isCrossed)
@@ -181,7 +192,7 @@ public enum FormatToggle {
             return before.allSatisfy { rule, before in
                 let styled = before[inside].map { $0.isMarker ? $0 : $0.union(.of(marker)) }
                 let expected = before[..<inside.lowerBound] + mark(open) + styled + mark(close) + before[inside.upperBound...]
-                let after = looks(kind, document.pieces[pieces], in: units, rule: rule)
+                let after = looks(kind, document.pieces[pieces], in: units, rule: rule, isExcerpt: isExcerpt)
                 return after == expected || open != marker.rawValue && zip(after, expected).allSatisfy { $0.isMarker || !$1.isMarker && $0.isSuperset(of: $1) }
             }
         }
@@ -216,9 +227,9 @@ public enum FormatToggle {
     }
 
     /// 这几截字，从头一截的开头到末一截的末尾，一个字一个。
-    private static func looks(_ kind: Block.Kind, _ pieces: ArraySlice<Piece>, in units: [UInt16], rule: PunctuationRule) -> [Look] {
+    private static func looks(_ kind: Block.Kind, _ pieces: ArraySlice<Piece>, in units: [UInt16], rule: PunctuationRule, isExcerpt: Bool) -> [Look] {
         guard let start = pieces.first?.start, let end = pieces.last?.end else { return [] }
-        let spans = ParagraphIndex.Structure.inlineSpans(kind, pieces, in: units, rule: rule) ?? []
+        let spans = ParagraphIndex.Structure.inlineSpans(kind, pieces, in: units, rule: rule, isExcerpt: isExcerpt) ?? []
         var looks = [Look](repeating: [], count: end - start), painted: [UInt16: Int] = [:]
         for span in spans {
             // 同一种样式套着许多层时，涂过的不重涂

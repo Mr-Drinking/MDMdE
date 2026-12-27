@@ -154,8 +154,8 @@ final class BlockParityTests: XCTestCase {
       const visit = (tokens) => {
         for (const token of tokens) {
           if (token.type === 'inline') { visit(token.children); continue; }
-          const end = /^(strong|em|s)_close$/.exec(token.type);
-          if (/^(strong|em|s)_open$/.test(token.type)) { found.push([token.tag, '']); open.push(found.at(-1)); continue; }
+          const end = /^(strong|em|s|link)_close$/.exec(token.type);
+          if (/^(strong|em|s|link)_open$/.test(token.type)) { found.push([token.tag, '']); open.push(found.at(-1)); continue; }
           if (end) { open.pop(); continue; }
           const words = ['softbreak', 'hardbreak'].includes(token.type) ? '\n' : token.type === 'html_inline' ? '' : token.content;
           if (token.type === 'code_inline') found.push(['code', words.replace(/\n/g, ' ')]);
@@ -185,6 +185,7 @@ final class BlockParityTests: XCTestCase {
                 case .strikethrough: tag = "s"
                 case .codeSpan: tag = "code"
                 case .mathSpan: tag = "math"
+                case .autolink: tag = "a"
                 default: continue
                 }
                 // 标记、标签、转义用的反斜杠不是字
@@ -195,6 +196,8 @@ final class BlockParityTests: XCTestCase {
                 for offset in span.contentRange.location..<NSMaxRange(span.contentRange) where !marks.contains(where: { NSLocationInRange(offset, $0) }) {
                     words += String(decoding: [line.character(at: offset)], as: UTF16.self)
                 }
+                // 网址本来就没有标记，也不跨行
+                if tag == "a" { found.append((tag, words)); continue }
                 let item: Int
                 if span.openMarkerRange.length == 0, let index = continued.popFirst() {
                     item = index
@@ -226,7 +229,7 @@ final class BlockParityTests: XCTestCase {
 
     /// 随机拼的，只用两边都认得一样的写法。重放一篇：MDMDE_EMPHASIS_SEED=种子；改篇数：MDMDE_EMPHASIS_SEQUENCES=n。
     func testRandomEmphasis() throws {
-        let words = ["**", "**", "*", "~~", "`", "$x$", "甲", "乙", "“丙”", "a", " ", " ", "，", "\\*", "\\|", "|", "|"]
+        let words = ["**", "**", "*", "~~", "~", "`", "$x$", " www.a", " https://a.com/b", "[", "]", "甲", "乙", "“丙”", "a", " ", " ", "，", "\\*", "\\|", "|", "|"]
         let starts = ["", "", "", "> ", "> ", "- ", "  ", "| ", "# ", "    "], rows = ["|-|-|", "| - |", "===", "", "", "> "]
         try check(SequenceRun.seeds("EMPHASIS").map { seed in
             var random = SeededGenerator(seed: seed)

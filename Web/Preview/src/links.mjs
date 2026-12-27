@@ -242,5 +242,6 @@ function analyze(text) {
   return { links, anchors, headings };
 }
 
-// md 只给 MarkdownCore 的测试用：编辑区的块级解析（BlockParser.swift）是照它移植的，拿它的结果逐块对（BlockParityTests）
-globalThis.MDLinks = { analyze: (markdown) => JSON.stringify(analyze(markdown)), md };
+// md、createMarkdown 只给 MarkdownCore 的测试用。编辑区的块级解析（BlockParser.swift）是照 md 移植的，拿它的结果逐块对（BlockParityTests）；
+// 格式栏的结果还要拿另建的一份，换回 markdown-it 原来的强调规则来对（FormatBarParityTests）
+globalThis.MDLinks = { analyze: (markdown) => JSON.stringify(analyze(markdown)), md, createMarkdown };

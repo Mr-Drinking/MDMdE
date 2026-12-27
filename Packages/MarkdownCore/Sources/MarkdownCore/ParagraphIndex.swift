@@ -434,7 +434,7 @@ extension ParagraphIndex.Structure {
         // 一路滚下来不改字，看过的都会留着
         if scans.count >= 1000 { scans.removeAll(keepingCapacity: true) }
         let pieces = document.pieces[pieces(around: line)]
-        guard let spans = Self.inlineSpans(block.kind, pieces, in: units) else { return Scan() }
+        guard let spans = Self.inlineSpans(block.kind, pieces, in: units, isExcerpt: isLong) else { return Scan() }
         var scan = Scan(spans: spans)
         var furthest = 0
         scan.furthest = scan.spans.map { furthest = max(furthest, NSMaxRange($0.wholeRange)); return furthest }
@@ -454,13 +454,19 @@ extension ParagraphIndex.Structure {
     /// `line` 行所在的那一块里的强调、代码、链接，坐标是原文的，跨行的不切开。
     func inlineSpans(around line: Int, rule: PunctuationRule = .spec029) -> [InlineSpan] {
         guard leaves[line] >= 0 else { return [] }
-        return Self.inlineSpans(document.blocks[leaves[line]].kind, document.pieces[pieces(around: line)], in: units, rule: rule) ?? []
+        return Self.inlineSpans(document.blocks[leaves[line]].kind, document.pieces[pieces(around: line)], in: units, rule: rule, isExcerpt: isExcerpt(around: line)) ?? []
     }
 
+    /// `line` 行所在的那一块太长，`pieces(around:)` 只是其中几行。
+    func isExcerpt(around line: Int) -> Bool { Self.isLong(document.blocks[leaves[line]], in: document) }
+
     /// 这几截字里的强调、代码、链接。表格一格一格地扫，别的合起来扫。代码、分隔线这些里面没有行内写法的，交回 nil。
-    static func inlineSpans(_ kind: Block.Kind, _ pieces: ArraySlice<Piece>, in units: [UInt16], rule: PunctuationRule = .spec029) -> [InlineSpan]? {
+    /// `isExcerpt` 是说块太长，这只是其中几行。
+    static func inlineSpans(
+        _ kind: Block.Kind, _ pieces: ArraySlice<Piece>, in units: [UInt16], rule: PunctuationRule = .spec029, isExcerpt: Bool = false
+    ) -> [InlineSpan]? {
         switch kind {
-        case .paragraph, .heading, .underlinedHeading: InlineParser.spans(in: units, pieces: pieces, rule: rule)
+        case .paragraph, .heading, .underlinedHeading: InlineParser.spans(in: units, pieces: pieces, rule: rule, isExcerpt: isExcerpt)
         case .tableRow: pieces.flatMap { InlineParser.spans(in: units, pieces: CollectionOfOne($0), syntax: .tableCell, rule: rule) }
         case .html: InlineParser.spans(in: units, pieces: pieces, syntax: .html, rule: rule)
         case .reference: InlineParser.spans(in: units, pieces: pieces, syntax: .addresses, rule: rule)

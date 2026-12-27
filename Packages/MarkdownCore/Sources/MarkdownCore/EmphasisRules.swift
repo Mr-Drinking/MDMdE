@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 一串 `*`、`_`、`~~` 能不能开、能不能合。
+// 一串 `*`、`_`、`~`、`~~` 能不能开、能不能合。
 //
 // 规则出处：CommonMark 规范「Emphasis and strong emphasis」一节的 left-flanking / right-flanking 定义。
 // 哪些字算标点有两种口径，见 PunctuationRule。编辑区（InlineParser）和预览（Web/Preview/src/emphasis.mjs）都照 GitHub 的那种，
@@ -22,11 +22,11 @@ public enum InlineMarker: String, CaseIterable, Sendable {
     }
 }
 
-/// 判断开合的两种口径，主要差在哪些字算标点。
+/// 判断开合、配对的两种口径，主要差在哪些字算标点。
 public enum PunctuationRule: Sendable {
-    /// CommonMark 0.31：Unicode 一般类别 P 与 S，¥、℃ 这类符号也算。只有格式栏用，别的 Markdown 软件里也要生效
+    /// CommonMark 0.31：Unicode 一般类别 P 与 S，¥、℃ 这类符号也算；删除线只认 `~~`。只有格式栏用，别的 Markdown 软件里也要生效
     case spec031
-    /// GitHub 的实际判定（cmark-gfm，照 CommonMark 0.29）：标点是写死的一张表，¥、℃ 不算；扫 `*`、`_` 时当 `~` 不存在
+    /// GitHub 的实际判定（cmark-gfm，照 CommonMark 0.29）：标点是写死的一张表，¥、℃ 不算；一个 `~` 也是删除线；扫 `*`、`_` 时当 `~` 不存在
     case spec029
 }
 
@@ -78,8 +78,13 @@ public enum EmphasisRules {
         }
     }
 
+    /// 正文里的网址到这个字为止：中文标点、全角符号、特殊的空白。ASCII 的另外判断。
+    static func endsAddress(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.value > 0x7F && (githubPunctuation.contains(scalar.value) || isWhitespace(scalar) || (0xFF00...0xFFEF).contains(scalar.value))
+    }
+
     /// 判断一串定界符的开合时，看不看得见旁边这个字；看不见的跳过，再往外看一个。
-    /// GitHub 扫 `*`、`_` 时当 `~` 不存在，扫 `~~` 时照常看。
+    /// GitHub 扫 `*`、`_` 时当 `~` 不存在，扫 `~` 时照常看。
     static func sees(_ scalar: Unicode.Scalar, from marker: Unicode.Scalar, rule: PunctuationRule) -> Bool {
         rule == .spec031 || marker == "~" || scalar != "~"
     }

@@ -8,11 +8,18 @@
 
 - 预览是一个随包分发的网页：markdown-it加插件、MathJax、Mermaid、highlight.js、DOMPurify、github-markdown-css，渲染不联网。许可证见[ADR-009](009-license/dependencies.md)。
 - 不用原生渲染：Mermaid需要浏览器的DOM；现有的原生渲染库都不支持内联HTML与脚注。
-- **加粗、斜体、删除线能否生效照GitHub**，不照markdown-it。markdown-it照CommonMark 0.31，把¥、℃、→这类符号也算标点，`价格**¥100**元`在它那里显示星号，GitHub上是粗体。`src/emphasis.mjs`换掉它的判断，编辑区的`MarkdownCore.EmphasisRules`是同一套：
+- **加粗、斜体、删除线能否生效照GitHub**，不照markdown-it。GitHub用的是cmark-gfm，停在CommonMark 0.29；markdown-it照0.31，把¥、℃、→这类符号也算标点，`价格**¥100**元`在它那里显示星号，GitHub上是粗体。`src/emphasis.mjs`换掉它的判断和配对，编辑区的`MarkdownCore`（`EmphasisRules`、`InlineParser`）是同一套：
   - 哪些字算标点是写死的一张表。GitHub的表停在旧版Unicode，后来新加的标点它不认，用系统或正则的`\p{P}`都对不上。
-  - 扫`*`、`_`时当旁边的`~`不存在，扫`~~`时照常看：`中**~~重点~~**中`生效，`中~~**“重点”**~~中`里的`**`不生效。三个以上连着的`~`不是删除线。
-  - 对照用例由`scripts/gen-github-fixtures.mjs`向GitHub的接口取，编辑区和预览的测试共用。已知和GitHub不一样的列在脚本的`DIFFERENT`里：单个`~`，GitHub当删除线，我们原样显示；随机串里有一条，开头结尾的配对不一样。
-- **编辑区切块是照这里移植的**（`MarkdownCore.BlockParser`，[ADR-002](002-semantic-styling.md)）。升级markdown-it、改了`src/markdown.mjs`里块的认法，重新生成产物以后跑`BlockParityTests`，不过就跟着改。`links.js`为此多交出一个`MDLinks.md`，只给测试用。
+  - 扫`*`、`_`时当旁边的`~`不存在，扫`~`时照常看：`中**~~重点~~**中`生效，`中~~**“重点”**~~中`里的`**`不生效。
+  - 单个的`~`也是删除线（作者定）：`工期3~5天，返工6~10天`会划掉「5天，返工6」，要原样显示就写成`\~`。一头一个、一头两个的不成对；三个以上连着的不是删除线。
+  - 往回找开头时，找过没找到的下次不再往前找。GitHub记这一笔时不分「这一串能不能也当开头」，0.31分开记，`*`和`**`紧挨着混写时配对因此不同。
+  - 对照用例由`scripts/gen-github-fixtures.mjs`向GitHub的接口取，编辑区和预览的测试共用。有意和GitHub不一样的列在脚本的`DIFFERENT`里。
+- **`www.`开头的网址变成链接，照GitHub**（作者定）：前面得是行首、空格，或者`*`、`_`、`~`、`(`，还开着的方括号里不算；末尾的标点、多出来的右括号不算。`src/bare-links.mjs`和编辑区的`InlineParser`是同一套。
+  - 和GitHub不同的一处：网址后面紧跟着中文标点时到标点为止，GitHub连后面的正文一起算进地址。
+  - `http://`、`https://`开头的由linkify-it认，也到中文标点、全角符号为止；末尾的`*`、`_`、`~`和露出来的标点留给正文：`~~见 https://a.com/b.~~`。编辑区停在同一个字上，只有域名后面直接跟着符号的（`https://a.com**后`）和预览不一样。
+  - `//a.com`这样没有协议的不算，和GitHub一样。
+- **`> [!NOTE] 标题`画成带标题的提示块**（作者定），GitHub和编辑区当普通引用。
+- **编辑区切块是照这里移植的**（`MarkdownCore.BlockParser`，[ADR-002](002-semantic-styling.md)）。升级markdown-it、改了`src/markdown.mjs`里块的认法，重新生成产物以后跑`BlockParityTests`，不过就跟着改。`links.js`多交出`MDLinks.md`、`MDLinks.createMarkdown`，只给测试用，后一个是格式栏的测试拿来换回markdown-it原来的强调规则的。
 - **YAML头只认已闭合的**，规则见ADR-002「贴齐GitHub」。
 - 滚动同步用「块级元素带源码行号、相邻标记之间插值」的做法。并排时哪一边带哪一边见[ADR-006](006-main-ui-tabs.md#预览与编辑区)。
 - **样子照GitHub的Preview页**（作者定）：标题、颜色、代码、引用、表格用github-markdown-css原样的，不往编辑区或系统的样子靠，只换一两样会两头都不像。

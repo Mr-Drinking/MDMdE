@@ -1143,7 +1143,7 @@ const { styled } = await import('../../../scripts/gen-github-fixtures.mjs');
 const styledCases = Object.values(JSON.parse(fs.readFileSync(
   new URL('../../../Packages/MarkdownCore/Tests/MarkdownCoreTests/Fixtures/styled-cases.json', import.meta.url), 'utf8'))).flat();
 const styledHtml = await page.evaluate((texts) => texts.map((text) => window.MDPreview.toHtml(text)), styledCases.map(([input]) => input));
-assert.deepEqual(styledHtml.map((html) => styled(html).trimEnd()), styledCases.map(([, github, ours]) => ours ?? github));
+assert.deepEqual(styledHtml.map((html) => styled(html).trimEnd()), styledCases.map(([, github]) => github));
 report.强调对照 = styledCases.length;
 assert.equal(analyzeLinks('# ¥_甲_ 乙\n').anchors[0].id, '_甲_-乙', '¥不算标点，后面的_开不了，留在标题里');
 

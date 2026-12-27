@@ -9,6 +9,7 @@ import MarkdownIt from 'markdown-it';
 import footnote from 'markdown-it-footnote';
 import taskLists from 'markdown-it-task-lists';
 import alertsPlugin from 'markdown-it-github-alerts';
+import { bareLinks } from './bare-links.mjs';
 import { githubEmphasis } from './emphasis.mjs';
 
 const pick = (m) => (m && m.default) || m;
@@ -261,6 +262,7 @@ function mathPlugin(md) {
 export function createMarkdown(options) {
   return new MarkdownIt({ html: true, linkify: true, ...options })
     .use(githubEmphasis)
+    .use(bareLinks)
     .use(footnote)
     .use(taskLists, { enabled: false, label: false })
     .use(frontMatterPlugin)

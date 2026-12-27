@@ -302,7 +302,7 @@ private struct TabOverviewGrid: View {
         var frame = cells.frame(at: index, count: count, in: size)
         guard frame.contains(point) else { return nil }
         frame.size.height = frame.width / metrics.aspectRatio
-        let tab = model.tabs[index], cornerRadius = TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape)
+        let tab = model.tabs[index], cornerRadius = TabOverviewCard.cornerRadius
         let renderer = ImageRenderer(content: OverviewImage(
             picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark), virtualWidth: metrics.virtualWidth
         )
@@ -416,21 +416,19 @@ struct TabOverviewCard: View {
 
     @Environment(WindowModel.self) private var model
 
-    static func cornerRadius(isLandscape: Bool) -> CGFloat {
-        isLandscape ? 16 : 22
-    }
+    /// 照 Safari（iOS 27.3 模拟器量的，手机、iPad、横竖屏都一样）。和右上角「×」的圆底同心：圆底半径 11，离两边各 4。
+    static let cornerRadius: CGFloat = 15
 
     private var spacing: CGFloat { isLandscape ? 6 : 8 }
 
     private func close() { model.closeTab(tab.id) }
 
     var body: some View {
-        let cornerRadius = Self.cornerRadius(isLandscape: isLandscape)
-        let liftShape = TabOverviewLiftShape(aspectRatio: aspectRatio, cornerRadius: cornerRadius)
+        let liftShape = TabOverviewLiftShape(aspectRatio: aspectRatio, cornerRadius: Self.cornerRadius)
         // 名称画在长按菜单的外面，长按时留在原地（照 Safari）。里面留着它的空位，按在名称上也出菜单
         ZStack(alignment: .top) {
             VStack(spacing: spacing) {
-                thumbnail(cornerRadius: cornerRadius)
+                thumbnail
                     .opacity(drag == nil ? 1 : 0)
                     // 抬着的画面就是它，当场换，不淡
                     .animation(nil, value: drag == nil)
@@ -471,8 +469,8 @@ struct TabOverviewCard: View {
         withAnimation(.overviewClose) { model.placeTab(tab.id, at: index + offset) }
     }
 
-    private func thumbnail(cornerRadius: CGFloat) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    private var thumbnail: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         return ZStack(alignment: .topTrailing) {
             OverviewImage(picture: picture, virtualWidth: virtualWidth)
                 // 滑过去补位的途中读出了正文，换上来的字要跟着卡片走，不能先到终点等着
@@ -505,7 +503,7 @@ struct TabOverviewCard: View {
         }
         // 框画在「×」上面：「×」贴着角，压在上面会把选中的蓝框盖掉一截
         .overlay {
-            OverviewCardBorder(isSelected: isSelected, cornerRadius: cornerRadius).overviewSlot(overview, of: tab.id).allowsHitTesting(false)
+            OverviewCardBorder(isSelected: isSelected, cornerRadius: Self.cornerRadius).overviewSlot(overview, of: tab.id).allowsHitTesting(false)
         }
     }
 

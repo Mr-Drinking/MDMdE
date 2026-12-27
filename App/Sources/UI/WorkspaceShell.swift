@@ -704,7 +704,7 @@ private struct TabDetailWorkspace: View {
                     ForEach(model.tabs) { tab in
                         OverviewFlightView(
                             overview: overview, tab: tab.id, flight: overview.flight(of: tab.id), stage: stage,
-                            cardRadius: TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape), isClosable: model.tabs.count > 1
+                            cardRadius: TabOverviewCard.cornerRadius, isClosable: model.tabs.count > 1
                         ) { OverviewImage(picture: model.overviewPicture(of: tab, isDark: colorScheme == .dark), virtualWidth: metrics.virtualWidth) }
                     }
                 }
@@ -1096,7 +1096,7 @@ private struct OverviewPageLayer<Page: View, Chrome: View>: View {
         let metrics = OverviewGridMetrics(stage: stage, isRegularWidth: sizeClass == .regular, usesSidebar: usesSidebar)
         return OverviewPageCard(
             overview: overview, stage: stage,
-            cardRadius: TabOverviewCard.cornerRadius(isLandscape: metrics.isLandscape),
+            cardRadius: TabOverviewCard.cornerRadius,
             isClosable: model.tabs.count > 1 || tab.currentPage != .startPage,
             isPageDrawn: model.canUncoverPage
         ) {

@@ -41,9 +41,9 @@ public enum AssetFolderRules {
     ) -> String? {
         let name = FileNameCollisionRules.normalizedNFC(raw)
         guard !name.isEmpty,
-              !name.hasPrefix("."),
-              !name.contains("/"),
-              !name.contains(":"),
+              !WorkspacePath.isDotName(name),
+              !name.hasScalar("/"),
+              !name.hasScalar(":"),
               !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
         else { return nil }
         if forbiddingReservedRootNames && !FileTreeCreateRules.isValidAppRootFolderName(name) {
@@ -60,7 +60,7 @@ public enum AssetFolderRules {
         preferredName: String,
         existingFolderName: (_ levelsUp: Int) -> String?
     ) -> (levelsUp: Int, folderName: String, needsCreate: Bool) {
-        let top = max(documentPath.split(separator: "/").count - 2, 0)
+        let top = max(WorkspacePath.components(of: documentPath).count - 2, 0)
         let order = placement == .nearest ? Array(0...top) : Array((0...top).reversed())
         for level in order {
             if let existing = existingFolderName(level) {

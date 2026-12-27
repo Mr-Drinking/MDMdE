@@ -23,9 +23,11 @@ public struct AddressInput: Equatable, Sendable {
     public init(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for (prefix, place) in Self.prefixes {
-            guard let head = text.range(of: prefix, options: [.anchored, .caseInsensitive, .widthInsensitive]) else { continue }
+            // 按 Unicode 标量数，理由见 `WorkspacePath.components`；全角的冒号、斜杠也是一个
+            let length = prefix.unicodeScalars.count, head = String(text.unicodeScalars.prefix(length))
+            guard head.compare(prefix, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame else { continue }
             self.place = place
-            path = String(text[head.upperBound...]).trimmingCharacters(in: .whitespaces)
+            path = String(text.unicodeScalars.dropFirst(length)).trimmingCharacters(in: .whitespaces)
             return
         }
         place = nil
@@ -36,10 +38,13 @@ public struct AddressInput: Equatable, Sendable {
     /// 路径只到 `#`、`?` 为止，百分号编码解开了。
     public init?(link: String) {
         let link = WorkspacePath.place(in: link)
-        guard let (prefix, place) = Self.prefixes.first(where: { link.hasPrefix($0.0) }) else { return nil }
-        self.place = place
-        let written = String(link.dropFirst(prefix.count))
-        path = LinkAddress.decoded(written)
+        for (prefix, place) in Self.prefixes {
+            guard let written = link.removing(prefix: prefix) else { continue }
+            self.place = place
+            path = LinkAddress.decoded(written)
+            return
+        }
+        return nil
     }
 
     /// 链接写的是不是斟酌自己的地址，开头写得差一点的也算。

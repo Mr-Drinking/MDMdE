@@ -477,8 +477,8 @@ final class WindowModel {
         } == true
         guard boundIsHoldingOldSession || !sessions.isBusy(path) else { return nil }
         // 会话里点的链接、出的提示交给这个窗口，保存失败进横幅。下面两种取法都把这三个回调登记到会话上（修复重构计划 3E-5）
-        let onOpenLink: (String, String, Bool?) -> Void = { [weak self] rawLink, fromPath, inNewTab in
-            self?.openMarkdownLink(rawLink, fromDocument: fromPath, inNewTab: inNewTab)
+        let onOpenLink: DocumentSession.OpenLink = { [weak self] rawLink, page, inNewTab in
+            self?.openMarkdownLink(rawLink, in: page, inNewTab: inNewTab)
         }
         let onShowToast: (String) -> Void = { [weak self] msg in
             self?.showToast(msg)

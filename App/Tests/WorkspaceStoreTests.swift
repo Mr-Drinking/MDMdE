@@ -433,6 +433,49 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(calls, 3)
     }
 
+    /// 名字以零宽连接符、单独的附标开头的，和路径里的 `/` 粘成一个字。照样列在自己的文件夹里，文件夹改名、移动、删除都带着它，图片也读得出。
+    func testNamesThatStickToTheSlash() async throws {
+        let model = try makeWindow(), store = model.store
+        let work = try await store.createFolder(at: .appDocumentsRoot, named: "库"), box = try await store.createFolder(in: work, named: "箱")
+        for mark in ["\u{200D}", "\u{301}", "\u{FE0F}"] {
+            let old = try await store.createFolder(in: work, named: "\(mark)旧"), name = "\(mark)稿.md", path = "\(old)/\(name)"
+            let folder = try XCTUnwrap(store.url(for: old))
+            try Data("[自己](./\(name))\n".utf8).write(to: folder.appending(path: name))
+            try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folder.appending(path: "\(mark)图.png"))
+            await store.rescanAllWorkspacesAsync()
+            XCTAssertEqual(store.children(of: old).map { Array(WorkspacePath.name(of: $0).utf8) }.sorted { $0.count < $1.count }, [Array(name.utf8), Array("\(mark)图.png".utf8)])
+            XCTAssertEqual(store.candidateFileAddress(for: path)?.lastPathComponent, name)
+
+            // 链接指得到自己；预览里的图片读得出
+            model.openFile(path)
+            let session = try await loadedSession(path, in: model)
+            model.openMarkdownLink("./\(name)", in: session, inNewTab: true)
+            XCTAssertEqual(model.currentDocument, path)
+            XCTAssertTrue(model.dialogs.all.isEmpty)
+            let handler = WorkspaceAssetSchemeHandler()
+            handler.workspaceRootURL = store.workspaceRootURL(forDocumentPath: path)
+            let base = try XCTUnwrap(URL(string: handler.baseURL(for: folder))), picture = LinkAddress.encoded("\(mark)图.png")
+            XCTAssertNotNil(handler.resolveAssetLocation(try XCTUnwrap(URL(string: picture, relativeTo: base)).absoluteURL), base.absoluteString)
+
+            // 文件夹改名、移动以前先存好里面开着的，没存的字跟着走
+            session.applyExternalBatchReplacement("没存的字\n")
+            model.rename(path: old, to: "\(mark)新")
+            let renamed = "\(work)/\(mark)新", moved = "\(box)/\(mark)新"
+            try await waitUntil { store.isFile("\(renamed)/\(name)") && model.currentDocument == "\(renamed)/\(name)" }
+            XCTAssertEqual(store.readTextFromDisk(at: "\(renamed)/\(name)"), "没存的字\n")
+            model.move(paths: [renamed], toFolder: box, policy: .keepBoth)
+            try await waitUntil { store.isFile("\(moved)/\(name)") && model.currentDocument == "\(moved)/\(name)" }
+            XCTAssertFalse(store.isFolder(old) || store.isFolder(renamed))
+            // 不能放进自己里面
+            model.cutFileTreeItem(box)
+            XCTAssertFalse(model.canPasteFileTreeItem(intoFolder: moved))
+            // 删掉文件夹，里面开着的标签页也走
+            model.pendingDeleteRequest = model.makeDeleteRequest([moved], permanently: true)
+            model.confirmDelete(try XCTUnwrap(model.pendingDeleteRequest))
+            try await waitUntil { !store.isFolder(moved) && !model.tabs.contains { $0.documentPath != nil } }
+        }
+    }
+
     func testCaseOnlyRenameAndCaseInsensitiveCreateCollision() async throws {
         let store = try makeWindow().store
         let root = try await store.createFolder(at: .appDocumentsRoot, named: "notes")

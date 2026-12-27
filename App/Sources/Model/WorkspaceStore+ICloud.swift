@@ -272,9 +272,8 @@ extension WorkspaceStore {
     /// 返回指定路径（文件或文件夹）下所有可发起「立即下载」的文件列表。
     func downloadableFiles(under path: String) -> [String] {
         if isFolder(path) {
-            let prefix = path + "/"
             return files.filter { child in
-                guard child.hasPrefix(prefix) else { return false }
+                guard PathIdentity.isStrictDescendant(child, of: path) else { return false }
                 let avail = fileAvailability(for: child)
                 return avail.canRequestDownload || avail.isMissingLocalContent
             }.sorted()
@@ -299,8 +298,7 @@ extension WorkspaceStore {
     /// 若 `path` 是文件夹且内部含未下载的云端文件，先按需并发下载到位（防止移动/拷贝文件夹把 `.icloud` 占位符当隐藏文件带走）。
     func ensureSubtreeDownloaded(under path: String) async throws {
         if isFolder(path) {
-            let prefix = path + "/"
-            let cloudDescendants = files.filter { $0.hasPrefix(prefix) && isCloudOnlyFile($0) }.sorted()
+            let cloudDescendants = files.filter { PathIdentity.isStrictDescendant($0, of: path) && isCloudOnlyFile($0) }.sorted()
             guard !cloudDescendants.isEmpty else { return }
             try await downloadPathsConcurrently(cloudDescendants, waitForCurrent: false)
             await rescan(touching: [.iCloud])

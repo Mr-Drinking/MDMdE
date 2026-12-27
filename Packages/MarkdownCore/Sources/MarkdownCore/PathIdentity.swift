@@ -67,8 +67,7 @@ public struct PathIdentity: Hashable, Codable, Sendable {
         let c = canonicalKey(for: candidate, caseSensitive: caseSensitive)
         let p = canonicalKey(for: prefix, caseSensitive: caseSensitive)
         guard !p.isEmpty else { return false }
-        if p == "/" { return c.hasPrefix("/") }
-        return c == p || c.hasPrefix(p + "/")
+        return c == p || isInside(c, p)
     }
 
     /// `candidate` 是否严格位于 `ancestor/` 之下（不包含 `ancestor` 自身）。
@@ -76,8 +75,12 @@ public struct PathIdentity: Hashable, Codable, Sendable {
         let c = canonicalKey(for: candidate, caseSensitive: caseSensitive)
         let a = canonicalKey(for: ancestor, caseSensitive: caseSensitive)
         guard !a.isEmpty else { return false }
-        if a == "/" { return c != "/" && c.hasPrefix("/") }
-        return c.hasPrefix(a + "/")
+        return c != a && isInside(c, a)
+    }
+
+    /// 两个都是规范化过的，写法一样字节就一样。按字节比，理由见 `WorkspacePath.components`。
+    private static func isInside(_ key: String, _ ancestor: String) -> Bool {
+        key.utf8.starts(with: (ancestor == "/" ? ancestor : ancestor + "/").utf8)
     }
 
     /// 按路径段将 `candidate` 中的 `oldPrefix` 替换为 `newPrefix`，保留后续各段原写法；不匹配返回 nil。
@@ -88,8 +91,8 @@ public struct PathIdentity: Hashable, Codable, Sendable {
         caseSensitive: Bool = true
     ) -> String? {
         guard !oldPrefix.isEmpty else { return nil }
-        let cParts = candidate.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        let pParts = oldPrefix.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        let cParts = WorkspacePath.components(of: candidate, omittingEmpty: false).map(String.init)
+        let pParts = WorkspacePath.components(of: oldPrefix, omittingEmpty: false).map(String.init)
         guard !pParts.isEmpty, cParts.count >= pParts.count else { return nil }
         for (a, b) in zip(cParts, pParts) {
             if !equals(a, b, caseSensitive: caseSensitive) { return nil }

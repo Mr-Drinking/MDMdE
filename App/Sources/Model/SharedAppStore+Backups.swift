@@ -99,7 +99,7 @@ extension SharedAppStore {
             let url = store.url(for: path) ?? draft.origin.url
             guard let session = sessions.session(
                 for: path, restoring: draft, fileURL: url, preferences: editorPreferences,
-                onOpenLink: { [weak win] in win?.openMarkdownLink($0, fromDocument: $1, inNewTab: $2) },
+                onOpenLink: { [weak win] in win?.openMarkdownLink($0, in: $1, inNewTab: $2) },
                 onShowToast: { [weak win] in win?.showToast($0) },
                 onSaveError: { [weak self] in self?.report($0) },
                 assetFolderSetting: { [store] in store.assetFolderSetting(forDocument: $0) },

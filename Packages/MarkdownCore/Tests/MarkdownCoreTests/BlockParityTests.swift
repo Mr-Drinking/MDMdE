@@ -269,7 +269,7 @@ enum RandomMarkdown {
         "####### 七", "===", "---", "--", "- - -", "***", "___", "...", "```", "```js", "``` a`b", "````", "~~~", "~~~~ x",
         "$$", "$$ x $$", "$$a$$ 后", "\\[", "\\]", "\\[ x \\]", "\\begin{align}", "\\end{align}", "\\begin{align*}", "\\begin{align} x \\end{align} 后", "\\begin{foo}",
         "<!--", "-->", "<!-- x -->", "# 注释里", "<div>", "</div>", "<div", "<b>", "<a href=\"x\">", "<a b=c/>", "<b> 后", "<script>", "</script>", "<pre>x</pre>", "<?x", "?>",
-        "<!DOCTYPE a>", "<![CDATA[", "]]>", "[a]: b", "[a]:", "b \"t\"", "[a]: <b c> \"t", "\"t\"", "[a]: b \"t\" x", "[a]: javascript:1", "[a\\]]: (x)", "[^b]: 注", "[^b]:", "[ ] 办",
+        "<!DOCTYPE a>", "<![CDATA[", "]]>", "[a]: b", "[a]:", "b \"t\"", "[a]: <b c> \"t", "\"t\"", "[a]: b \"t\" x", "[a]: javascript:1", "[a]: &#106;avascript:1", "[a]: JavaScript&colon;1", "[a]: <file\\:1>", "[a]: data&colon;image/png;1", "[a]: java&Tab;script:1", "[a\\]]: (x)", "[^b]: 注", "[^b]:", "[ ] 办",
         "1.", "甲  ", "\u{3000}字", "\\", "a\0b", "<b c=\0>", "😀 [!NOTE]", "字\u{2028}# 不分行", "字\u{85}字",
     ]
     static let ends = ["\n", "\n", "\n", "\n", "\n\n", "\r\n", "\r", " \n", "\t\n", ""]

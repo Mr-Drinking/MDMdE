@@ -28,12 +28,12 @@ extension WorkspaceStore {
     /// 逻辑路径在哪个根目录下面、往下各段叫什么。只推算，不看磁盘。
     private func diskPlace(of path: String) -> (root: URL, parts: [String])? {
         if let folder = workspace(named: WorkspacePath.workspace(of: path))?.rootURL {
-            return (folder, WorkspacePath.relative(path).split(separator: "/").map(String.init))
+            return (folder, WorkspacePath.components(of: WorkspacePath.relative(path)).map(String.init))
         }
         // 根散文件、新出现的整个文件夹还不在工作区表里。失效的外部挂载不能回落到本地同名目录。
         guard !WorkspacePath.isExternalScopePath(path) else { return nil }
         let root = WorkspacePath.isICloudContainerPath(path) ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
-        return root.map { ($0, WorkspacePath.stripScopePrefix(path).split(separator: "/").map(String.init)) }
+        return root.map { ($0, WorkspacePath.components(of: WorkspacePath.stripScopePrefix(path)).map(String.init)) }
     }
 
     /// 重扫前也要识别原址上的新文件，包括尚未下载的云端占位符。

@@ -201,7 +201,7 @@ struct MovePickerSheet: View {
             if model.store.url(for: folder) == nil { return false }
             if movingContainsGit && model.store.isInICloudWorkspace(folder) { return false }
             return !request.paths.contains { moving in
-                folder == moving || folder.hasPrefix(moving + "/") || WorkspacePath.parent(of: moving) == folder
+                folder == moving || PathIdentity.isStrictDescendant(folder, of: moving) || WorkspacePath.parent(of: moving) == folder
             }
         }
     }

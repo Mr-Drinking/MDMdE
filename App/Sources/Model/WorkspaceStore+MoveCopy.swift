@@ -75,7 +75,7 @@ extension WorkspaceStore {
 
         for item in contents {
             let name = item.lastPathComponent
-            if name.hasPrefix(".") {
+            if WorkspacePath.isDotName(name) {
                 let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
                 if values?.isSymbolicLink != true,
                    let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name)
@@ -314,7 +314,7 @@ extension WorkspaceStore {
                 FileOperation.current?.beginItem()
                 guard !isRootWorkspace(path),
                       destFolder != path,
-                      !destFolder.hasPrefix(path + "/"),
+                      !PathIdentity.isStrictDescendant(destFolder, of: path),
                       urlByLogicalPath[path] != nil
                 else { continue }
                 let srcURL: URL
@@ -441,7 +441,7 @@ extension WorkspaceStore {
             for path in paths {
                 FileOperation.current?.beginItem()
                 guard destFolder != path,
-                      !destFolder.hasPrefix(path + "/"),
+                      !PathIdentity.isStrictDescendant(destFolder, of: path),
                       urlByLogicalPath[path] != nil
                 else { continue }
                 let srcURL: URL

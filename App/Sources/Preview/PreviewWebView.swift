@@ -111,7 +111,7 @@ final class PreviewSchemeHandler: NSObject, WKURLSchemeHandler {
     private func resolve(_ url: URL) -> URL? {
         guard let resolvedDistRoot, url.scheme == Self.scheme, url.host() == "app" else { return nil }
         let rawPath = url.path(percentEncoded: false)
-        let parts = rawPath.split(separator: "/").map(String.init)
+        let parts = WorkspacePath.components(of: rawPath).map(String.init)
         guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
         guard WorkspaceStore.hasExactCasePath(relativeComponents: parts, under: resolvedDistRoot) else { return nil }
         let candidate = resolvedDistRoot.appending(path: parts.joined(separator: "/")).resolvingSymlinksInPath().standardizedFileURL
@@ -171,13 +171,8 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
         }
         let canonicalRoot = PreviewSchemeSupport.canonicalPath(of: resolvedRoot)
         let canonicalDoc = PreviewSchemeSupport.canonicalPath(of: resolvedDoc)
-        let rootPath = canonicalRoot.hasSuffix("/") ? canonicalRoot : canonicalRoot + "/"
-        if canonicalDoc == canonicalRoot || canonicalDoc + "/" == rootPath {
-            return Self.origin
-        }
-        let rel = String(canonicalDoc.dropFirst(rootPath.count))
-        let encoded = rel
-            .split(separator: "/")
+        let encoded = WorkspacePath.components(of: canonicalDoc)
+            .dropFirst(WorkspacePath.components(of: canonicalRoot).count)
             .compactMap { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) }
             .joined(separator: "/")
         return encoded.isEmpty ? Self.origin : "\(Self.origin)\(encoded)/"
@@ -232,7 +227,7 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 
         let rawPath = url.path(percentEncoded: false)
         var parts: [String] = []
-        for component in rawPath.split(separator: "/") {
+        for component in WorkspacePath.components(of: rawPath) {
             switch component {
             case ".":
                 continue
@@ -287,11 +282,7 @@ private enum PreviewSchemeSupport {
     }
 
     static func isPath(_ candidate: URL, insideRoot root: URL) -> Bool {
-        let c = canonicalPath(of: candidate)
-        let r = canonicalPath(of: root)
-        if c == r { return true }
-        let prefix = r.hasSuffix("/") ? r : r + "/"
-        return c.hasPrefix(prefix)
+        PathIdentity.matches(canonicalPath(of: candidate), prefix: canonicalPath(of: root))
     }
 
     @MainActor

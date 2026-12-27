@@ -423,8 +423,8 @@ public enum FavoriteEntries {
 
     /// `path` 等于 `prefix` 或在它下面时，交回下面那一截（等于时为空）；按规范身份比，交回的那一截保留 `path` 原来的写法。
     static func canonicalRemainder(of path: String, under prefix: String) -> String? {
-        let pathParts = path.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        let prefixParts = prefix.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let pathParts = WorkspacePath.components(of: path).map(String.init)
+        let prefixParts = WorkspacePath.components(of: prefix).map(String.init)
         guard !prefixParts.isEmpty, pathParts.count >= prefixParts.count else { return nil }
         for (a, b) in zip(pathParts, prefixParts)
         where FavoriteSyncKey.identity(ofCanonicalPath: a) != FavoriteSyncKey.identity(ofCanonicalPath: b) {

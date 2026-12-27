@@ -209,7 +209,7 @@ public enum RichTextHTMLRenderer {
                     && $0 != span
             }
             switch span.kind {
-            case .escape:
+            case .escape, .angledCode:
                 html += escapeHTML(ns.substring(with: span.contentRange))
             case .codeSpan, .mathSpan:
                 html += "<code>\(escapeHTML(ns.substring(with: span.contentRange)))</code>"

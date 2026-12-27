@@ -22,7 +22,7 @@ final class DocumentSession: DocumentSessionCore {
     }
 
     private struct WindowCallbacks {
-        let onOpenLink: (String, String, Bool?) -> Void
+        let onOpenLink: OpenLink
         let onShowToast: (String) -> Void
         let onSaveError: (SaveFailure) -> Void
     }
@@ -145,7 +145,7 @@ final class DocumentSession: DocumentSessionCore {
 
     func registerWindowHandlers(
         for windowID: UUID,
-        onOpenLink: @escaping (String, String, Bool?) -> Void,
+        onOpenLink: @escaping OpenLink,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (SaveFailure) -> Void
     ) {
@@ -164,12 +164,8 @@ final class DocumentSession: DocumentSessionCore {
         return windows.values.lazy.compactMap(\.callbacks).first
     }
 
-    private func notifyOpenLink(_ raw: String, from path: String, inNewTab: Bool?, preferredWindowID: UUID? = nil) {
-        if let callbacks = callbacks(preferring: preferredWindowID) {
-            callbacks.onOpenLink(raw, path, inNewTab)
-        } else {
-            onOpenLink(raw, path, inNewTab)
-        }
+    private func notifyOpenLink(_ raw: String, inNewTab: Bool?, preferredWindowID: UUID? = nil) {
+        (callbacks(preferring: preferredWindowID)?.onOpenLink ?? onOpenLink)(raw, self, inNewTab)
     }
 
     func notifyShowToast(_ message: String, preferredWindowID: UUID? = nil) {
@@ -188,8 +184,9 @@ final class DocumentSession: DocumentSessionCore {
     @ObservationIgnored private var isSyncingPeerController = false
     @ObservationIgnored private var fileAccess: SecurityScopedFileAccess?
     @ObservationIgnored private var defaultPreferences: EditorPreferences
-    /// 打开链接：第二个参数是当前文稿最新逻辑路径，第三个参数指定在不在新标签页打开（nil 按设置）
-    @ObservationIgnored private var onOpenLink: (String, String, Bool?) -> Void
+    /// 打开写在这一篇里的链接。第三个参数指定在不在新标签页打开（nil 按设置）
+    typealias OpenLink = (_ rawLink: String, _ page: DocumentSession, _ inNewTab: Bool?) -> Void
+    @ObservationIgnored private var onOpenLink: OpenLink
     @ObservationIgnored private var onShowToast: (String) -> Void
     @ObservationIgnored private var onSaveError: (SaveFailure) -> Void
     /// 所在根文件夹的附件设置（按当前逻辑路径动态查询）。
@@ -218,7 +215,7 @@ final class DocumentSession: DocumentSessionCore {
         cloudAccountCheck: (() -> ICloudAccountCheck)? = nil,
         cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)? = nil,
         preferences: EditorPreferences,
-        onOpenLink: @escaping (String, String, Bool?) -> Void,
+        onOpenLink: @escaping OpenLink,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
@@ -483,8 +480,7 @@ final class DocumentSession: DocumentSessionCore {
             self?.windows[windowID]?.scrollSync.userDidInteract(with: .editor)
         }
         controller.onOpenLink = { [weak self] raw, inNewTab in
-            guard let self else { return }
-            self.notifyOpenLink(raw, from: self.logicalPath, inNewTab: inNewTab, preferredWindowID: windowID)
+            self?.notifyOpenLink(raw, inNewTab: inNewTab, preferredWindowID: windowID)
         }
         controller.onShowToast = { [weak self] msg in
             self?.notifyShowToast(msg, preferredWindowID: windowID)

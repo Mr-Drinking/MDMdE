@@ -490,8 +490,14 @@ public enum FormatToggle {
 
     private static func isImage(_ span: InlineSpan) -> Bool { if case .link(_, isImage: true) = span.kind { true } else { false } }
 
-    /// 尖括号括着的 `<地址>`。
-    private static func isAngled(_ span: InlineSpan) -> Bool { if case .autolink = span.kind { span.openMarkerRange.length > 0 } else { false } }
+    /// 尖括号括着的 `<地址>`，和 `<local:MyControl/>` 这样的代码。
+    private static func isAngled(_ span: InlineSpan) -> Bool {
+        switch span.kind {
+        case .autolink: span.openMarkerRange.length > 0
+        case .angledCode: true
+        default: false
+        }
+    }
 
     /// 选中的这一段能不能套成链接的文字。链接不能套链接；代码、公式、图片、标签要整个在里面，粗体这些可以只有里面的字，不能带着一边的标记。
     private static func canBecomeLinkText(_ selected: NSRange, among spans: [InlineSpan]) -> Bool {

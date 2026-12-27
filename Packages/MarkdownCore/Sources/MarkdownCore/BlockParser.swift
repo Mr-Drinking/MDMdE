@@ -9,8 +9,8 @@
 //   · markdown-it-footnote 4.0.0 的 footnote_def；
 //   · 公式（mathBlock）、YAML 头（frontMatter）是预览自己的规则，照 Web/Preview/src/markdown.mjs，改一边就改另一边。
 // 函数、变量的名字和先后照着原来的写，升级时好逐行对。写法不一样的：只看码元，不建字符串；坐标是原文的 UTF-16 偏移，不先把 CRLF 换成 LF、
-// NUL 换成 U+FFFD（所以 NUL 不算控制字符）。结果会不一样的有两处，真实文稿很难碰到（docs/known-issues.md）：链接定义的地址里，转义和 HTML 实体
-// 不还原就判断是不是 `javascript:` 这类；HTML 标签里没加引号的属性值夹着全角空格时，不退回去重认。
+// NUL 换成 U+FFFD（所以 NUL 不算控制字符）。结果会不一样的有一处，真实文稿很难碰到（docs/known-issues.md）：
+// HTML 标签里没加引号的属性值夹着全角空格时，不退回去重认。
 // 和预览比对的是 BlockParityTests：拿仓库里的文稿、随机拼的文稿，跑预览的 links.js 逐块对。
 //
 // 以下是 markdown-it 的版权声明与许可证（MIT），markdown-it-footnote 的文字和它一样，只有年份不同
@@ -755,16 +755,13 @@ private struct StateBlock {
         return pos == start || level != 0 ? nil : (start, pos, pos)
     }
 
-    /// markdown-it 的 `validateLink`。
+    /// markdown-it 的 `validateLink`。转义和实体先解开：`&#106;avascript:` 也是 `javascript:`。
     private func isValidLink(_ start: Int, _ end: Int) -> Bool {
-        let (start, end) = trimmed(start, end, isJSSpace)
-        let isData = hasPrefix("data:", at: start, limit: end, ignoringCase: true)
-        guard isData || hasPrefix("javascript:", at: start, limit: end, ignoringCase: true)
-            || hasPrefix("vbscript:", at: start, limit: end, ignoringCase: true)
-            || hasPrefix("file:", at: start, limit: end, ignoringCase: true) else { return true }
-        return ["data:image/gif;", "data:image/png;", "data:image/jpeg;", "data:image/webp;"].contains {
-            hasPrefix($0, at: start, limit: end, ignoringCase: true)
-        }
+        let address = LinkAddress.unescaped(String(decoding: src[start..<end], as: UTF16.self)).utf16.drop(while: isJSSpace)
+        // 只看开头，最长的一种 16 个字
+        let head = String(decoding: Array(address.prefix(16)), as: UTF16.self).lowercased()
+        guard ["javascript:", "vbscript:", "file:", "data:"].contains(where: head.hasPrefix) else { return true }
+        return ["data:image/gif;", "data:image/png;", "data:image/jpeg;", "data:image/webp;"].contains(where: head.hasPrefix)
     }
 
     // MARK: HTML

@@ -40,7 +40,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
         windowID: UUID? = nil,
         fileURL: URL,
         preferences: EditorPreferences,
-        onOpenLink: @escaping (String, String, Bool?) -> Void,
+        onOpenLink: @escaping DocumentSession.OpenLink,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (DocumentSession.SaveFailure) -> Void,
         assetFolderSetting: @escaping (String) -> AssetFolderSetting?,

@@ -416,13 +416,13 @@ private struct DocumentSessionContentView: View {
     }
 
     private func previewSurface(leading: CGFloat, trailing: CGFloat) -> some View {
-        let windowID = model.windowID
+        let windowID = model.windowID, media = model.mediaFolders(of: session)
         var preview = GFMPreviewWebView(
             documentIdentity: ObjectIdentifier(session),
             markdown: { [session] in session.currentText },
             revision: session.textRevision,
-            workspaceRootURL: model.store.workspaceRootURL(forDocumentPath: path),
-            documentDirectoryURL: session.originalURL.deletingLastPathComponent(),
+            workspaceRootURL: media.root,
+            documentDirectoryURL: media.document,
             isICloudWorkspace: model.store.isInICloudWorkspace(path),
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             remoteMedia: model.remoteMedia,
@@ -442,7 +442,7 @@ private struct DocumentSessionContentView: View {
             usesOLEDBlack: model.editorPreferences.usesOLEDBlack,
             theme: model.editorPreferences.theme,
             onOpenLink: { href, inNewTab in
-                model.openMarkdownLink(href, fromDocument: path, inNewTab: inNewTab)
+                model.openMarkdownLink(href, in: session, inNewTab: inNewTab)
             },
             onScrollToLine: { line, readingLine in
                 if showsSplit {

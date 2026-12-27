@@ -314,7 +314,7 @@ public enum LinkCompletion {
     public static func items(
         for children: [String], folders: Set<String>, looseFiles: [String] = [], sectionTitle: String = "", at place: Place, in document: String
     ) -> [Item] {
-        let listed = children.filter { !WorkspacePath.name(of: $0).contains(":") && !isDependency($0) }.map { path in
+        let listed = children.filter { !WorkspacePath.name(of: $0).hasScalar(":") && !isDependency($0) }.map { path in
             let name = WorkspacePath.name(of: path), isFolder = folders.contains(path)
             return Item(
                 kind: isFolder ? .folder : .file, title: PathIdentity.nfc(name), source: nil,
@@ -333,14 +333,14 @@ public enum LinkCompletion {
     private static func isWorthListing(_ parent: String, from current: String, folders: Set<String>, looseFiles: [String]) -> Bool {
         let scope = WorkspacePath.displayScope(of: parent)
         return parent != WorkspacePath.logicalPath("", in: scope) || !looseFiles.isEmpty
-            || folders.contains { !$0.contains("/") && $0 != current && WorkspacePath.displayScope(of: $0) == scope }
+            || folders.contains { !$0.hasScalar("/") && $0 != current && WorkspacePath.displayScope(of: $0) == scope }
     }
 
-    private static func isDependency(_ path: String) -> Bool { path.split(separator: "/").contains("node_modules") }
+    private static func isDependency(_ path: String) -> Bool { WorkspacePath.components(of: path).contains("node_modules") }
 
     /// 从 `written` 这个文件夹回上一级，地址写成什么。`/` 上面不写。
     private static func parentAddress(of written: String) -> String? {
-        var parts = written.split(separator: "/", omittingEmptySubsequences: false).dropLast().map(String.init)
+        var parts = WorkspacePath.components(of: written, omittingEmpty: false).dropLast().map(String.init)
         // 写着名字的去掉名字，`./`、`../` 再往上写一层。全去掉了要留个 `./`，空的地址不列东西
         if let last = parts.last, !["", ".", ".."].contains(last) {
             parts.removeLast()
@@ -377,9 +377,9 @@ public enum LinkCompletion {
     /// 写了 `##` 时要看的别的 Markdown 文稿：同一个根文件夹里的，散文件看那一处的全部。
     /// 别的根文件夹里的也指得到，不列：一处有上万篇时，光标题就有几万个，读和筛都太慢。
     public static func nearbyDocuments(of document: String, in files: Set<String>) -> [String] {
-        let root = WorkspacePath.parent(of: document).isEmpty ? "" : WorkspacePath.workspace(of: document) + "/"
+        let root = WorkspacePath.parent(of: document).isEmpty ? nil : WorkspacePath.workspace(of: document)
         return files.filter { path in
-            path != document && path.hasPrefix(root) && WorkspacePath.isMarkdownFile(path) && !isDependency(path)
+            path != document && (root.map { PathIdentity.isStrictDescendant(path, of: $0) } ?? true) && WorkspacePath.isMarkdownFile(path) && !isDependency(path)
                 && LinkAddress.relativePath(from: document, to: path) != nil
         }
     }

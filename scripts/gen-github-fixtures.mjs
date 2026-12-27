@@ -71,6 +71,11 @@ const INLINE = [
   '图片 ![架构图](assets/arch.png "说明") 正文',
   '自动链接 <https://example.com/a> 与 <user@example.com>',
   '没有协议的 //a.com/b 和 //www.a.com',
+  // 尖括号里没加反引号的代码不是链接，里面的标记也不算
+  '控件 <local:MyControl/> 和 Vec<settings::Config>',
+  '**<xsl:*a*b>** 和 `<Settings:Key>`',
+  '<vm:Main.me/> www.a.com',
+  '<https:a.com> 与 <mailto:a@b.com>',
   // 删除线边界
   '~~有效删除~~',
   '~单波浪也是删除~',

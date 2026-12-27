@@ -162,7 +162,7 @@ extension WorkspaceStore {
         }
 
         // 支持直接建在本地或 iCloud 根目录的单段平铺散文件（如 `草稿.md`、`iCloud:草稿.md`）
-        if !fullPath.contains("/") {
+        if WorkspacePath.components(of: fullPath).count == 1 {
             // 外部文件夹外面没有地方放，去掉开头照着建会落到本地
             guard !WorkspacePath.isExternalScopePath(fullPath) else { throw CocoaError(.fileNoSuchFile) }
             let rawFileName = WorkspacePath.stripScopePrefix(fullPath)
@@ -195,7 +195,7 @@ extension WorkspaceStore {
             throw CocoaError(.fileNoSuchFile)
         }
         let rel = WorkspacePath.relative(fullPath)
-        let parts = rel.components(separatedBy: "/").map(FileNameCollisionRules.normalizedNFC)
+        let parts = WorkspacePath.components(of: rel, omittingEmpty: false).map { FileNameCollisionRules.normalizedNFC(String($0)) }
         guard !parts.isEmpty,
               parts.allSatisfy(FileTreeCreateRules.isValidItemName)
         else { throw CocoaError(.fileWriteInvalidFileName) }

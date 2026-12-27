@@ -487,7 +487,7 @@ extension WindowModel {
               store.isFile(item.path) || store.isFolder(item.path)
         else { return false }
         if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
-        if store.isFolder(item.path), destFolder == item.path || destFolder.hasPrefix(item.path + "/") {
+        if store.isFolder(item.path), destFolder == item.path || PathIdentity.isStrictDescendant(destFolder, of: item.path) {
             return false
         }
         if item.operation == .cut && WorkspacePath.parent(of: item.path) == destFolder { return false }

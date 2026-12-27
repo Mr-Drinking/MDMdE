@@ -438,6 +438,44 @@ final class SessionFreezeTests: XCTestCase {
         XCTAssertTrue(clean.canEdit)
     }
 
+    /// 换号以后留下的旧页认得出来：照它的路径去找，找到的是新账号里同名的。同一账号里断开的、冻结的，现在读不出账号的，都不算。
+    func testOldPageFromAnotherAccount() async throws {
+        let w = CloudWorld(account: accountA)
+        let cloud = try await w.open("云端稿"), deleted = try await w.open("云端删掉的"), local = try await w.open("本机稿", cloud: false)
+        for session in [cloud, deleted, local] {
+            session.applyExternalBatchReplacement("没存的字")
+            XCTAssertFalse(session.isFromAnotherAccount)
+        }
+        // 同一账号里原件被删了，照旧路径找到的还是自己的
+        deleted.detach(.deletedRemotely)
+        local.detach(.deletedRemotely)
+        XCTAssertFalse(deleted.isFromAnotherAccount || local.isFromAnotherAccount)
+
+        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [cloud.id])
+        // 关了又开、退出又登录同一个账号：容器代次换了，还是同一个人的
+        w.backupGeneration = UUID()
+        XCTAssertFalse(cloud.isFromAnotherAccount)
+        // 退出账号：不知道换成了谁
+        w.currentAccount = nil
+        XCTAssertFalse(cloud.isFromAnotherAccount || deleted.isFromAnotherAccount)
+        // 换了账号，重新载入以前（冻结着）、以后（断开了）都是
+        w.currentAccount = accountB
+        w.backupGeneration = UUID()
+        XCTAssertTrue(cloud.isFrozen && cloud.isFromAnotherAccount && deleted.isFromAnotherAccount)
+        XCTAssertFalse(local.isFromAnotherAccount)
+        _ = await w.pool.reloadFrozenICloudSessions(
+            expectedGeneration: 1, accountChanged: true, resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { true },
+            makeFreshDocument: { _, url in w.makeFresh(url) }
+        )
+        XCTAssertTrue(cloud.isDetached && cloud.isFromAnotherAccount)
+        // 在新账号里打开的同名那一篇是新账号自己的
+        let fresh = try await w.open("云端稿")
+        XCTAssertFalse(fresh.isFromAnotherAccount)
+        // 换回原来的账号，又是自己的了
+        w.currentAccount = accountA
+        XCTAssertFalse(cloud.isFromAnotherAccount)
+    }
+
     // 边界：已永久断开（外部删除/移走）的会话冻结后保持断开，绝不借冻结复活；冲突稿冻结后重载仍识别冲突
     func testDetachedSessionNeverRevivesViaFreezeAndConflictSurvivesFreeze() async throws {
         let w = CloudWorld(account: accountA)

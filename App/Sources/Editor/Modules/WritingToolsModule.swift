@@ -38,7 +38,7 @@ final class WritingToolsModule: EditorModule {
             for span in parsed.spans {
                 let locals: [NSRange]
                 switch span.kind {
-                case .codeSpan, .mathSpan, .htmlCode, .htmlKeyboard, .autolink:
+                case .codeSpan, .mathSpan, .htmlCode, .htmlKeyboard, .autolink, .angledCode:
                     locals = [span.wholeRange]
                 case .link:
                     locals = [span.openMarkerRange, span.closeMarkerRange]

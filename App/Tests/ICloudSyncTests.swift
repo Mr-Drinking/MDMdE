@@ -223,6 +223,8 @@ final class ICloudSyncTests: XCTestCase {
         try Data("placeholder-plist".utf8).write(to: placeholder)
         try Data("hidden".utf8).write(to: notesDir.appending(path: ".DS_Store"))
         try Data("hidden-placeholder".utf8).write(to: notesDir.appending(path: "..secret.icloud"))
+        // 名字以零宽连接符开头的，和占位符开头的点粘成一个字，也认得出
+        try Data("placeholder".utf8).write(to: notesDir.appending(path: ".\u{200D}粘着的.md.icloud"))
 
         let store = WorkspaceStore(
             defaults: env.defaults,
@@ -236,6 +238,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(store.syncStatus(for: "iCloud:随笔/待下载.md"), .notDownloaded)
         XCTAssertTrue(store.isCloudOnlyFile("iCloud:随笔/待下载.md"))
         XCTAssertEqual(store.placeholderURL(for: "iCloud:随笔/待下载.md")?.lastPathComponent, ".待下载.md.icloud")
+        XCTAssertTrue(store.isCloudOnlyFile("iCloud:随笔/\u{200D}粘着的.md"))
+        XCTAssertFalse(store.files.contains { $0.hasSuffix(".icloud") })
         // 未下载的占位符文件绝不能被当成普通文本读进全局搜索
         XCTAssertNil(store.readTextFromDisk(at: "iCloud:随笔/待下载.md"))
         // 同名校验必须识别占位符还原后的真实名字（不区分大小写）

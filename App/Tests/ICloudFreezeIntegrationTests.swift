@@ -69,6 +69,69 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: d.env.docsA.appending(path: "新.md").path))
     }
 
+    /// 换号以后留下的只读旧页，路径没变。里面指到 iCloud 里的链接不能打开、新建成新账号里同名的，两边的菜单、点按都一样；别的照常。
+    func testLinksInAnOldPageDoNotReachTheNewAccount() async throws {
+        let d = try await auditDevice()
+        for (root, text) in [(d.env.docsA, "甲账号"), (d.env.docsB, "乙账号")] {
+            let folder = root.appending(path: "笔记")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            for name in ["旧稿.md", "同名.md"] { try Data("\(text)\n".utf8).write(to: folder.appending(path: name)) }
+        }
+        try Data("本机\n".utf8).write(to: d.env.localDocs.appending(path: "本机.md"))
+        await d.store.rescanAllWorkspacesAsync()
+        let path = "iCloud:笔记/旧稿.md"
+        let page = try await open(path, in: d.win)
+        page.applyExternalBatchReplacement("甲账号没存的字")
+        let editor = page.editorController(for: d.win.windowID, preferences: d.win.editorPreferences)
+        func follow(_ link: String) -> String? {
+            d.win.pendingErrorAlert = nil
+            editor.onOpenLink?(link, true)
+            return d.win.pendingErrorAlert?.message
+        }
+
+        try await secondSwitchToB(d)
+        XCTAssertTrue(page.isDetached)
+        XCTAssertNil(d.win.mediaFolders(of: page).root, "预览里的图片也不从新账号里读")
+        XCTAssertNil(d.win.mediaFolders(of: page).document)
+        let tabs = d.win.tabs.map(\.id)
+        for link in [
+            "同名.md", "./同名", "/同名.md", "没有.md", "../甲.md", "../", "./", "iCloud://笔记/同名.md", "iCloud://", "icloud://笔记/同名.md", "iCloud:笔记/没有.md",
+        ] {
+            XCTAssertEqual(follow(link), "这篇文稿来自另一个Apple账号，链接“\(link)”指向那个账号的iCloud云盘。", link)
+        }
+        await d.win.linkLookup?.value
+        XCTAssertNil(d.win.pendingMissingLocalLink)
+        XCTAssertEqual(d.win.tabs.map(\.id), tabs, "一篇都没打开")
+
+        // 指到别处的照常
+        XCTAssertNil(follow("Local://本机.md"))
+        try await waitUntil { d.win.currentDocument == "本机.md" }
+        XCTAssertNil(follow("https://a.com"))
+        XCTAssertEqual(d.win.dialogs.all.count, 1)
+        // 新账号自己的那一篇，里面的链接照常打开
+        let fresh = try await open("iCloud:笔记/同名.md", in: d.win, newTab: true)
+        XCTAssertEqual(fresh.currentText, "乙账号\n")
+        d.win.openMarkdownLink("旧稿.md", in: fresh, inNewTab: true)
+        try await waitUntil { d.win.currentDocument == path }
+        let own = try await loadedSession(path, in: d.win)
+        XCTAssertEqual(own.currentText, "乙账号\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: d.env.docsB.appending(path: "笔记/没有.md").path))
+    }
+
+    /// 同一个账号里原件被删了的旧页，相对链接照常打开。
+    func testLinksInAPageWhoseFileWasDeletedStillWork() async throws {
+        let d = try await auditDevice()
+        try Data("[甲](甲.md)\n".utf8).write(to: d.env.docsA.appending(path: "索引.md"))
+        await d.store.rescanAllWorkspacesAsync()
+        let page = try await open("iCloud:索引.md", in: d.win)
+        page.applyExternalBatchReplacement("没存的字")
+        page.detach(.deletedRemotely)
+        XCTAssertEqual(d.win.mediaFolders(of: page).document, d.env.docsA)
+        d.win.openMarkdownLink("甲.md", in: page, inNewTab: true)
+        try await waitUntil { d.win.currentDocument == "iCloud:甲.md" }
+        XCTAssertNil(d.win.pendingErrorAlert)
+    }
+
     private struct Env {
         let root: URL
         let localDocs: URL

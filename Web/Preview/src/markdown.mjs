@@ -260,8 +260,28 @@ function mathPlugin(md) {
 // ---------- 斟酌自己的地址 ----------
 
 // 写全的路径和设置（iCloud://笔记/甲.md、Settings://附件），只在斟酌里点得开。大小写写错、少了斜杠的也算：点了由 App 说出正确的写法。
-// 两个冒号的不算：正文里没加反引号的 Vec<settings::Config> 会当成 <地址>。
+// 两个冒号的不算，说不出该怎么写。
 export const APP_ADDRESS = /^(?:local|icloud|external|settings):(?!:)/i;
+
+// 冒号后面没有斜杠的 <…>，除了打得开的那几种，都是没加反引号的代码：<local:MyControl/>、Vec<settings::Config>。
+// 不当链接，只去掉两头的尖括号，里面照原样，同 GitHub。编辑区的 InlineParser（parseAngleAutolink）是同一条，改一边就改另一边。
+const ANGLED_CODE = /<(?!(?:https?|mailto|tel|sms):)[a-z][a-z0-9+.-]{1,31}:(?![/／])[^<>\x00-\x20]*>/iy;
+function angledCode(md) {
+  md.inline.ruler.before('autolink', 'angled_code', (state, silent) => {
+    ANGLED_CODE.lastIndex = state.pos;
+    const markup = ANGLED_CODE.exec(state.src)?.[0];
+    if (!markup || state.pos + markup.length > state.posMax) return false;
+    if (!silent) {
+      // 和转义过的字同一种记号，里面的 a.com 不会再当成网址
+      const token = state.push('text_special', '', 0);
+      token.content = markup.slice(1, -1);
+      token.markup = markup;
+      token.info = 'angled_code';
+    }
+    state.pos += markup.length;
+    return true;
+  });
+}
 
 // 开头后面是文件夹名，不是网址的主机名。markdown-it 照网址拆开再拼，会丢掉名字开头的 @ 和整个括着的方括号，指到别的文件夹去：
 // 这几种不拆，只做百分号编码。两头的空白（尖括号里写的，全角空格）去掉，和别的地址一样
@@ -284,7 +304,8 @@ export function createMarkdown(options) {
     .use(frontMatterPlugin)
     .use(pick(alertsPlugin))
     .use(mathPlugin)
-    .use(appAddresses);
+    .use(appAddresses)
+    .use(angledCode);
 }
 
 // 标题锚点，规则同 GitHub（github-slugger）：转小写；只留字母、组合附加符号、十进制数字、连接标点（如 _）、

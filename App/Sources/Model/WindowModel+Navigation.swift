@@ -403,6 +403,23 @@ extension WindowModel {
         }
     }
 
+    /// 预览从哪儿读这一页的图片、音视频：最多读到 `root`，相对地址从 `document` 算起。换了 Apple 账号以后留下的旧页都没有，理由同下。
+    func mediaFolders(of page: DocumentSession) -> (root: URL?, document: URL?) {
+        if page.isFromAnotherAccount { return (nil, nil) }
+        return (store.workspaceRootURL(forDocumentPath: page.logicalPath), page.originalURL.deletingLastPathComponent())
+    }
+
+    /// 打开着的一页里点了链接。换了 Apple 账号以后留下的旧页，指到 iCloud 里的不能照路径去找：那里现在是新账号的，会打开、新建成别的文稿。
+    func openMarkdownLink(_ rawLink: String, in page: DocumentSession, inNewTab: Bool?) {
+        if page.isFromAnotherAccount, LinkDestination(href: rawLink, in: page.logicalPath).isInICloud {
+            return showError(
+                title: "无法打开链接",
+                message: "这篇文稿来自另一个Apple账号，链接“\(LinkAddress.decoded(rawLink))”指向那个账号的iCloud云盘。"
+            )
+        }
+        openMarkdownLink(rawLink, fromDocument: page.logicalPath, inNewTab: inNewTab)
+    }
+
     /// 打开文稿里的链接，`rawLink` 是文稿里原样写的。指着哪儿都照 `LinkDestination` 认，和断链检查说的是同一回事。
     /// 指向别的文稿、设置的，按设置在新标签页或当前标签页打开；菜单里可以指定（`inNewTab`）。
     func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
@@ -428,7 +445,7 @@ extension WindowModel {
                 showError(title: "找不到设置", message: "“附件”里有\(places.count)个同名的文件夹，链接“\(LinkAddress.decoded(link))”应写明是\(titles)。")
             case .missing:
                 // 「附件」里列着根文件夹，各台设备上不一样
-                let isFolder = path.split(separator: "/").first.map(String.init) == map.title(of: .attachments)
+                let isFolder = WorkspacePath.workspace(of: path) == map.title(of: .attachments)
                 showError(
                     title: "找不到设置",
                     message: "链接“\(LinkAddress.decoded(link))”指向的设置\(isFolder ? "不在这台设备上，或已改名" : "不存在或已改名")。"

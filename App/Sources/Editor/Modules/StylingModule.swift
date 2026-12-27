@@ -283,8 +283,9 @@ final class StylingModule: EditorModule {
 
         for span in parsed.spans {
             switch span.kind {
-            case .escape:
+            case .escape, .angledCode:
                 paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.openMarkerRange)
+                paragraph.addAttribute(.foregroundColor, value: markupColor, range: span.closeMarkerRange)
 
             case .codeSpan, .mathSpan, .htmlCode, .htmlKeyboard:
                 // 反引号、$ 跟着内容用等宽字体；<code>、<kbd> 的标签不跟。公式和代码块一样，不另上色

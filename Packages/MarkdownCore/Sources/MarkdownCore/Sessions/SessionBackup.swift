@@ -29,6 +29,14 @@ public struct BackupOrigin: Codable, Sendable {
         return SyncAccountIdentity.isSame(account, current)
     }
 
+    /// 打开它的 Apple 账号和 `current` 的不是同一个：同一条路径，现在放着的是别的账号的东西。
+    /// 现在是哪个账号读不出的不算（iCloud 用不了，本来就打不开）；当初没读出来的，容器代次也换过了才算。
+    func isFromAnotherAccount(than current: Self?) -> Bool {
+        guard generation != nil, let current, let account = current.account, !account.isEmpty else { return false }
+        guard let own = self.account, !own.isEmpty else { return generation != current.generation }
+        return !SyncAccountIdentity.isSame(own, account)
+    }
+
     func matches(_ other: Self?) -> Bool {
         fileID != nil && fileID == other?.fileID && sameLocation(other)
     }

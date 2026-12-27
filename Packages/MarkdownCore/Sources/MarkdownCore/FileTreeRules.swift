@@ -151,9 +151,9 @@ public enum FileTreeCreateRules {
     public static func isValidItemName(_ raw: String) -> Bool {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         return !name.isEmpty
-            && !name.hasPrefix(".")
-            && !name.contains("/")
-            && !name.contains(":")
+            && !WorkspacePath.isDotName(name)
+            && !name.hasScalar("/")
+            && !name.hasScalar(":")
             && !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
     }
 

@@ -42,6 +42,66 @@ final class PathIdentityTests: XCTestCase {
         XCTAssertNil(PathIdentity.rewritten("笔记/日记本.md", using: mappings))
     }
 
+    /// 名字以单独的附标、零宽连接符、变体选择符开头的，和前面的 `/`、`iCloud:` 粘成一个 `Character`，照样切得开、认得出在哪一处。
+    /// 切不开的话，整个文件夹改名、移动、删除时会漏掉它，里面打开着的稿就跟不上。
+    func testNamesThatStickToTheSlash() {
+        for mark in ["\u{301}", "\u{200D}", "\u{FE0F}", "\u{20E3}", "\u{338}", "\u{903}"] {
+            let name = mark + "甲.md", folder = mark + "夹"
+            for (scope, place) in [("", WorkspaceDisplayScope.workspace), ("iCloud:", .iCloud), ("External:", .external)] {
+                let root = scope + folder, path = "\(root)/\(folder)/\(name)"
+                XCTAssertEqual(WorkspacePath.name(of: path), name)
+                XCTAssertEqual(WorkspacePath.name(of: root), folder)
+                XCTAssertEqual(WorkspacePath.parent(of: path), "\(root)/\(folder)")
+                XCTAssertEqual(WorkspacePath.workspace(of: path), root)
+                XCTAssertEqual(WorkspacePath.relative(path), "\(folder)/\(name)")
+                XCTAssertEqual(WorkspacePath.ancestors(of: path), ["\(root)/\(folder)", root])
+                XCTAssertEqual(WorkspacePath.displayScope(of: path), place)
+                XCTAssertEqual(WorkspacePath.stripScopePrefix(path), "\(folder)/\(folder)/\(name)")
+                XCTAssertEqual(WorkspacePath.displayPath(of: path), "\(place.prefix)\(folder)/\(folder)/\(name)")
+                XCTAssertEqual(WorkspacePath.isICloudContainerPath(root), place == .iCloud)
+                XCTAssertTrue(WorkspacePath.isMarkdownFile(path))
+                // 按字节核对：`String` 的比较把写法不同的也算一样
+                XCTAssertEqual(Array(WorkspacePath.name(of: path).utf8), Array(name.utf8))
+
+                XCTAssertTrue(PathIdentity.isStrictDescendant(path, of: root))
+                XCTAssertTrue(PathIdentity.matches(path, prefix: "\(root)/\(folder)", caseSensitive: false))
+                XCTAssertFalse(PathIdentity.isStrictDescendant(path, of: "\(root)/"  + mark))
+                XCTAssertFalse(PathIdentity.matches(root + mark, prefix: root))
+                XCTAssertEqual(WorkspacePathMigration.rewritten(path, from: root, to: "新"), "新/\(folder)/\(name)")
+                XCTAssertEqual(WorkspacePathMigration.rewritten(path, using: ["\(root)/\(folder)": "\(scope)新"]), "\(scope)新/\(name)")
+                XCTAssertEqual(
+                    WorkspacePath.canonicalizingExistingAncestors(of: "\(scope)库/\(mark)ABC/x.md", folders: ["\(scope)库", "\(scope)库/\(mark)abc"]),
+                    "\(scope)库/\(mark)abc/x.md"
+                )
+
+                // 链接、地址栏
+                for link in ["./\(name)", "/\(folder)/\(name)", "\(place.prefix)\(folder)/\(folder)/\(name)", "../\(folder)/\(name)"] {
+                    XCTAssertEqual(WorkspacePath.resolveLink(link, from: "\(root)/\(folder)/稿.md"), path, link)
+                }
+                XCTAssertEqual(LinkAddress.relativePath(from: "\(root)/稿.md", to: path), "\(folder)/\(name)")
+                XCTAssertEqual(AddressInput(place.prefix.lowercased() + folder), AddressInput(link: place.prefix + folder))
+                XCTAssertEqual(
+                    PathResolver.resolve(
+                        WorkspacePath.displayPath(of: path), currentDocument: nil, lastOpenedFolder: nil, workspaceNames: [root], documents: [path], folders: [root, "\(root)/\(folder)"]
+                    ), .document(path)
+                )
+            }
+            XCTAssertEqual(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "\(folder)/\(name)", roots: []), "iCloud:\(folder)/\(name)")
+            // 冒号、斜杠后面粘着附标，照样是冒号、斜杠：编过码的 `iCloud:` 不能绕到另一处去，名字里不能藏着下一级
+            XCTAssertNil(WorkspacePath.resolveLink("iCloud%3A\(folder)/甲.md", from: "库/稿.md"))
+            XCTAssertNil(WorkspacePath.resolveLink("Local://库/a%3A\(name)", from: "库/稿.md"))
+            XCTAssertTrue(WorkspacePath.hasColonInName("a%3A\(name)"))
+            for raw in ["a/\(name)", "a:\(name)", "/\(name)"] {
+                XCTAssertFalse(FileTreeCreateRules.isValidItemName(raw), raw)
+                XCTAssertNil(AssetFolderRules.validatedFolderName(raw), raw)
+            }
+            XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "a:\(name)", roots: []))
+            // 没下载的 iCloud 占位符，点后面就是附标
+            XCTAssertEqual(ICloudPlaceholder.realFileName(fromPlaceholderName: ".\(name).icloud").map { Array($0.utf8) }, Array(name.utf8))
+            XCTAssertFalse(FileTreeCreateRules.isValidItemName(".\(name)"))
+        }
+    }
+
     func testDictionaryLookupUsesIdentityKey() {
         var table: [PathIdentity: String] = [:]
         table[PathIdentity("笔记/cafe\u{0301}.md", caseSensitive: true)] = "doc-1"

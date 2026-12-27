@@ -22,6 +22,28 @@ public enum LinkAddress {
         }
     }
 
+    /// 文稿里写的地址，转义（`\(`）和 HTML 实体（`&amp;`、`&copy;`）解开以后是什么，同 markdown-it 的 `unescapeAll`。
+    static func unescaped(_ text: String) -> String {
+        guard text.utf8.contains(where: { $0 == UInt8(ascii: "\\") || $0 == UInt8(ascii: "&") }) else { return text }
+        let scalars = Array(text.unicodeScalars)
+        var result = String.UnicodeScalarView(), index = 0
+        while index < scalars.count {
+            let scalar = scalars[index]
+            index += 1
+            if scalar == "\\", index < scalars.count, scalars[index].isASCII, EmphasisRules.isPunctuation(scalars[index], rule: .spec031) {
+                result.append(scalars[index])
+                index += 1
+            } else if scalar == "&", let end = scalars[index...].prefix(HTMLEntity.maxLength + 1).firstIndex(of: ";"),
+                      let entity = HTMLEntity.text(named: String(String.UnicodeScalarView(scalars[index..<end]))) {
+                result += entity.unicodeScalars
+                index = end + 1
+            } else {
+                result.append(scalar)
+            }
+        }
+        return String(result)
+    }
+
     /// 解开百分号编码。落单的 `%`、成不了字的字节照原样留着，不连累别处的（markdown-it 也这样）：`涨价50%分析%20v2.md` 里的 `%20` 照样解。
     ///
     /// 编辑区交来的是文稿里原样写的，预览交来的已经编过码，两种解出来要一样，不能用 `removingPercentEncoding`：有一处不合法它就整串不解。
@@ -99,10 +121,10 @@ public enum LinkAddress {
     static func relativePath(from document: String, to target: String) -> String? {
         let scope = WorkspacePath.displayScope(of: document)
         guard WorkspacePath.displayScope(of: target) == scope else { return nil }
-        let folder = WorkspacePath.stripScopePrefix(WorkspacePath.parent(of: document)).split(separator: "/")
-        let parts = WorkspacePath.stripScopePrefix(target).split(separator: "/")
+        let folder = WorkspacePath.components(of: WorkspacePath.stripScopePrefix(WorkspacePath.parent(of: document)))
+        let parts = WorkspacePath.components(of: WorkspacePath.stripScopePrefix(target))
         let shared = zip(folder, parts).prefix { $0 == $1 }.count, names = parts.dropFirst(shared)
-        guard shared > 0 || scope != .external, !names.isEmpty, !names.contains(where: { $0.contains(":") }) else { return nil }
+        guard shared > 0 || scope != .external, !names.isEmpty, !names.contains(where: { $0.hasScalar(":") }) else { return nil }
         return (Array(repeating: "..", count: folder.count - shared) + names).joined(separator: "/")
     }
 }

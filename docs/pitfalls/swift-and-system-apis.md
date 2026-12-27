@@ -32,6 +32,8 @@
     认Markdown标记一律按码元，和预览用的markdown-it一致（`BlockParser`）。
     链接里的`#`、`?`也是：「## ⚙️ 设置」的锚点以U+FE0F开头，HTML里照原样写时和`#`凑成一个`Character`，`split(separator: "#")`、`hasPrefix("#")`都认不出
     （`String.split(atFirst:)`按Unicode标量切）。
+    路径里的`/`、`iCloud:`也一样：名字以单独的附标、零宽连接符、变体选择符开头的（键盘打不出，从别处拷来才有），`split(separator: "/")`切不开、`hasPrefix(文件夹 + "/")`认不出，
+    结果是整个文件夹改名、移动时漏掉它，里面开着的稿没先存好。切路径用`WorkspacePath.components`，看在不在文件夹里用`PathIdentity.isStrictDescendant`，都按字节比。
   - 半个代理项只有系统字符串留得住，写成UTF-8、换成Swift原生串都变成U+FFFD。测这种情形要用`NSString(characters:length:)`造。
 - 等一件异步的事办完，不要用 `.onChange(of:)` 盯一个布尔值：界面刷新之前变真又变回假的，看不到；几件事共用这个值时，别的事没完它就一直是真，一直等不到。
   用 `Observations` 直接等要的那个事实，它先给现在的值，之后变了再给（`PageSwipe.turnPage` 等标签页存完盘，`testPageComesBackOnScreenWhenLeavingIsRefused`）。

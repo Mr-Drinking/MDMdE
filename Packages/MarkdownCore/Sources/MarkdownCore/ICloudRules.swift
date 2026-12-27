@@ -18,17 +18,11 @@ public enum ICloudPlaceholder {
     /// 若 `name` 是合法的非隐藏文件 iCloud 占位符（形如 `.笔记.md.icloud`），返回真实文件名（`笔记.md`）；否则返回 nil。
     /// 隐藏文件的占位符（形如 `..DS_Store.icloud`）、裸 `.icloud` 及非法文件名一律返回 nil。
     public static func realFileName(fromPlaceholderName name: String) -> String? {
-        guard name.hasPrefix("."),
-              name.hasSuffix(suffix),
-              name.count > 1 + suffix.count
-        else { return nil }
-
-        let start = name.index(after: name.startIndex)
-        let end = name.index(name.endIndex, offsetBy: -suffix.count)
-        let inner = String(name[start..<end])
+        guard WorkspacePath.isDotName(name), name.hasSuffix(suffix) else { return nil }
+        let inner = String(Substring(name.utf8.dropFirst().dropLast(suffix.utf8.count)))
         guard !inner.isEmpty,
-              !inner.hasPrefix("."),
-              !inner.contains("/"),
+              !WorkspacePath.isDotName(inner),
+              !inner.hasScalar("/"),
               !inner.contains("\0")
         else { return nil }
         return inner
@@ -287,9 +281,9 @@ public enum ICloudFavoriteCodec {
     public static func logicalPath(forCanonicalPath canonicalPath: String, roots: [ICloudRootMapping]) -> String? {
         let trimmed = canonicalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !trimmed.isEmpty else { return nil }
-        let parts = trimmed.split(separator: "/").map(String.init)
+        let parts = WorkspacePath.components(of: trimmed).map(String.init)
         guard let first = parts.first,
-              parts.allSatisfy({ $0 != "." && $0 != ".." && !$0.contains(":") })
+              parts.allSatisfy({ $0 != "." && $0 != ".." && !$0.hasScalar(":") })
         else { return nil }
 
         // 先匹配容器内的顶级文件夹
@@ -555,13 +549,11 @@ public enum ICloudWorkspaceRules {
     ) -> Bool {
         let candidate = normalizeFilePath(candidatePath)
         if let appRoot = appICloudDocumentsPath.map(normalizeFilePath), !appRoot.isEmpty {
-            if candidate == appRoot || candidate.hasPrefix(appRoot + "/") {
-                return true
-            }
+            if PathIdentity.matches(candidate, prefix: appRoot) { return true }
         }
         let mangled = containerIdentifier.replacingOccurrences(of: ".", with: "~")
         let marker = "/Library/Mobile Documents/\(mangled)/Documents"
-        return candidate.hasSuffix(marker) || candidate.contains(marker + "/")
+        return (candidate + "/").range(of: marker + "/", options: .literal) != nil
     }
 
     /// 判断磁盘路径是否位于 App 专属 iCloud 容器之外的外部云盘位置（外部 iCloud、Dropbox、OneDrive 等均禁止直接接入）。

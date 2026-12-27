@@ -24,6 +24,8 @@ final class LinkCompletionAddressTests: XCTestCase {
         #"a\b.md"#, "a[b].md", "a]b.md", "*星*.md", "a_b_.md", "a|b.md", "a`b`.md", "价格$5$.md", "美元$.md", "it's.md", #""引".md"#, "~~删~~.md", "🚀 火箭.md", "cafe\u{301}.md",
         " 前空格.md", "\u{3000}全角空格.md", "a\tb.md", "第一章：开始（上）.md", "没有扩展名", "图 (2).png", "a.b.c.md", "-.md", "+1.md", "#开头.md", "‘弯’.md", "末尾是全角空格\u{3000}", "\u{FEFF}零宽\u{200B}",
         "@收件箱", "甲@乙", "[归档]", "[归档] 2", "user:密码@主机".replacingOccurrences(of: ":", with: "："),
+        // 开头的附标、零宽连接符、变体选择符会和前面的 `/`、`:` 粘成一个字
+        "\u{301}音标.md", "\u{200D}连接符.md", "\u{FE0F}变体", "\u{20E3}.md", "1️⃣ 计划.md",
     ]
 
     /// 文件名里什么怪字都有，写在哪种地方都不断、不指到别处去。
@@ -110,8 +112,8 @@ final class LinkCompletionAddressTests: XCTestCase {
             case let other: "\(other)"
             }
         }
-        // 编辑区只认得几个常见的实体，也不认尖括号里的制表符；末尾是全角空格、零宽空格的，不编码本来就会去掉
-        let written = Self.names.filter { name in !["&copy;", "\t", "\u{200B}"].contains(where: name.contains) && !name.hasSuffix("\u{3000}") }.flatMap { name in
+        // 编辑区不认尖括号里的制表符；末尾是全角空格、零宽空格的，不编码本来就会去掉
+        let written = Self.names.filter { name in !["\t", "\u{200B}"].contains(where: name.contains) && !name.hasSuffix("\u{3000}") }.flatMap { name in
             let escaped = name.replacingOccurrences(of: #"([\\<>])"#, with: #"\\$1"#, options: .regularExpression)
             return ["[甲](<./\(escaped)>)", "[甲](<iCloud://我的 笔记/\(escaped)#节>)", "[甲](./\(LinkAddress.encoded(name)))"]
         } + ["[甲](<https://a.com/a b?c=(1>)", "[甲](https://a.com/s?a=1&amp;b=2)", "[甲](iCloud://笔记/Q&amp;A.md)", "[甲](涨价50%分析%20v2.md)", "[甲](占比30%90后.md)"]
@@ -125,6 +127,82 @@ final class LinkCompletionAddressTests: XCTestCase {
                 XCTAssertEqual(again?.links.map { target($0.href) }, [target(shown)], "\(text) 拷出来贴成 \(pasted)")
             }
         }
+    }
+
+    /// 地址里的 HTML 实体，编辑区「打开链接」和预览解出来的一样。预期取自预览的解析，它用的是 HTML 标准的整张表。
+    func testEntitiesInAddresses() async throws {
+        let entities = [
+            // 名字里有数字的、最长的、区分大小写的、一个名字两个字的、基本平面以外的
+            "&copy;", "&frac34;", "&there4;", "&CounterClockwiseContourIntegral;", "&Eacute;", "&eacute;", "&NotEqualTilde;", "&fjlig;", "&Afr;",
+            // 解出来是标记、空白、看不见的字
+            "&amp;", "&quot;", "&apos;", "&ast;", "&lowbar;", "&bsol;", "&percnt;20", "&num;", "&sol;", "&colon;", "&nbsp;x", "&zwj;x", "&shy;x", "&lpar;", "&rpar;", "&lt;b", "&Tab;x", "&NewLine;x",
+            // 编号的
+            "&#169;", "&#xA9;", "&#XA9;", "&#x1F600;", "&#000000169;", "&#x0000000A9;",
+            // 不是实体的，照原样
+            "&copy", "&Copy;", "&没有;", "&foo;", "&;", "&#;", "&#x;", "&#+5;", "&#-5;", "&#0;", "&#xD800;", "&#x110000;", "&#150;", "&#xFFFE;", "&#A;", "&#x;", "&a;",
+            "&\(String(repeating: "a", count: 40));", #"\&copy;"#, "&amp;copy;", "&copy;&copy;x&reg;",
+        ]
+        for entity in entities {
+            for text in ["[甲](./a\(entity)b.md)", "[甲](<./a\(entity)b.md>)", "[甲](https://a.com/?a=\(entity)b)", "![图](a\(entity)b.png)", "[标签]: iCloud://笔记/a\(entity)b.md\n\n[标签]"] {
+                let result = await analyzer.analysis(of: text), shown = try XCTUnwrap(result).links.first?.href
+                var index = ParagraphIndex(text: text)
+                let edited = index.parsedParagraph(text: text.components(separatedBy: "\n")[0], at: 0).spans.lazy.compactMap(\.kind.linkURL).first
+                XCTAssertEqual(edited.map(LinkAddress.decoded), shown.map(LinkAddress.decoded), text)
+            }
+        }
+    }
+
+    /// 链接定义里只有写地址的那一处是链接；标签、标题里夹着的网址不是。预期取自预览认出来的定义。
+    func testOnlyTheAddressOfADefinitionIsALink() throws {
+        let cases = [
+            "[a]: c.md \"见 https://b.c/d\"", "[a]: http://a.b/x (见 https://b.c/d)", "[见 http://a.b/x]: c.md", "[a]:https://a.b/x", "[a]:   <https://a.b/x>  'https://b.c'",
+            "[a]:\n  iCloud://笔记/甲.md\n  \"iCloud://笔记/乙.md\"", "[a]: HTTPS://a.b/x.", "[a]: http://localhost:3000/;", "[<http://a.b>]: c.md", "[a]: <local:x>",
+        ]
+        let defined: [String] = try PreviewParser.run(
+            "(sources) => JSON.stringify(sources.map((s) => { const env = {}; MDLinks.md.parse(s, env); return Object.values(env.references)[0].href; }))", cases
+        )
+        for (text, href) in zip(cases, defined) {
+            var index = ParagraphIndex(text: text)
+            let source = text as NSString
+            var found: [String] = [], start = 0
+            while start < source.length {
+                let range = source.paragraphRange(for: NSRange(location: start, length: 0))
+                found += index.parsedParagraph(text: source.substring(with: range), at: start).spans.compactMap(\.kind.linkURL)
+                start = NSMaxRange(range)
+            }
+            // 编辑区不认相对地址的定义
+            XCTAssertEqual(found.map { LinkAddress.decoded($0).lowercased() }, href == "c.md" ? [] : [LinkAddress.decoded(href).lowercased()], text)
+        }
+    }
+
+    /// 尖括号里的 `<local:MyControl/>` 是忘了加反引号的代码，不是地址。GitHub 也不当链接，只是去掉两头的尖括号。
+    func testCodeInAngleBracketsIsNotALink() async throws {
+        for (address, isLink) in [
+            ("local:MyControl/", false), ("Settings:Key", false), ("settings::Config", false), ("iCloud:笔记/甲.md", false), ("xsl:template", false), ("vm:Main.me/", false), ("urn:isbn:1", false), ("a+b.c-1:d", false), ("local:", false),
+            ("local:%2F甲", false), ("MAILTO:a@b.com", true), ("mailto:a@b.com", true), ("tel:123", true), ("sms:123", true), ("https:a.com", true), ("a@b.com", true),
+            // 斜杠只写了一个、打成全角的，是写错的地址，点了会说该怎么写
+            ("iCloud://笔记/甲.md", true), ("iCloud:/笔记/甲.md", true), ("icloud://笔记/甲.md", true), ("Settings:／／外观", true), ("https://a.com", true), ("obsidian://open", true),
+        ] {
+            for text in ["<\(address)>", "见<\(address)>。", "**<\(address)>**", "Vec<\(address)> 和 <\(address)>", "[<\(address)>](b.md)"] {
+                let result = await analyzer.analysis(of: text), shown = try XCTUnwrap(result).links.map { LinkAddress.decoded($0.href) }.filter { $0 != "b.md" }
+                let edited = InlineParser.parse(text).spans.compactMap { if case .autolink(let url) = $0.kind { url } else { nil } }
+                XCTAssertEqual(edited.map(LinkAddress.decoded), shown, text)
+                XCTAssertEqual(!edited.isEmpty, isLink, text)
+            }
+        }
+        // 里面的标记只是字；两头的尖括号和转义的反斜杠一样变淡，拷贝成富文本时也没有
+        let spans = InlineParser.parse("<local:*a*b>").spans
+        XCTAssertEqual(spans.map(\.kind), [.angledCode])
+        // GitHub 那边它占着一个链接的位置，套上去的链接会在这里断开，格式栏不套
+        for text in ["<local:MyControl/>", "用 <local:MyControl/> 控件"] {
+            let whole = NSRange(location: 0, length: text.utf16.count)
+            // 正好选中一整个的，只把插入点挪到后面，字不动
+            XCTAssertEqual(FormatToggle.insertLink(selection: whole, in: ParagraphIndex(text: text))?.replacement ?? "", "", text)
+            XCTAssertNil(FormatToggle.pasteLink(to: "https://a.com", replacing: whole, in: ParagraphIndex(text: text), of: "库/稿.md"), text)
+        }
+        XCTAssertEqual(RichTextHTMLRenderer.renderDocument("见<local:*a*b>").contains("见local:*a*b"), true)
+        // 写着属性的本来就只是字
+        XCTAssertTrue(InlineParser.parse("<local:MyControl x=\"1\"/>").spans.isEmpty)
     }
 
     /// 从别的文件夹、从散文件选过去的，文件夹名也是怪的。

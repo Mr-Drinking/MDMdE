@@ -290,7 +290,7 @@ final class ICloudSyncService {
         }
         for item in entries {
             let name = item.lastPathComponent
-            if name.hasPrefix(".") {
+            if WorkspacePath.isDotName(name) {
                 let values = try? item.resourceValues(forKeys: [.isSymbolicLinkKey])
                 if values?.isSymbolicLink != true,
                    ICloudPlaceholder.realFileName(fromPlaceholderName: name) != nil

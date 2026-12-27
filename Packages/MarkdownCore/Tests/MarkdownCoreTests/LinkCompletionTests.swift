@@ -258,6 +258,11 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(nearby("散.md"), ["散 2.md", "库/稿.md", "库/深/b.markdown", "库 2/c.md"])
         XCTAssertEqual(nearby("iCloud:散.md"), ["iCloud:库/d.md"])
         XCTAssertEqual(nearby("External:库/e.md"), [])
+        // 从地址栏、链接打开的，路径照用户写的，和索引里（磁盘上）的写法可以一个是 NFC、一个是 NFD
+        let index: Set<String> = ["cafe\u{301}/甲.md", "cafe\u{301}/子/乙.md", "cafe\u{301}/\u{200D}丙.md", "cafe/丁.md"]
+        for document in ["caf\u{E9}/甲.md", "cafe\u{301}/甲.md"] {
+            XCTAssertEqual(LinkCompletion.nearbyDocuments(of: document, in: index).count, 2, document)
+        }
     }
 
     /// 写出来的相对路径，解析回来还是那个文件。

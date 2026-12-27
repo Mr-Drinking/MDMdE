@@ -57,19 +57,28 @@ public enum WorkspacePath {
     public static let externalScopePrefix = "External:"
 
     public static func iCloudLogicalRoot(forFolderName name: String) -> String {
-        name.hasPrefix(iCloudScopePrefix) ? name : iCloudScopePrefix + name
+        isICloudContainerPath(name) ? name : iCloudScopePrefix + name
     }
 
     public static func externalLogicalRoot(forFolderName name: String) -> String {
-        name.hasPrefix(externalScopePrefix) ? name : externalScopePrefix + name
+        isExternalScopePath(name) ? name : externalScopePrefix + name
     }
 
     public static func isICloudContainerPath(_ path: String) -> Bool {
-        path.hasPrefix(iCloudScopePrefix)
+        path.utf8.starts(with: iCloudScopePrefix.utf8)
     }
 
     public static func isExternalScopePath(_ path: String) -> Bool {
-        path.hasPrefix(externalScopePrefix)
+        path.utf8.starts(with: externalScopePrefix.utf8)
+    }
+
+    /// 名字以点开头：隐藏的，或者 iCloud 的占位符。按字节看，理由同下：占位符 `.` 后面跟着零宽连接符时，`hasPrefix(".")` 认不出。
+    public static func isDotName(_ name: String) -> Bool { name.utf8.first == UInt8(ascii: ".") }
+
+    /// 路径切成各级名字，`joined(separator: "/")` 反过来。切路径都用它，不用 `split(separator: "/")`：
+    /// 名字以单独的附标、零宽连接符开头的，和前面的 `/` 凑成一个 `Character`，按字符切不开。
+    public static func components(of path: String, omittingEmpty: Bool = true) -> [Substring] {
+        path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: omittingEmpty).map(Substring.init)
     }
 
     public static func displayScope(of path: String) -> WorkspaceDisplayScope {
@@ -93,17 +102,11 @@ public enum WorkspacePath {
     }
 
     public static func stripScopePrefix(_ segment: String) -> String {
-        if segment.hasPrefix(iCloudScopePrefix) {
-            return String(segment.dropFirst(iCloudScopePrefix.count))
-        }
-        if segment.hasPrefix(externalScopePrefix) {
-            return String(segment.dropFirst(externalScopePrefix.count))
-        }
-        return segment
+        segment.removing(prefix: iCloudScopePrefix) ?? segment.removing(prefix: externalScopePrefix) ?? segment
     }
 
     public static func workspace(of path: String) -> String {
-        path.split(separator: "/").first.map(String.init) ?? ""
+        components(of: path).first.map(String.init) ?? ""
     }
 
     /// Markdown 文稿的扩展名。
@@ -115,11 +118,11 @@ public enum WorkspacePath {
 
     /// 末段展示名：对根目录与根散文件自动剥离内部作用域前缀，子项直接返回最后一段。
     public static func name(of path: String) -> String {
-        guard let last = path.split(separator: "/").last else {
+        guard let last = components(of: path).last else {
             return stripScopePrefix(path)
         }
         let raw = String(last)
-        return path.contains("/") ? raw : stripScopePrefix(raw)
+        return path.hasScalar("/") ? raw : stripScopePrefix(raw)
     }
 
     /// 副标题、统计页、搜索结果、地址栏点开时写的路径（如 `Local://斟酌笔记/a.md`、`iCloud://草稿.md`、`External://外部文件夹/a.md`）。
@@ -141,12 +144,12 @@ public enum WorkspacePath {
     }
 
     public static func parent(of path: String) -> String {
-        path.split(separator: "/").dropLast().joined(separator: "/")
+        components(of: path).dropLast().joined(separator: "/")
     }
 
     /// 相对工作区根目录的路径（不含第一段工作区名；根工作区本身返回空字符串）。
     public static func relative(_ path: String) -> String {
-        let parts = path.split(separator: "/")
+        let parts = components(of: path)
         guard parts.count > 1 else { return "" }
         return parts.dropFirst().joined(separator: "/")
     }
@@ -169,7 +172,7 @@ public enum WorkspacePath {
 
     /// 链接写的是文件夹：以 `/`、`.`、`..` 收尾。
     public static func isFolderLink(_ link: String) -> Bool {
-        let place = place(in: link), last = LinkAddress.decoded(place).split(separator: "/", omittingEmptySubsequences: false).last
+        let place = place(in: link), last = components(of: LinkAddress.decoded(place), omittingEmpty: false).last
         return !place.isEmpty && ["", ".", ".."].contains(last)
     }
 
@@ -190,17 +193,17 @@ public enum WorkspacePath {
             guard !hasExternalURIScheme(written) else { return nil }
             path = LinkAddress.decoded(written)
             scope = displayScope(of: documentPath)
-            parts = stripScopePrefix(parent(of: documentPath)).split(separator: "/")
+            parts = components(of: stripScopePrefix(parent(of: documentPath)))
             if isMedia || scope == .external { top = min(1, parts.count) }
-            if path.hasPrefix("/") { parts = Array(parts.prefix(1)) }
+            if path.utf8.first == UInt8(ascii: "/") { parts = Array(parts.prefix(1)) }
         }
-        for component in path.split(separator: "/") where component != "." {
+        for component in components(of: path) where component != "." {
             if component == ".." {
                 guard parts.count > top else { return nil }
                 parts.removeLast()
             } else {
                 // 带冒号的不认：`iCloud%3A笔记/甲.md` 解开以后会变成内部的写法，不声不响跑到另一处去
-                guard !component.contains(":") else { return nil }
+                guard !component.hasScalar(":") else { return nil }
                 parts.append(component)
             }
         }
@@ -210,7 +213,7 @@ public enum WorkspacePath {
     /// 链接里有哪一级的名字带冒号：文件在那里，也怎么写都指不到（`resolveLink`）。
     public static func hasColonInName(_ link: String) -> Bool {
         let place = place(in: link)
-        return (AddressInput(link: link)?.path ?? LinkAddress.decoded(place)).contains(":")
+        return (AddressInput(link: link)?.path ?? LinkAddress.decoded(place)).hasScalar(":")
     }
 
     /// 链接正好指着放根文件夹的那一层时，是哪一处的：只写了开头（`iCloud://`），或者 `../` 走到了头。
@@ -223,7 +226,7 @@ public enum WorkspacePath {
 
     /// 只差大小写的，从写错的那一级起应该是什么：也许错的是上面的文件夹。两个都是逻辑路径。
     public static func correctedPart(of written: String, as actual: String) -> String {
-        let written = written.split(separator: "/"), found = actual.split(separator: "/")
+        let written = components(of: written), found = components(of: actual)
         let start = zip(written, found).prefix { $0 == $1 }.count
         return stripScopePrefix(found.dropFirst(min(start, found.count - 1)).joined(separator: "/"))
     }
@@ -246,19 +249,17 @@ public enum WorkspacePath {
 
     /// 把逻辑路径中已存在的各级父文件夹规范成索引里真实的大小写，避免新建文稿时造出仅大小写不同的平行目录。
     public static func canonicalizingExistingAncestors(of logicalPath: String, folders: Set<String>) -> String {
-        let parts = logicalPath.split(separator: "/").map(String.init)
+        let parts = components(of: logicalPath).map(String.init)
         guard parts.count >= 2 else { return logicalPath }
         let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let rootFolders = sortedFolders.filter { !$0.contains("/") }
+        let rootFolders = sortedFolders.filter { !$0.hasScalar("/") }
         var resolved: [String] = [
             FileNameCollisionRules.conflictingName(for: parts[0], in: rootFolders) ?? parts[0],
         ]
         for segment in parts.dropFirst().dropLast() {
             let parentPrefix = resolved.joined(separator: "/") + "/"
             let directChildNames = sortedFolders.compactMap { folder -> String? in
-                guard folder.hasPrefix(parentPrefix) else { return nil }
-                let rest = folder.dropFirst(parentPrefix.count)
-                return rest.contains("/") ? nil : String(rest)
+                folder.removing(prefix: parentPrefix).flatMap { $0.hasScalar("/") ? nil : $0 }
             }
             let matched = FileNameCollisionRules.conflictingName(for: segment, in: directChildNames) ?? segment
             resolved.append(matched)
@@ -336,7 +337,17 @@ public enum FileNameCollisionRules {
     }
 }
 
+extension StringProtocol {
+    /// 有没有 `/`、`:` 这样的字。按 Unicode 标量找：后面跟着单独的附标、零宽连接符的，按字符找不到（`WorkspacePath.components`）。
+    func hasScalar(_ scalar: Unicode.Scalar) -> Bool { unicodeScalars.contains(scalar) }
+}
+
 extension String {
+    /// 去掉开头的 `prefix`，不是这样开头的为 nil。按字节比，理由同上：`hasPrefix("iCloud:")` 认不出附标开头的名字。
+    func removing(prefix: String) -> String? {
+        utf8.starts(with: prefix.utf8) ? String(Substring(utf8.dropFirst(prefix.utf8.count))) : nil
+    }
+
     /// 在头一个 `mark` 处分成前后两截，没有它时后一截为空。
     ///
     /// 链接里的 `#`、`?` 要按 Unicode 标量找：「⚙️ 设置」的锚点是 `#`、变体选择符 U+FE0F、「-设置」，前两个凑成一个 `Character`，
@@ -363,7 +374,7 @@ public enum LocalLinkMatch: Equatable, Sendable {
     /// 链接写的 `path`（`WorkspacePath.resolveLink` 认出来的）可能是哪几个：头一个就是它，再是省略了 `.md` 的。图片（`isMedia`）、写成文件夹的没有省；
     /// 指着整个外部文件夹的（`External://资料`）也没有，外部文件夹外面放不了文件。
     public static func names(writtenAs path: String, in link: String, isMedia: Bool = false) -> [String] {
-        let isWhole = isMedia || path.hasSuffix(".md") || WorkspacePath.isFolderLink(link) || WorkspacePath.isExternalScopePath(path) && !path.contains("/")
+        let isWhole = isMedia || path.hasSuffix(".md") || WorkspacePath.isFolderLink(link) || WorkspacePath.isExternalScopePath(path) && !path.hasScalar("/")
         return isWhole ? [path] : [path, path + ".md"]
     }
 
@@ -416,7 +427,7 @@ public enum LocalLinkMatch: Equatable, Sendable {
         }
 
         // 写成文件夹的不建议新建文稿
-        let segments = WorkspacePath.stripScopePrefix(resolved).split(separator: "/").map(String.init)
+        let segments = WorkspacePath.components(of: WorkspacePath.stripScopePrefix(resolved)).map(String.init)
         guard !WorkspacePath.isFolderLink(link), segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
             return .missing(suggestedPath: nil)
         }
@@ -424,7 +435,7 @@ public enum LocalLinkMatch: Equatable, Sendable {
               !FileNameCollisionRules.containsCaseInsensitively(rawSuggested, in: folders) else { return .missing(suggestedPath: nil) }
         let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
         // 没有这个根文件夹的，建不出来；外部文件夹外面没有地方放。规矩同地址栏（`PathResolver.suggestedNewDocumentPath`）
-        let isPlaceKnown = suggested.contains("/") ? folders.contains(WorkspacePath.workspace(of: suggested)) : !WorkspacePath.isExternalScopePath(suggested)
+        let isPlaceKnown = suggested.hasScalar("/") ? folders.contains(WorkspacePath.workspace(of: suggested)) : !WorkspacePath.isExternalScopePath(suggested)
         return .missing(suggestedPath: isPlaceKnown ? suggested : nil)
     }
 }
@@ -563,8 +574,8 @@ public enum PathResolver {
     ) -> PathResolution {
         if input.place == .settings { return settings().place(at: input.path).map(PathResolution.settings) ?? .notFound }
         var cleaned = input.path
-        while cleaned.hasPrefix("~/") { cleaned.removeFirst(2) }
-        while cleaned.hasPrefix("./") { cleaned.removeFirst(2) }
+        while let rest = cleaned.removing(prefix: "~/") { cleaned = rest }
+        while let rest = cleaned.removing(prefix: "./") { cleaned = rest }
         cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         while cleaned.contains("//") { cleaned = cleaned.replacingOccurrences(of: "//", with: "/") }
         guard !cleaned.isEmpty else { return .notFound }
@@ -680,16 +691,14 @@ public enum PathResolver {
               !cleaned.contains("//")
         else { return nil }
 
-        while cleaned.hasPrefix("/") || cleaned.hasPrefix("./") {
-            cleaned = cleaned.hasPrefix("./") ? String(cleaned.dropFirst(2)) : String(cleaned.dropFirst())
-        }
-        guard !cleaned.isEmpty, !cleaned.hasPrefix("/") else { return nil }
-        let segments = cleaned.split(separator: "/", omittingEmptySubsequences: false)
+        while let rest = cleaned.removing(prefix: "/") ?? cleaned.removing(prefix: "./") { cleaned = rest }
+        guard !cleaned.isEmpty else { return nil }
+        let segments = WorkspacePath.components(of: cleaned, omittingEmpty: false)
         guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
         let segmentStrings = segments.map(String.init)
         guard segmentStrings.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else { return nil }
         let lowerCleaned = cleaned.lowercased()
-        guard input.place != nil || cleaned.contains("/") || lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown")
+        guard input.place != nil || cleaned.hasScalar("/") || lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown")
         else { return nil }
 
         guard resolve(

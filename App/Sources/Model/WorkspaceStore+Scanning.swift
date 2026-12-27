@@ -160,7 +160,7 @@ extension WorkspaceStore {
     ) -> [URL]? {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isHiddenKey, .isPackageKey, .isSymbolicLinkKey]
         return contents(of: directory, keys: keys, options: options)?.filter { url in
-            guard !url.lastPathComponent.hasPrefix(".") else { return false }
+            guard !WorkspacePath.isDotName(url.lastPathComponent) else { return false }
             let values = try? url.resourceValues(forKeys: Set(keys))
             return values?.isDirectory == true && values?.isPackage != true && values?.isSymbolicLink != true
         }
@@ -214,7 +214,7 @@ extension WorkspaceStore {
         }
         for item in items {
             let name = item.lastPathComponent
-            if name.hasPrefix(".") {
+            if WorkspacePath.isDotName(name) {
                 if isICloud, let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name),
                    (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true
                 {

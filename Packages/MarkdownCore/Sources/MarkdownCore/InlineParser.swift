@@ -32,6 +32,9 @@ public enum ParagraphBlockKind: Equatable, Hashable, Sendable {
 /// 行内元素类型。
 public enum InlineSpanKind: Equatable, Hashable, Sendable {
     case escape
+    /// `<local:MyControl/>`、`Vec<settings::Config>`：没加反引号的代码，不是地址。里面照原样，两头的尖括号显示时没有。
+    /// GitHub 那边它仍占着一个链接的位置，只是没有地址，所以不能再套进链接的文字里。
+    case angledCode
     case codeSpan
     case mathSpan
     case strong
@@ -302,7 +305,7 @@ public enum InlineParser {
                     }
                     continue
                 case .addresses:
-                    let address = ch == "<" ? parseAngleAutolink(from: i) : ch == "h" || ch == "H" ? parseBareURL(from: i) : parseAppAddress(from: i)
+                    let address = ch == "<" && isDefinedAddress(at: i) ? parseAngleAutolink(from: i) : parseDefinedAddress(from: i)
                     if let address { spans.append(address.span) }
                     i = address?.nextIndex ?? i + 1
                     continue
@@ -621,8 +624,12 @@ public enum InlineParser {
                    let first = scheme.unicodeScalars.first, isASCIIAlpha(first),
                    scheme.unicodeScalars.allSatisfy({ isASCIIAlpha($0) || isASCIIDigit($0) || $0 == "+" || $0 == "." || $0 == "-" })
                 {
+                    let rest = inner[inner.index(after: colon)...], opens = ["http", "https", "mailto", "tel", "sms"].contains(scheme.lowercased())
+                    // 冒号后面没有斜杠的，除了打得开的那几种，都是没加反引号的代码（`<local:MyControl/>`、`Vec<settings::Config>`）。
+                    // 只去掉两头的尖括号，里面照原样，同 GitHub。预览的 `Web/Preview/src/markdown.mjs`（`angledCode`）是同一条，改一边就改另一边
+                    let isAddress = syntax == .addresses || opens || rest.hasPrefix("/") || rest.hasPrefix("／")
                     let span = InlineSpan(
-                        kind: .autolink(url: inner),
+                        kind: isAddress ? .autolink(url: syntax == .addresses ? LinkAddress.unescaped(inner) : inner) : .angledCode,
                         wholeRange: table.range(index, j + 1),
                         openMarkerRange: table.range(index, index + 1),
                         contentRange: table.range(index + 1, j),
@@ -877,61 +884,41 @@ public enum InlineParser {
                 return ("", j)
             }
 
-            var urlChars: [Unicode.Scalar] = []
+            // 先看写到哪儿为止，再把转义和实体解开
+            func isEscaped(_ index: Int) -> Bool { s[index] == "\\" && index + 1 < end && isASCIIPunctuation(s[index + 1]) }
+            let url: String
             if j < end && s[j] == "<" {
                 j += 1
+                let from = j
                 while j < end && s[j] != ">" {
                     if s[j] == "<" || s[j].value < 0x20 || s[j].value == 0x7F { return nil }
-                    if s[j] == "\\", j + 1 < end, isASCIIPunctuation(s[j + 1]) {
-                        urlChars.append(s[j + 1])
-                        j += 2
-                    } else if let entity = parseEntity(from: j) {
-                        urlChars.append(entity.scalar)
-                        j = entity.nextIndex
-                    } else {
-                        urlChars.append(s[j])
-                        j += 1
-                    }
+                    j += isEscaped(j) ? 2 : 1
                 }
                 guard j < end && s[j] == ">" else { return nil }
+                url = LinkAddress.unescaped(table.string(from, j))
                 j += 1
             } else {
+                let from = j
                 var parenDepth = 0
                 while j < end {
                     let c = s[j]
                     if c == " " || c == "\t" || c == "\n" || c == "\r" || c.value < 0x20 {
                         break
                     }
-                    if c == "\\" && j + 1 < end && isASCIIPunctuation(s[j + 1]) {
-                        urlChars.append(s[j + 1])
-                        j += 2
-                        continue
-                    }
                     if c == "(" {
                         parenDepth += 1
                         if parenDepth > 32 { return nil }
-                        urlChars.append(c)
-                        j += 1
-                        continue
                     }
                     if c == ")" {
                         if parenDepth == 0 { break }
                         parenDepth -= 1
-                        urlChars.append(c)
-                        j += 1
-                        continue
                     }
-                    if let entity = parseEntity(from: j) {
-                        urlChars.append(entity.scalar)
-                        j = entity.nextIndex
-                        continue
-                    }
-                    urlChars.append(c)
-                    j += 1
+                    j += isEscaped(j) ? 2 : 1
                 }
                 if parenDepth != 0 {
                     return nil
                 }
+                url = LinkAddress.unescaped(table.string(from, j))
             }
 
             // 跳过可选空白与标题（"..." / '...' / (...)）
@@ -962,7 +949,7 @@ public enum InlineParser {
                 }
                 return nil
             }
-            return (String(String.UnicodeScalarView(urlChars)), j)
+            return (url, j)
         }
 
         private func parseBareURL(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
@@ -1020,32 +1007,20 @@ public enum InlineParser {
             )
         }
 
-        /// 链接定义里写全的地址，到空白为止：`[标签]: iCloud://笔记/甲.md`。
-        private func parseAppAddress(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
+        /// 链接定义里的地址，到空白为止：`[标签]: https://a.com/b.`、`[标签]: iCloud://笔记/甲.md`。
+        private func parseDefinedAddress(from index: Int) -> (span: InlineSpan, nextIndex: Int)? {
             let s = table.scalars
-            guard index == start || isASCIISpace(s[index - 1]),
-                  AddressInput.schemes.contains(where: { scheme in s[index...].starts(with: (scheme + "://").unicodeScalars) }) else { return nil }
+            guard AddressInput.schemes.contains(where: { s[index...].starts(with: ($0 + "://").unicodeScalars) })
+                || ["http://", "https://"].contains(where: { table.string(index, min(index + $0.count, end)).lowercased() == $0 }),
+                isDefinedAddress(at: index) else { return nil }
             let to = s[index..<end].firstIndex(where: isASCIISpace) ?? end
-            return (bareLink(table.string(index, to), index, to), to)
+            return (bareLink(LinkAddress.unescaped(table.string(index, to)), index, to), to)
         }
 
-        /// 地址里的 HTML 实体，预览、GitHub 都先解开：`?a=1&amp;b=2`。名字只认导出工具常写的几个。
-        private func parseEntity(from index: Int) -> (scalar: Unicode.Scalar, nextIndex: Int)? {
-            let s = table.scalars
-            guard s[index] == "&", let close = s[index..<min(end, index + 10)].firstIndex(of: ";") else { return nil }
-            let name = table.string(index + 1, close)
-            let scalar: Unicode.Scalar? = switch name {
-            case "amp": "&"
-            case "lt": "<"
-            case "gt": ">"
-            case "quot": "\""
-            case "apos": "'"
-            case "nbsp": "\u{A0}"
-            default:
-                name.hasPrefix("#x") || name.hasPrefix("#X") ? UInt32(name.dropFirst(2), radix: 16).flatMap(Unicode.Scalar.init)
-                    : name.hasPrefix("#") ? UInt32(name.dropFirst()).flatMap(Unicode.Scalar.init) : nil
-            }
-            return scalar.map { ($0, close + 1) }
+        /// 是链接定义里写地址的地方：紧跟在 `[标签]:` 后面，中间只有空白。标签、标题里写着网址的不算，那里不是链接。
+        private func isDefinedAddress(at index: Int) -> Bool {
+            guard let colon = table.scalars[..<index].lastIndex(where: { !isASCIISpace($0) }), colon > start else { return false }
+            return table.scalars[colon] == ":" && table.scalars[colon - 1] == "]"
         }
 
         /// `www.` 开头的网址，照 GitHub 的 cmark-gfm。预览的 `Web/Preview/src/bare-links.mjs` 是同一套，改一边就改另一边。

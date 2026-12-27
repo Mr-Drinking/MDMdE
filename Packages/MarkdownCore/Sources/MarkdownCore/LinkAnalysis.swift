@@ -135,6 +135,16 @@ public enum LinkDestination: Equatable, Sendable {
     /// 够不着的地方，或者写得不像路径。App 看不到那里，说不出有没有。
     case unreachable
 
+    /// 指着 iCloud 里的一处，开头写错的照改对了的算。
+    public var isInICloud: Bool {
+        switch self {
+        case .path(let path, _): WorkspacePath.isICloudContainerPath(path)
+        case .section(let scope): scope == .iCloud
+        case .misspelled(let corrected): LinkDestination(href: corrected, in: "").isInICloud
+        case .external, .here, .settings, .unreachable: false
+        }
+    }
+
     /// 链接里 `#` 后面那一段，没写为空。
     public static func fragment(of href: String) -> String? { href.split(atFirst: "#").after }
 

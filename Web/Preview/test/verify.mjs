@@ -777,8 +777,8 @@ const addresses = [
   ['![图](iCloud:笔记/图.png)', null],
   ['<a href="i Cloud://笔记/甲.md">有空格</a>', null],
   ['[像的](iCloudx://笔记/甲.md)', null],
-  // 正文里没加反引号的泛型、命名空间
-  ['返回Vec<settings::Config>', null],
+  ['<iCloud:/笔记/甲.md>', 'iCloud:/笔记/甲.md'],
+  ['[两个冒号](settings::Config)', null],
   ['<a href="javascript:Settings://">混进来的</a>', null],
 ];
 const keptAddresses = await page.evaluate((sources) => sources.map((source) => {

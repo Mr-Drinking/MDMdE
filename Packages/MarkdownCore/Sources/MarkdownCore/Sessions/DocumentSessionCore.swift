@@ -104,6 +104,10 @@ open class DocumentSessionCore {
         if case .frozen = state.connection { return true }
         return false
     }
+    /// 换了 Apple 账号以后留下的旧页：路径没变，可是照着这条路径、照里面的相对链接去找，找到的是新账号里同名的。
+    public var isFromAnotherAccount: Bool {
+        (isDetached || isFrozen) && backupOrigin?.isFromAnotherAccount(than: currentOrigin?()) == true
+    }
     public var frozenGeneration: UInt64? {
         if case .frozen(let generation) = state.connection { return generation }
         return nil

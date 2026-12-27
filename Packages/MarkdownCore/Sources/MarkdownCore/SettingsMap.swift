@@ -134,7 +134,7 @@ public struct SettingsMap: Sendable {
         if let place = place(at: path, []) { return .exact(place) }
         if let place = place(at: path, .caseInsensitive) { return .caseMismatch(place) }
         let attachments = title(of: .attachments) + "/"
-        guard path.hasPrefix(attachments) else { return .missing }
+        guard path.removing(prefix: attachments) != nil else { return .missing }
         // 起先只有一个的时候这样写没错，后来别处也有了同名的。别的只差大小写的，说的还是这一个
         let namesakes = folders.filter { attachments + $0.name == path }.map { SettingsPlace.assetFolder($0.target) }
         return namesakes.count > 1 ? .ambiguous(namesakes) : namesakes.first.map(Match.caseMismatch) ?? (areFoldersListed ? .missing : .unknown)
@@ -149,12 +149,14 @@ public struct SettingsMap: Sendable {
     }
 
     private func find(_ path: String, under place: SettingsPlace, _ options: String.CompareOptions) -> SettingsPlace? {
+        let parts = WorkspacePath.components(of: path, omittingEmpty: false)
         for child in children(of: place) {
             let title = title(of: child)
             if path.compare(title, options: options) == .orderedSame { return child }
-            // 组件的名字里有斜杠（`@braintree/sanitize-url`），不能先按斜杠切开
-            if let head = path.range(of: title + "/", options: options.union(.anchored)),
-               let found = find(String(path[head.upperBound...]), under: child, options) { return found }
+            // 组件的名字里有斜杠（`@braintree/sanitize-url`），名字占几段就比几段
+            let length = WorkspacePath.components(of: title).count
+            if parts.count > length, parts.prefix(length).joined(separator: "/").compare(title, options: options) == .orderedSame,
+               let found = find(parts.dropFirst(length).joined(separator: "/"), under: child, options) { return found }
         }
         return nil
     }

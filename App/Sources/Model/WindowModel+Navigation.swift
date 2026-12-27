@@ -14,11 +14,11 @@ import UIKit
 extension WindowModel {
     // MARK: 后退、前进与侧滑
 
-    /// 设置里一直能退：退到头，回打开设置的那一页。
+    /// 设置里一直能退：退到头，回打开设置的那一页。「返回上一页」退到头，新开的标签页还能回来处（`returnToOpener`）。
     var canTapBack: Bool {
         switch navBehavior {
         case .parentPath: return currentDocument != nil || currentPage.isSettings
-        case .previousFile: return currentTab.canGoBackInHistory || currentPage.isSettings
+        case .previousFile: return currentTab.canGoBackInHistory || openerTab != nil || currentPage.isSettings
         case .switchTab: return currentIndex > 0
         }
     }
@@ -50,7 +50,7 @@ extension WindowModel {
             }
             revealInFileTree(parent.isEmpty ? doc : parent, usesSidebar: usesSidebar)
         case .previousFile:
-            if currentPage.isSettings, !currentTab.canGoBackInHistory { leaveSettings() } else { stepInHistory { $0.goBack() } }
+            if currentTab.canGoBackInHistory { stepInHistory { $0.goBack() } } else { returnToOpener() }
         case .switchTab:
             guard currentIndex > 0 else { return }
             selectTab(tabs[currentIndex - 1].id)
@@ -85,7 +85,7 @@ extension WindowModel {
         }
     }
 
-    /// 当前标签页在自己的访问记录里走一步。`<` `>` 设成「返回上一个文件」时、侧滑、菜单里的「返回」「前进」都走这里。
+    /// 当前标签页在自己的访问记录里走一步。`<` `>` 设成「返回上一页」时、侧滑、菜单里的「返回」「前进」都走这里。
     /// 侧滑用 `animated: false`：旧页已经跟着手指滑出去了，再加动画会多动一次。
     private func stepInHistory(animated: Bool = true, _ step: @escaping (inout TabHistory<TabHistoryEntry>) -> Bool) {
         guard tabs.indices.contains(currentIndex) else { return }
@@ -201,14 +201,25 @@ extension WindowModel {
         stepInHistory(animated: animated) { $0.goForward() }
     }
 
-    /// 设置按「<」退到头，回打开它的那一页：就在这个标签页里打开的，是它前面那一页；新开的，关掉自己回来源，来源不在了换成起始页。
+    /// 设置按「<」退到头，回打开它的那一页：就在这个标签页里打开的，是它前面那一页；新开的见 `returnToOpener`。
     private func leaveSettings() {
         if let index = currentTab.historyEntries[..<currentTab.historyIndex].lastIndex(where: { !$0.page.isSettings }) {
             jumpToHistory(index: index)
-        } else if let opener = currentTab.openerID, tabs.contains(where: { $0.id == opener }) {
+        } else {
+            returnToOpener()
+        }
+    }
+
+    /// 当前标签页是从哪个标签页里新开的。「＋」新建的没有，来源关掉了也没有。
+    var openerTab: BrowserTab? { currentTab.openerID.flatMap { opener in tabs.first { $0.id == opener } } }
+
+    /// 「<」退到头，从哪儿来就回哪儿去（作者定）：新开的标签页关掉自己，回来源。右滑做不到这一步，所以和关标签页一样淡入淡出，
+    /// 不带退一页的动画（作者定）。没有来源的，设置在这个标签页里退到起始页，别的不动。
+    func returnToOpener() {
+        if openerTab != nil {
             // 关掉以后选中的就是来源（`TabListLogic.selectionAfterClosing`）
             closeTab(selectedID)
-        } else {
+        } else if currentPage.isSettings {
             turnPage(.back) { tabs[currentIndex].history.prependAndJumpToRoot(.startPage) }
         }
     }
@@ -746,9 +757,8 @@ extension WindowModel {
         var updated = tabs
         updated[homeIndex].display = display
         // 从这个预览标签页打开的，来源改认文稿页：只是收起预览，那一篇一直开着，关掉还要回得去
-        for index in updated.indices where updated[index].openerID == closing {
-            updated[index].openerID = updated[index].id == home ? nil : home
-        }
+        updated.replaceOpener(closing, with: home)
+        recentlyClosed.replaceOpener(closing, with: home)
         tabs = updated
         finishClosingTab(closing, recordInHistory: false, returningTo: home)
     }

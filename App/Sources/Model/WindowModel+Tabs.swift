@@ -138,6 +138,7 @@ extension WindowModel {
         let restored = recentlyClosed.remove(at: index)
         // 同一篇的文稿页开着，不等于关掉的预览标签页还在：要同一种页才切过去。设置能同时开几个，总是另开
         if let path = restored.documentPath, let existing = openTabs(on: path).first(where: { $0.currentPage == restored.currentPage }) {
+            replaceOpener(restored.id, with: existing.id)
             selectTab(existing.id)
             closeTabOverview()
             return
@@ -149,12 +150,19 @@ extension WindowModel {
             return
         }
         copySettingsState(from: restored, to: copy.id)
+        replaceOpener(restored.id, with: copy.id)
         let insertAt = min(currentIndex + 1, tabs.count)
         turnPage {
             tabs.insert(copy, at: insertAt)
             selectedID = copy.id
         }
         closeTabOverview()
+    }
+
+    /// 从它里面新开的，关掉了的也算，来源改认 `new`。
+    private func replaceOpener(_ old: UUID, with new: UUID) {
+        tabs.replaceOpener(old, with: new)
+        recentlyClosed.replaceOpener(old, with: new)
     }
 
     func reopenMostRecentlyClosedTab() {

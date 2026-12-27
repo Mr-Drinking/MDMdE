@@ -821,7 +821,7 @@ public enum PathResolver {
     }
 }
 
-/// 逐标签页访问历史栈（供「返回上一个文件」模式及边缘跟手侧滑「来时路」共用）。
+/// 逐标签页访问历史栈（供「返回上一页」模式及边缘跟手侧滑「来时路」共用）。
 public struct TabHistory<Page: Equatable & Sendable>: Equatable, Sendable {
     public private(set) var entries: [Page]
     public private(set) var currentIndex: Int

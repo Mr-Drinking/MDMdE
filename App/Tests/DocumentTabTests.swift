@@ -80,6 +80,7 @@ final class DocumentTabTests: SwipeTestCase {
     }
 
     /// 从预览里点链接开出另一篇，再回来收起预览：收起的只是预览，那一篇的来源改认文稿页，关掉它回到这里，不跳到别的标签页。
+    /// 收起以前就关掉了的也一样，重新打开还认得来源。
     func testATabOpenedFromThePreviewComesBackToTheDocument() async throws {
         for mode in [PreviewMode.split, .newTab] {
             let app = try makeTwoWindowApp(), win = app.first
@@ -97,12 +98,18 @@ final class DocumentTabTests: SwipeTestCase {
             XCTAssertEqual(win.currentDocument, other)
             let opened = win.selectedID
             win.selectTab(preview, animated: false)
+            win.openFile(try await app.store.createDocument(in: folder, named: "丙"), inNewTab: true)
+            let closed = win.selectedID
+            win.closeTab(closed)
+            XCTAssertEqual(win.selectedID, preview)
             win.tapPreview(allowsSplit: true)
             XCTAssertEqual(win.selectedID, home)
             XCTAssertEqual(win.tabs.contains { $0.id == preview }, mode == .split)
             win.selectTab(opened, animated: false)
             win.closeTab(opened)
             XCTAssertEqual(win.selectedID, home, "\(mode)")
+            win.reopenClosedTab(closed)
+            XCTAssertEqual(win.openerTab?.id, home, "\(mode)")
         }
     }
 

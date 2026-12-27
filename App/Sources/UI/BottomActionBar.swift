@@ -171,13 +171,16 @@ struct BackNavButton: View {
                     }
                 }
             case .previousFile:
-                let entries = model.backHistoryEntries()
-                if !entries.isEmpty {
+                let entries = model.backHistoryEntries(), opener = model.openerTab
+                if !entries.isEmpty || opener != nil {
                     Section("返回记录") {
                         ForEach(entries, id: \.index) { entry in
                             PageMenuButton(page: entry.page, symbol: model.kind(of: entry.page).symbol) {
                                 model.jumpToHistory(index: entry.index)
                             }
+                        }
+                        if let opener {
+                            PageMenuButton(page: opener.currentPage, symbol: model.kind(of: opener).symbol) { model.returnToOpener() }
                         }
                     }
                 }

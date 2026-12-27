@@ -286,4 +286,9 @@ extension [BrowserTab] {
         guard tab.currentPage != .startPage else { return }
         self = Array(([tab] + filter { $0.currentPage != tab.currentPage }).prefix(12))
     }
+
+    /// 来源标签页换了标识（关掉又重新打开），或者由另一个顶替（收起预览标签页）：从它里面新开的跟着改认，「<」还回得去。
+    public mutating func replaceOpener(_ old: UUID, with new: UUID) {
+        for index in indices where self[index].openerID == old { self[index].openerID = self[index].id == new ? nil : new }
+    }
 }

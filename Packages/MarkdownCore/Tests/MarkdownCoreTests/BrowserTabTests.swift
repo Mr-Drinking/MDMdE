@@ -235,6 +235,16 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(closed.compactMap(\.documentPath), (8..<20).reversed().map { "\($0).md" })
     }
 
+    func testTabsFollowTheirOpenerToItsNewID() {
+        let old = UUID(), new = UUID(), other = UUID()
+        var tabs = [
+            BrowserTab(page: .document("甲.md"), openerID: old), BrowserTab(page: .document("乙.md"), openerID: other),
+            BrowserTab(id: new, openerID: old), BrowserTab(page: .document("丙.md")),
+        ]
+        tabs.replaceOpener(old, with: new)
+        XCTAssertEqual(tabs.map(\.openerID), [new, other, nil, nil], "自己不能是自己的来源")
+    }
+
     func testEmptyStartPageIsAStartPageWithNothingToGoBackTo() {
         XCTAssertTrue(BrowserTab().isEmptyStartPage, "新开的标签页")
         XCTAssertFalse(BrowserTab(page: .document("甲.md")).isEmptyStartPage, "停在文稿上的，没有可以后退的记录也不算")

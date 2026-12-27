@@ -766,7 +766,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(win.recentlyClosed.map(\.currentPage), [.settings(.editor), .document(docA)])
     }
 
-    /// 「返回路径上一级」一级一级往上，不管是从哪里直接进来的；「返回上一个文件」和右滑按来时的顺序退。「>」都回到刚退出来的那一级。
+    /// 「返回路径上一级」一级一级往上，不管是从哪里直接进来的；「返回上一页」和右滑按来时的顺序退。「>」都回到刚退出来的那一级。
     /// 退到头都回打开设置的那一页。
     func testBackAndForwardInsideSettings() async throws {
         func pages(_ win: WindowModel, _ steps: Int, _ step: (WindowModel) -> Void) -> [TabPage] {
@@ -894,6 +894,126 @@ final class WindowModelTests: XCTestCase {
         }
     }
 
+    /// 「返回上一页」从哪儿来就回哪儿去（作者定）：在标签页里换过页的一页页退，退到头，新开的关掉自己，回打开它的那一页。
+    /// 「＋」新建的、来源已经关掉的，退到头变灰；「返回路径上一级」只拉出文件列表，不关标签页。
+    func testBackReturnsToWhereThePageCameFrom() async throws {
+        let app = launch(try makeEnvironment(), primary: false), win = app.win
+        win.navBehavior = .previousFile
+        win.openPlacement = .newTab
+        var docs: [String] = []
+        for name in ["甲", "乙", "丙", "丁"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
+        XCTAssertFalse(win.canTapBack, "起始页")
+        win.openFile(docs[0])
+        let first = win.selectedID
+        win.openFile(docs[1])
+        let second = win.selectedID
+        XCTAssertEqual(win.openerTab?.id, first)
+        win.openFile(docs[2], inNewTab: false)
+        _ = try await loadedSession(docs[2], in: win)
+
+        // 丙替换了乙，乙是从甲里新开的，甲用掉了起始页：一路退回起始页
+        win.tapBack(usesSidebar: false)
+        try await waitUntil { win.currentDocument == docs[1] }
+        XCTAssertEqual(win.selectedID, second)
+        XCTAssertTrue(win.canTapBack)
+        win.tapBack(usesSidebar: false)
+        try await waitUntil { win.tabs.map(\.id) == [first] }
+        XCTAssertEqual(win.currentDocument, docs[0])
+        XCTAssertEqual(win.recentlyClosed.map(\.id), [second], "照常找得回来")
+        win.tapBack(usesSidebar: false)
+        XCTAssertEqual(win.currentPage, .startPage)
+        XCTAssertFalse(win.canTapBack, "到头了")
+        win.tapForward(usesSidebar: false)
+        XCTAssertEqual(win.currentDocument, docs[0])
+
+        // 重新打开的还认得来源。来源换过页了，回到它此刻停的那一页；长按菜单里点来源不用先退到头
+        win.reopenClosedTab(second)
+        let reopened = win.selectedID
+        win.selectTab(first, animated: false)
+        win.openFile(docs[3], inNewTab: false)
+        win.selectTab(reopened, animated: false)
+        win.openFile(docs[2], inNewTab: false)
+        XCTAssertEqual(win.openerTab?.id, first)
+        win.returnToOpener()
+        try await waitUntil { win.tabs.map(\.id) == [first] }
+        XCTAssertEqual(win.currentDocument, docs[3])
+
+        // 「＋」新建的没有来处，来源关掉了也没有，正开着的文稿不动。来源又打开了，还认得它
+        win.newTab()
+        XCTAssertFalse(win.canTapBack, "「＋」新建的")
+        win.tapBack(usesSidebar: false)
+        XCTAssertEqual(win.tabs.count, 2)
+        win.closeCurrentTab()
+        win.openFile(docs[1])
+        let last = win.selectedID
+        win.closeTab(first)
+        try await waitUntil { win.tabs.map(\.id) == [last] }
+        XCTAssertFalse(win.canTapBack, "来源关掉了")
+        win.tapBack(usesSidebar: false)
+        XCTAssertEqual(win.currentDocument, docs[1])
+        win.reopenClosedTab(first)
+        let source = win.selectedID
+        win.selectTab(last, animated: false)
+        XCTAssertEqual(win.openerTab?.id, source, "来源又打开了")
+        win.closeAllTabs()
+        try await waitUntil { win.currentPage == .startPage }
+        win.reopenClosedTab(source)
+        win.reopenClosedTab(last)
+        XCTAssertEqual(win.openerTab?.currentPage, .document(docs[3]), "两个都关掉再打开")
+
+        win.navBehavior = .parentPath
+        let tabs = win.tabs.map(\.id)
+        win.tapBack(usesSidebar: false)
+        XCTAssertEqual(win.currentDocument, docs[1], "返回路径上一级")
+        XCTAssertEqual(win.tabs.map(\.id), tabs)
+    }
+
+    /// 回来处要关掉这一页，没存的字先存；有冲突的离不开，留在原页上问，放弃了才接着回去。
+    /// 存盘的时候切到了别的标签页，照样关掉，人留在切过去的那一页。
+    func testReturningToTheOpenerSavesFirst() async throws {
+        let app = launch(try makeEnvironment(), primary: false), win = app.win
+        win.navBehavior = .previousFile
+        win.openPlacement = .newTab
+        let docA = try await app.store.createDocument(in: folder, named: "甲"), docB = try await app.store.createDocument(in: folder, named: "乙")
+        win.openFile(docA)
+        let opener = win.selectedID
+        func open() async throws -> DocumentSession {
+            win.selectTab(opener, animated: false)
+            win.openFile(docB)
+            return try await loadedSession(docB, in: win)
+        }
+
+        var session = try await open()
+        session.applyExternalBatchReplacement("没存的字。\n")
+        XCTAssertTrue(session.needsAttentionBeforeLeaving)
+        win.tapBack(usesSidebar: false)
+        try await waitUntil { win.tabs.map(\.id) == [opener] }
+        XCTAssertEqual(try String(contentsOf: XCTUnwrap(app.store.url(for: docB)), encoding: .utf8), "没存的字。\n")
+
+        session = try await open()
+        win.newTab()
+        let elsewhere = win.selectedID
+        win.selectTab(try XCTUnwrap(win.tabs.first { $0.documentPath == docB }).id, animated: false)
+        session.applyExternalBatchReplacement("又没存。\n")
+        win.tapBack(usesSidebar: false)
+        win.selectTab(elsewhere, animated: false)
+        try await waitUntil { !win.tabs.contains { $0.documentPath == docB } }
+        XCTAssertEqual(win.selectedID, elsewhere)
+        XCTAssertEqual(try String(contentsOf: XCTUnwrap(app.store.url(for: docB)), encoding: .utf8), "又没存。\n")
+        win.closeTab(elsewhere)
+
+        session = try await open()
+        let conflicted = win.selectedID
+        session.hasExternalConflict = true
+        win.tapBack(usesSidebar: false)
+        try await waitUntil { win.pendingUnsavedClose != nil && !win.isSavingBeforeClose }
+        XCTAssertEqual(win.tabs.map(\.id), [opener, conflicted])
+        XCTAssertEqual(win.selectedID, conflicted)
+        win.resolveUnsavedClose(try XCTUnwrap(win.pendingUnsavedClose), keepCopy: false)
+        try await waitUntil { win.tabs.map(\.id) == [opener] }
+        XCTAssertEqual(win.selectedID, opener)
+    }
+
     /// 停在设置上退出，重开还在设置上，都从第一级开始：几个设置标签页都在，和文稿记在一起的前后都还在，退得回去、走得过去。
     /// 「最近关闭」里的设置也还在，都成了第一级，只留最近的一个。
     func testPrimaryWindowRestoresSettings() async throws {
@@ -934,7 +1054,8 @@ final class WindowModelTests: XCTestCase {
 
     // MARK: - 返回和前进
 
-    /// 侧滑和设成「返回上一个文件」的按钮走同样的步子：逐页后退、前进，到头不动；没存的字先存好再离开。
+    /// 在标签页自己的记录里，侧滑和设成「返回上一页」的按钮走同样的步子：逐页后退、前进，到头不动；没存的字先存好再离开。
+    /// 退到头还有来源的，见 `testBackReturnsToWhereThePageCameFrom`。
     func testSwipingAndTheButtonsWalkTheSameHistory() async throws {
         typealias Step = (WindowModel) -> Void
         let walks: [(name: String, back: Step, forward: Step)] = [

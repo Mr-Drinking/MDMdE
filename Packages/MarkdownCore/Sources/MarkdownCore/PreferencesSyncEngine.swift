@@ -78,8 +78,6 @@ public final class PreferencesSyncEngine {
     /// 基线：设置一份、收藏一份，各记账号标识和云端标记，只记读得回的内容（决定第六节第 5、14 条）。
     public static let preferencesBaselineDefaultsKey = "mdmde_syncBaselinePreferences_v3"
     public static let favoritesBaselineDefaultsKey = "mdmde_syncBaselineFavorites_v3"
-    /// 这台设备存过新版基线。之后基线没了（清掉、读不出）不再按并集合并，要先比对、两边不一样就问（决定第六节第 5 条）。
-    public static let baselineEstablishedDefaultsKey = "mdmde_syncBaselineEstablished_v3"
     /// 同步的收藏超过上限的提示已经在窗口里显示过；回到上限以内时清掉。
     public static let favoriteLimitNoticedDefaultsKey = "mdmde_favoriteSyncLimitNoticed_v1"
     /// 云端标记（决定第六节第 12 条）：值是随机编号。对不上说明云端被清空、被另一台设备重新设置，或换了账号。
@@ -218,24 +216,19 @@ public final class PreferencesSyncEngine {
         self.limits = limits
         self.makeMarker = makeMarker
 
-        guard defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool == true else { return }
+        guard defaults.object(forKey: Self.syncEnabledDefaultsKey) as? Bool == true,
+              let confirmed = defaults.data(forKey: Self.confirmedAccountDefaultsKey) else { return }
         let identity = currentAccountIdentity()
-        if let confirmed = defaults.data(forKey: Self.confirmedAccountDefaultsKey) {
-            if let identity, recordedAccounts().contains(where: { !SyncAccountIdentity.isSame($0, identity) }) {
-                // App 没在运行的时候换了 Apple 账号：关掉、清基线、记下要提示一次。旧账号的条目由 App 在第一次合并前清掉
-                defaults.set(false, forKey: Self.syncEnabledDefaultsKey)
-                defaults.removeObject(forKey: Self.confirmedAccountDefaultsKey)
-                defaults.set(true, forKey: Self.pendingAccountChangedNoticeDefaultsKey)
-                clearBaselines()
-                accountChangedAtLaunch = true
-            } else {
-                // 记下的标识是空的（当时认不出）而现在认得出：补记上，以后才认得出换号
-                if confirmed.isEmpty, let identity { defaults.set(identity, forKey: Self.confirmedAccountDefaultsKey) }
-                phase = .active
-            }
+        if let identity, recordedAccounts(loadBaseline()).contains(where: { !SyncAccountIdentity.isSame($0, identity) }) {
+            // App 没在运行的时候换了 Apple 账号：关掉、清基线、记下要提示一次。旧账号的条目由 App 在第一次合并前清掉
+            defaults.set(false, forKey: Self.syncEnabledDefaultsKey)
+            defaults.removeObject(forKey: Self.confirmedAccountDefaultsKey)
+            defaults.set(true, forKey: Self.pendingAccountChangedNoticeDefaultsKey)
+            clearBaselines()
+            accountChangedAtLaunch = true
         } else {
-            // 0.3.2 及更早的版本没有这个标记：开着同步升级上来的设备一直在同步，按已经和当前账号确认过算
-            defaults.set(identity ?? Data(), forKey: Self.confirmedAccountDefaultsKey)
+            // 记下的标识是空的（当时认不出）而现在认得出：补记上，以后才认得出换号
+            if confirmed.isEmpty, let identity { defaults.set(identity, forKey: Self.confirmedAccountDefaultsKey) }
             phase = .active
         }
     }
@@ -316,7 +309,7 @@ public final class PreferencesSyncEngine {
     /// 合并前照样核对云端标记（决定第六节第 11 条）。可以重复调用，和 KVS 的 `AccountChange` 谁先到都一样。
     public func identityDidChange() {
         guard let identity = currentAccountIdentity() else { return }
-        if recordedAccounts().contains(where: { !SyncAccountIdentity.isSame($0, identity) }) {
+        if recordedAccounts(loadBaseline()).contains(where: { !SyncAccountIdentity.isSame($0, identity) }) {
             accountDidChange()
         }
     }
@@ -402,45 +395,30 @@ public final class PreferencesSyncEngine {
             return
         }
 
-        // 前提二：云端标记与基线一致
-        let cloudMarker = readMarker()
-        let baseline: Baseline?
-        let marker: String
-        switch loaded {
-        case .valid(let stored):
-            guard let cloudMarker else {
-                if afterNotification { restartComparison() }
-                return
-            }
-            guard cloudMarker == stored.marker else {
-                restartComparison()
-                return
-            }
-            baseline = stored
-            marker = cloudMarker
-        case .unreadable:
+        // 前提二：有基线，云端标记和它一致
+        guard let baseline = loaded else {
             restartComparison()
             return
-        case .none:
-            guard !defaults.bool(forKey: Self.baselineEstablishedDefaultsKey) else {
-                restartComparison()
-                return
-            }
-            // 升级后第一次合并：这台设备从没有过新版基线，按并集合并
-            baseline = nil
-            marker = cloudMarker ?? makeMarker()
+        }
+        guard let marker = readMarker() else {
+            if afterNotification { restartComparison() }
+            return
+        }
+        guard marker == baseline.marker else {
+            restartComparison()
+            return
         }
 
         // 前提三：本机读得出。读不出时以云端为准套用一次，不往云端推（决定第六节第 17 条）
         let local = currentLocalSnapshot()
         guard local.isReadable else {
-            restoreUnreadableLocalState(local, marker: marker, writesMarker: cloudMarker == nil, account: identity ?? baseline?.account)
+            restoreUnreadableLocalState(local, marker: marker, account: identity ?? baseline.account)
             return
         }
 
-        // 设置：每一项都比；云端没有的键按基线（没变）算。基线里没有的一项是升级以后才有的，按默认值算：
+        // 设置：每一项都比；云端没有的键按基线（没变）算。基线里没有的一项是后来才加的，按默认值算：
         // 不算的话，本机没动过的默认值会当成刚改的，盖掉别的设备设好的值
-        let preferencesBaseline = baseline.map { SyncedPreferencesPayload().fullMap.merging($0.preferences) { $1 } }
+        let preferencesBaseline = SyncedPreferencesPayload().fullMap.merging(baseline.preferences) { $1 }
         let remotePreferences = SyncedPreferencesPayload.fullMap(
             fromRemote: readRemotePreferenceFields(), baseline: preferencesBaseline
         )
@@ -449,25 +427,18 @@ public final class PreferencesSyncEngine {
         )
 
         // 收藏
-        let favoritesBaseline = baseline?.favorites
-        let remoteFavorites = readRemoteFavorites(baseline: favoritesBaseline)
-        var favorites = ThreeWayMerge.merge(local: local.favorites, remote: remoteFavorites, baseline: favoritesBaseline)
+        let remoteFavorites = readRemoteFavorites(baseline: baseline.favorites)
+        var favorites = ThreeWayMerge.merge(local: local.favorites, remote: remoteFavorites, baseline: baseline.favorites)
         let braked = isMassDeletion(favorites, localCount: local.favorites.count, remoteCount: remoteFavorites.count)
 
         var plan = WritePlan()
-        if cloudMarker == nil { plan.marker = marker }
         let defaultPreferences = SyncedPreferencesPayload()
         for (field, change) in preferences.remote {
-            // 斟酌不删设置键：改回默认值时写默认值（还没升级的设备只认有的键）
-            let value = switch change {
+            // 斟酌不删设置键，改回默认值时写默认值：云端没有的键算没变，删了别的设备就跟不过来
+            plan.preferences[field] = switch change {
             case .set(let value): value
             case .remove: defaultPreferences.value(for: field)
             }
-            // 没有基线时云端缺的键不补默认值：缓存可能还没到齐，补上会盖掉别的设备在服务器上的值
-            if preferencesBaseline == nil, remotePreferences[field] == nil, value == defaultPreferences.value(for: field) {
-                continue
-            }
-            plan.preferences[field] = value
         }
         var isOverLimit = false
         if !braked {
@@ -495,8 +466,8 @@ public final class PreferencesSyncEngine {
             merged: preferences.merged, written: plan.preferences, old: preferencesBaseline
         )
         let verifiedFavorites = braked
-            ? (favoritesBaseline ?? [:])
-            : verifiedFavoriteBaseline(merged: favorites.merged, plan: plan, old: favoritesBaseline)
+            ? baseline.favorites
+            : verifiedFavoriteBaseline(merged: favorites.merged, plan: plan, old: baseline.favorites)
 
         // 改本机
         if !preferences.local.isEmpty || (!braked && !favorites.local.isEmpty) {
@@ -513,7 +484,7 @@ public final class PreferencesSyncEngine {
         // 存基线：标记读不回就不存，下次照样按这次之前的基线合并
         if markerVerified {
             saveBaseline(Baseline(
-                account: identity ?? baseline?.account ?? confirmedAccount(),
+                account: identity ?? baseline.account ?? confirmedAccount(),
                 marker: marker,
                 preferences: verifiedPreferences,
                 favorites: verifiedFavorites
@@ -533,18 +504,10 @@ public final class PreferencesSyncEngine {
     }
 
     /// 本机的收藏或设置读不出：以云端为准套用一次。云端有的键套到本机，本机独有的留着（下一次正常合并再推上去），
-    /// 这次不往云端写内容；云端没有标记时只写标记。基线记云端此刻的状态。
-    private func restoreUnreadableLocalState(_ local: LocalSnapshot, marker: String, writesMarker: Bool, account: Data?) {
+    /// 这次不往云端写。基线记云端此刻的状态。
+    private func restoreUnreadableLocalState(_ local: LocalSnapshot, marker: String, account: Data?) {
         let remotePreferences = SyncedPreferencesPayload.fullMap(fromRemote: readRemotePreferenceFields(), baseline: nil)
         let remoteFavorites = readRemoteFavorites(baseline: nil)
-        if writesMarker {
-            cloudStore.set(marker, forKey: Self.cloudMarkerKey)
-            guard readMarker() == marker else {
-                noteQuotaExceeded()
-                return
-            }
-            _ = cloudStore.synchronize()
-        }
         let localPreferences = local.preferences.fullMap
         let preferenceChanges = remotePreferences.filter { localPreferences[$0.key] != $0.value }
         var favoriteChanges: [String: ThreeWayMerge.Change<FavoriteSyncRecord>] = [:]
@@ -569,7 +532,7 @@ public final class PreferencesSyncEngine {
     /// 下次合并它们算本机新增（重试），不会被当成别的设备删的（决定第六节第 14 条）。代价是这一刻还没合并进来的
     /// 远端删除会被当成本机新增推回去：宁可少删，不可误删。
     private func forgetUnconfirmedFavoritesInBaseline() {
-        guard case .valid(var baseline) = loadBaseline() else { return }
+        guard var baseline = loadBaseline() else { return }
         let present = Set(cloudStore.allKeys)
         let kept = baseline.favorites.filter { present.contains($0.key) }
         guard kept.count != baseline.favorites.count else { return }
@@ -577,7 +540,7 @@ public final class PreferencesSyncEngine {
         saveBaseline(baseline)
     }
 
-    /// 基线不能用了（云端标记对不上、读不到标记且通知已到、基线读不出或清空过）：清掉基线，重新比对，不一样就问。
+    /// 基线不能用了（没有、读不出、云端标记对不上、读不到标记且通知已到）：清掉基线，重新比对，不一样就问。
     private func restartComparison() {
         clearBaselines()
         cloudStateDidArrive()
@@ -606,7 +569,7 @@ public final class PreferencesSyncEngine {
         var isEmpty: Bool { marker == nil && preferences.isEmpty && favoriteSets.isEmpty && favoriteRemovals.isEmpty }
     }
 
-    /// 按 KVS 里的全部键（含设置、标记、旧版本留下的键）算出写完以后的键数，超过上限就少加收藏，从最早收藏的开始让出。
+    /// 按 KVS 里的全部键（含设置、标记、不再用的键）算出写完以后的键数，超过上限就少加收藏，从最早收藏的开始让出。
     /// 空间已满时一条也不新增。交回让出的键。
     private func fitToKeyBudget(_ plan: inout WritePlan) -> [String] {
         let existing = Set(cloudStore.allKeys)
@@ -849,13 +812,6 @@ public final class PreferencesSyncEngine {
         var favorites: [String: FavoriteSyncRecord]
     }
 
-    enum LoadedBaseline {
-        case none
-        case valid(Baseline)
-        /// 存了但读不出、两份对不上：读不出不等于没有，不能当成没有基线去取并集。
-        case unreadable
-    }
-
     private struct StoredPreferences: Codable {
         var account: Data?
         var marker: String
@@ -868,21 +824,20 @@ public final class PreferencesSyncEngine {
         var records: [String: FavoriteSyncRecord]
     }
 
-    func loadBaseline() -> LoadedBaseline {
-        let preferencesData = defaults.data(forKey: Self.preferencesBaselineDefaultsKey)
-        let favoritesData = defaults.data(forKey: Self.favoritesBaselineDefaultsKey)
-        if preferencesData == nil, favoritesData == nil { return .none }
-        guard let preferencesData, let favoritesData,
+    /// 没有、读不出、两份对不上都为 nil：分不清哪些是别的设备删的，不能拿来合并。
+    func loadBaseline() -> Baseline? {
+        guard let preferencesData = defaults.data(forKey: Self.preferencesBaselineDefaultsKey),
+              let favoritesData = defaults.data(forKey: Self.favoritesBaselineDefaultsKey),
               let preferences = try? JSONDecoder().decode(StoredPreferences.self, from: preferencesData),
               let favorites = try? JSONDecoder().decode(StoredFavorites.self, from: favoritesData),
               preferences.marker == favorites.marker, !preferences.marker.isEmpty
-        else { return .unreadable }
+        else { return nil }
         var values: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
         for (raw, value) in preferences.values {
             if let field = SyncedPreferenceField(rawValue: raw) { values[field] = value }
         }
         let account = [preferences.account, favorites.account].compactMap { $0 }.first { !$0.isEmpty }
-        return .valid(Baseline(account: account, marker: preferences.marker, preferences: values, favorites: favorites.records))
+        return Baseline(account: account, marker: preferences.marker, preferences: values, favorites: favorites.records)
     }
 
     private func saveBaseline(_ baseline: Baseline) {
@@ -898,7 +853,6 @@ public final class PreferencesSyncEngine {
         else { return }
         defaults.set(preferencesData, forKey: Self.preferencesBaselineDefaultsKey)
         defaults.set(favoritesData, forKey: Self.favoritesBaselineDefaultsKey)
-        defaults.set(true, forKey: Self.baselineEstablishedDefaultsKey)
     }
 
     private func clearBaselines() {
@@ -913,11 +867,8 @@ public final class PreferencesSyncEngine {
     }
 
     /// 记下的账号：基线里的和确认过的（认得出的那些）。
-    private func recordedAccounts(_ loaded: LoadedBaseline? = nil) -> [Data] {
-        var accounts: [Data] = []
-        if case .valid(let baseline) = loaded ?? loadBaseline(), let account = baseline.account { accounts.append(account) }
-        if let confirmed = confirmedAccount() { accounts.append(confirmed) }
-        return accounts
+    private func recordedAccounts(_ baseline: Baseline?) -> [Data] {
+        [baseline?.account, confirmedAccount()].compactMap(\.self)
     }
 
     private var isCloudStateConfirmedForCurrentAccount: Bool {
@@ -963,7 +914,7 @@ public final class PreferencesSyncEngine {
         return false
     }
 
-    /// 云端这一类设备已有的设置键（原样，没有换写法）。
+    /// 云端这一类设备已有的设置键，原样。
     private func readRemotePreferenceFields() -> [SyncedPreferenceField: SyncedPreferenceValue] {
         var result: [SyncedPreferenceField: SyncedPreferenceValue] = [:]
         for field in SyncedPreferenceField.allCases {
@@ -987,7 +938,7 @@ public final class PreferencesSyncEngine {
 
     private func readFieldValue(_ field: SyncedPreferenceField, forKey key: String) -> SyncedPreferenceValue? {
         switch field {
-        case .showsLineNumbers, .usesOLEDBlack, .opensFileLinksInNewTab, .alwaysShowTabStripOnWide, .opensInPreview:
+        case .showsLineNumbers, .usesOLEDBlack, .alwaysShowTabStripOnWide, .opensInPreview:
             return cloudStore.bool(forKey: key).map(SyncedPreferenceValue.bool)
         case .fontSizeOffset, .maxLineWidth:
             return cloudStore.double(forKey: key).map(SyncedPreferenceValue.double)

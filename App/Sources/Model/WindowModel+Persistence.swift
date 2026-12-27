@@ -13,7 +13,7 @@ import MarkdownCore
 private struct SavedTabsPayload: Codable {
     let tabs: [BrowserTab]
     let selectedID: UUID?
-    let recentlyClosed: [BrowserTab]?
+    let recentlyClosed: [BrowserTab]
 }
 
 extension WindowModel {
@@ -292,9 +292,7 @@ extension WindowModel {
             copy.removeDocuments(where: WorkspacePath.isICloudContainerPath)
             return copy
         }
-        let scrubbedClosed = saved.recentlyClosed.map {
-            closedTabs($0, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
-        }
+        let scrubbedClosed = closedTabs(saved.recentlyClosed, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
         let kept = droppingEmptiedPreviewTabs(scrubbedTabs, from: saved)
         let payload = SavedTabsPayload(tabs: kept.tabs, selectedID: kept.selectedID, recentlyClosed: scrubbedClosed)
         if let encoded = try? JSONEncoder().encode(payload) {
@@ -314,8 +312,7 @@ extension WindowModel {
     struct SavedTabs {
         let tabs: [BrowserTab]
         let selectedID: UUID
-        /// nil：存下来的记录里没有这一项（旧版本存的），窗口里的「最近关闭」不动。
-        let recentlyClosed: [BrowserTab]?
+        let recentlyClosed: [BrowserTab]
         /// 找不到文稿时给用户看的提示。
         let notice: String?
     }
@@ -348,15 +345,11 @@ extension WindowModel {
             selectedID = cleaned[0].id
         }
 
-        var recentlyClosed: [BrowserTab]?
-        if let closed = saved.recentlyClosed {
-            var kept: [BrowserTab] = []
-            // 从最早的记起。设置存下来都是第一级，几个并成一个；旧版本认不得的页读成起始页，不留
-            for tab in closed.reversed() {
-                if let p = tab.documentPath, !store.isFile(p), !store.mayStillExist(p) { continue }
-                kept.recordClosed(tab)
-            }
-            recentlyClosed = kept
+        var recentlyClosed: [BrowserTab] = []
+        // 从最早的记起。设置存下来都是第一级，几个并成一个；认不得的页读成起始页，不留
+        for tab in saved.recentlyClosed.reversed() {
+            if let p = tab.documentPath, !store.isFile(p), !store.mayStillExist(p) { continue }
+            recentlyClosed.recordClosed(tab)
         }
 
         return SavedTabs(

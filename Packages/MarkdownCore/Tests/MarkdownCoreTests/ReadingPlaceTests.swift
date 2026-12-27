@@ -9,22 +9,19 @@ import XCTest
 // MARK: - 看到哪儿：存下来的位置，正文在别处改过以后跟着挪
 
 final class ReadingPlaceTests: XCTestCase {
-    /// 旧版存下的没有行号，和新的混在一张表里也都读得出；新的装回旧版也读得出。读不出一条，整张表就全丢了。
-    func testOldAndNewRecordsReadEachOther() throws {
-        struct OldSnapshot: Codable, Equatable { var caretOffset: Int; var scrollY: Double }
-        let mixed = Data(#"{"甲.md":{"caretOffset":3,"scrollY":120.5},"乙.md":{"caretOffset":7,"scrollY":90,"topLine":41.25,"previewLine":60}}"#.utf8)
-        let read = try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: mixed)
-        XCTAssertEqual(read["甲.md"], SavedViewportSnapshot(caretOffset: 3, scrollY: 120.5))
-        XCTAssertEqual(read["乙.md"], SavedViewportSnapshot(caretOffset: 7, scrollY: 90, topLine: 41.25, previewLine: 60))
-
-        let written = try JSONEncoder().encode(read)
-        XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: written), read)
-        XCTAssertEqual(try JSONDecoder().decode([String: OldSnapshot].self, from: written)["乙.md"], OldSnapshot(caretOffset: 7, scrollY: 90))
+    /// 有的没记第几行（那一篇只留着光标），和别的混在一张表里也都读得出。读不出一条，整张表就全丢了。
+    func testPlacesWithoutALineReadWithTheOthers() throws {
+        let saved = Data(#"{"甲.md":{"caretOffset":3,"scrollY":120.5},"乙.md":{"caretOffset":7,"topLine":41.25,"previewLine":60}}"#.utf8)
+        let read = try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: saved)
+        XCTAssertEqual(read, [
+            "甲.md": SavedViewportSnapshot(caretOffset: 3), "乙.md": SavedViewportSnapshot(caretOffset: 7, topLine: 41.25, previewLine: 60),
+        ])
+        XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: JSONEncoder().encode(read)), read)
     }
 
     /// JSON 存不了无穷和非数，有一条就整张表都写不出去。
     func testUnusableLinesAreNotStored() throws {
-        let place = SavedViewportSnapshot(caretOffset: 0, scrollY: 0, topLine: .infinity, previewLine: .nan)
+        let place = SavedViewportSnapshot(caretOffset: 0, topLine: .infinity, previewLine: .nan)
         XCTAssertNil(place.topLine)
         XCTAssertNil(place.previewLine)
         XCTAssertNoThrow(try JSONEncoder().encode(["甲.md": place]))

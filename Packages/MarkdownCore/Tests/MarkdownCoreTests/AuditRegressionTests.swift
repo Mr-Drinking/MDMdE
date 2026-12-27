@@ -223,7 +223,7 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(M.fileName(suggestedName: ".pdf", fileExtension: "pdf", kind: .file, stamp: "s").base, "file-s")
     }
 
-    func testImagePasteFormatTranscodeRulesAndStorageRoundTrip() throws {
+    func testImagePasteFormatTranscodeRules() {
         // 原图不转码
         XCTAssertNil(ImagePasteFormat.original.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: false))
         // 静态位图且不是目标格式：转码
@@ -236,16 +236,6 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertNil(ImagePasteFormat.heif.transcodeTarget(isAnimated: false, isVector: true, alreadyMatchesTarget: false))
         XCTAssertNil(ImagePasteFormat.png.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: true))
         XCTAssertNil(ImagePasteFormat.heif.transcodeTarget(isAnimated: false, isVector: false, alreadyMatchesTarget: true))
-
-        // 存储值兼容与 JSON 编解码
-        XCTAssertEqual(ImagePasteFormat(fromStored: "png"), .png)
-        XCTAssertEqual(ImagePasteFormat(fromStored: "heif"), .heif)
-        XCTAssertEqual(ImagePasteFormat(fromStored: "heic"), .heif)
-        XCTAssertEqual(ImagePasteFormat(fromStored: "unknown"), .original)
-        for format in ImagePasteFormat.allCases {
-            let data = try JSONEncoder().encode(format)
-            XCTAssertEqual(try JSONDecoder().decode(ImagePasteFormat.self, from: data), format)
-        }
     }
 
     func testTranscodedImageFileNameReplacesPreviousExtension() {

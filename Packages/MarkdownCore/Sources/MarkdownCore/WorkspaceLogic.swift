@@ -10,19 +10,11 @@ import Foundation
 /// 「拷贝路径」写入剪贴板的路径格式（作者定，2026-12-14）：
 /// - `relative`：相对所属根文件夹内部的路径（不含根文件夹名，如 `写作/大纲.md`；根文件夹与根目录散文件本身返回名称）；
 /// - `absolute`：写全的路径（如 `Local://斟酌笔记/写作/大纲.md`），粘贴到地址栏能打开。
-public enum CopyPathStyle: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+public enum CopyPathStyle: String, CaseIterable, Identifiable, Hashable, Sendable {
     case relative
     case absolute
 
     public var id: Self { self }
-
-    public init(fromStored raw: String) {
-        switch raw {
-        case "relative", "相对路径": self = .relative
-        case "absolute", "绝对路径": self = .absolute
-        default: self = .relative
-        }
-    }
 }
 
 /// 文稿存在哪一处：App 自己的本机工作区、专属 iCloud 容器、用「打开文件夹…」挂进来的本机文件夹，都含里面的 Git 仓库。

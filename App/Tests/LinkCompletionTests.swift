@@ -45,7 +45,7 @@ final class LinkCompletionTests: XCTestCase {
             }
         }
         let parts = marked.components(separatedBy: "|"), caret = parts[0].utf16.count
-        editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
+        editor.loadDocumentText(parts.joined(), restoreCaret: caret)
         editor.textView.becomeFirstResponder()
         editor.textView.primarySelectedRange = NSRange(location: caret, length: 0)
         // 键盘出来要一会儿，摆气泡得先知道它盖住多高
@@ -122,7 +122,7 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertTrue(enter("\n", in: shown), "收起以后回车照样换行")
 
         // ⇧回车连后面剩下的一起换掉
-        shown.editor.loadDocumentText("[甲](docs|old.md)", restoreCaret: 0, restoreScrollY: nil)
+        shown.editor.loadDocumentText("[甲](docs|old.md)", restoreCaret: 0)
         shown.view.primarySelectedRange = NSRange(location: 8, length: 1)
         shown.view.insertText("/")
         try await waitUntil { shown.titles == ["..", "guide.md"] }
@@ -130,7 +130,7 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(shown.text, "[甲](docs/guide.md|)")
         // Esc、⌘. 关掉
         for (key, isCommand) in [(UIKeyCommand.inputEscape, false), (".", true)] {
-            shown.editor.loadDocumentText("[甲](", restoreCaret: 4, restoreScrollY: nil)
+            shown.editor.loadDocumentText("[甲](", restoreCaret: 4)
             shown.view.insertText("/")
             try await waitUntil { shown.titles == Self.all }
             try press(key, isCommand ? .command : [], in: shown)
@@ -169,7 +169,7 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(shown.text, "见[读书](./读书笔记.md)|。")
         XCTAssertEqual(edits, 0)
         // 列着候选时点它，收起，到链接后面
-        shown.editor.loadDocumentText("[甲](.)乙", restoreCaret: 5, restoreScrollY: nil)
+        shown.editor.loadDocumentText("[甲](.)乙", restoreCaret: 5)
         shown.view.insertText("/")
         try await waitUntil { shown.titles == Self.all }
         tap()
@@ -194,7 +194,7 @@ final class LinkCompletionTests: XCTestCase {
         try await waitUntil { shown.titles == ["guide.md"] }
 
         shown.editor.linkCompletionItems = { .ready(LinkCompletion.items(for: [], folders: [], at: $0, in: "库/深/稿.md")) }
-        shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5, restoreScrollY: nil)
+        shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5)
         shown.view.insertText("/")
         try await waitUntil { shown.titles == [".."] }
         XCTAssertNil(shown.selected)
@@ -212,7 +212,7 @@ final class LinkCompletionTests: XCTestCase {
         try press("\t", .shift, in: shown)
         XCTAssertEqual(shown.text, "- 甲\n- 见[乙](|)")
         shown.editor.linkCompletionItems = { .ready(LinkCompletion.items(for: [], folders: [], at: $0, in: "库/深/稿.md")) }
-        shown.editor.loadDocumentText("- 甲\n  - 见[乙](.)", restoreCaret: 14, restoreScrollY: nil)
+        shown.editor.loadDocumentText("- 甲\n  - 见[乙](.)", restoreCaret: 14)
         shown.view.insertText("/")
         try await waitUntil { shown.titles == [".."] }
         try press("\t", .shift, in: shown)
@@ -231,7 +231,7 @@ final class LinkCompletionTests: XCTestCase {
         // 真的粘贴：字要到后面的主循环才插进来
         for (marked, pasted, opened) in [("[甲](|)", "docs/", false), ("[甲](./|)", "README.md", true)] {
             let parts = marked.components(separatedBy: "|")
-            shown.editor.loadDocumentText(parts.joined(), restoreCaret: parts[0].utf16.count, restoreScrollY: nil)
+            shown.editor.loadDocumentText(parts.joined(), restoreCaret: parts[0].utf16.count)
             if opened {
                 shown.view.deleteBackward()
                 shown.view.insertText("/")
@@ -322,7 +322,7 @@ final class LinkCompletionTests: XCTestCase {
         shown.module.bubble.content.onChoose(shown.module.bubble.content.rows[1])
         XCTAssertEqual(shown.text, "[甲](./docs/guide.md|)")
         XCTAssertNil(shown.view.markedTextRange)
-        shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5, restoreScrollY: nil)
+        shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5)
         shown.view.insertText("/")
         try await waitUntil { shown.titles.count == 5 }
         compose("docs/\u{2006}g")
@@ -331,7 +331,7 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(shown.text, "[甲](./docs/guide.md|)")
         XCTAssertNil(shown.view.markedTextRange)
         // 整串一起上屏的也接着列
-        shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5, restoreScrollY: nil)
+        shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5)
         shown.view.insertText("/")
         try await waitUntil { shown.titles.count == 5 }
         compose("docs/gu")
@@ -431,7 +431,7 @@ final class LinkCompletionTests: XCTestCase {
             ("选中了一段", { shown.view.primarySelectedRange = NSRange(location: 0, length: 2) }), ("光标去了别处", { shown.view.primarySelectedRange = NSRange(location: 0, length: 0) }),
             ("收键盘", { shown.view.resignFirstResponder() }),
         ] as [(String, () -> Void)] {
-            shown.editor.loadDocumentText("[甲]()", restoreCaret: 4, restoreScrollY: nil)
+            shown.editor.loadDocumentText("[甲]()", restoreCaret: 4)
             shown.view.becomeFirstResponder()
             shown.view.primarySelectedRange = NSRange(location: 4, length: 0)
             shown.view.insertText("/")
@@ -449,7 +449,7 @@ final class LinkCompletionTests: XCTestCase {
         defer { shown.close() }
         for marked in ["```\n[甲](|)\n```\n", "`[甲](|)`", "$$\n[甲](|)\n$$\n", "    [甲](|)\n"] {
             let parts = marked.components(separatedBy: "|")
-            shown.editor.loadDocumentText(parts.joined(), restoreCaret: parts[0].utf16.count, restoreScrollY: nil)
+            shown.editor.loadDocumentText(parts.joined(), restoreCaret: parts[0].utf16.count)
             shown.view.insertText("/")
             try await Task.sleep(for: .milliseconds(60))
             XCTAssertEqual(shown.titles, [], marked)

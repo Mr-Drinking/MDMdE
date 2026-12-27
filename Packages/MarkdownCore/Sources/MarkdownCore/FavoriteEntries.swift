@@ -113,7 +113,7 @@ public struct FavoriteEntry: Equatable, Codable, Sendable {
     public var location: FavoriteLocation
     public var isFolder: Bool
     public var addedAt: Double
-    /// iCloud 条目所属的 Apple 账号（归档后的 `ubiquityIdentityToken`，决定第六节第 3 条）；收藏时认不出账号、旧版转来的为 nil。
+    /// iCloud 条目所属的 Apple 账号（归档后的 `ubiquityIdentityToken`，决定第六节第 3 条）；收藏时认不出账号的为 nil。
     /// 本机条目不记。
     public var account: Data?
 
@@ -186,7 +186,7 @@ extension FavoriteEntry {
 /// 本机收藏条目的读写（决定第六节第 8、17 条，第一节第 5、10 条）：没有、读得出、读不出三种分开，读不出不当成空。
 public enum FavoriteEntryStorage {
     public enum Loaded: Equatable, Sendable {
-        /// 从没存过（新装，或者还是旧版的路径数组）。
+        /// 从没存过。
         case absent
         case entries([FavoriteEntry])
         /// 存了但整份读不出：能逐条认出来的放在 `recovered` 里，原数据由调用方另存一份。
@@ -432,34 +432,12 @@ public enum FavoriteEntries {
         }
         return pathParts.dropFirst(prefixParts.count).joined(separator: "/")
     }
-
-    // MARK: 旧数据
-
-    /// 旧版本机收藏（路径数组，新的在前）和文件夹类型表转成条目，只在启动时做一次。按原先后补收藏时间：
-    /// 第一条是 `now`，往后每条早一秒。类型以索引为准（`indexedIsFolder`），索引里没有的看旧的类型表。重复的只留第一条。
-    public static func convertingLegacy(
-        paths: [String],
-        folders: Set<String>,
-        roots: [ICloudRootMapping],
-        now: Double,
-        indexedIsFolder: (String) -> Bool?
-    ) -> [FavoriteEntry] {
-        var entries: [FavoriteEntry] = []
-        var seen: Set<String> = []
-        for path in paths where !path.isEmpty {
-            let location = FavoriteLocation.forLogicalPath(path, roots: roots)
-            guard seen.insert(location.identity).inserted else { continue }
-            let isFolder = indexedIsFolder(path) ?? folders.contains(path)
-            entries.append(FavoriteEntry(location: location, isFolder: isFolder, addedAt: now - Double(entries.count)))
-        }
-        return entries
-    }
 }
 
 // MARK: - 收藏同步的上限
 
 public enum FavoriteSyncLimit {
-    /// 同步的收藏最多 800 条（2026-12-18 定）：KVS 最多 1024 个键，设置约占 28 个（14 项 × 2 类设备）。
+    /// 同步的收藏最多 800 条（2026-12-18 定）：KVS 最多 1024 个键，设置约占 26 个（13 项 × 2 类设备）。
     public static let maximum = 800
 
     /// 合并后云端会超过上限时，本机新加、云端还没有的那几条只留本机：不写上云端，也不记进基线

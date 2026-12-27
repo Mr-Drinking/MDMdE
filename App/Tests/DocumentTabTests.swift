@@ -429,7 +429,6 @@ final class DocumentTabTests: SwipeTestCase {
     }
 
     /// 手滚到中间，反复开关并排，正文一点不漂，每一步都要守着最初那一行。只差一行看不出来，开关十次就差十行。
-    /// 以前并排是另开的标签页，标签条先出来、顶部留白变高，再是编辑区变窄：升级后还开着的，来回切、从标签条上关掉，也一样。
     func testTogglingSplitPreviewDoesNotDriftTheText() async throws {
         let long = (1...200).map { "第\($0)段。" + String(repeating: "变窄以后换行会变，每段占的行数不一样。", count: $0 % 7 + 1) }
         for layout in [Layout.landscape, .wide] {
@@ -450,13 +449,10 @@ final class DocumentTabTests: SwipeTestCase {
             let line = editor.currentTopLine
             XCTAssertGreaterThan(line, 10)
             for round in 1...4 {
-                let what = "\(layout.rawValue) 第\(round)次", isOldTab = round.isMultiple(of: 2)
-                try await change("\(what)打开") {
-                    if isOldTab { win.newTab(page: .splitPreview(app.docs[0]), openerID: win.selectedID) } else { win.tapPreview(allowsSplit: true) }
+                for what in ["打开", "关掉"] {
+                    try await change("\(layout.rawValue) 第\(round)次\(what)") { win.tapPreview(allowsSplit: true) }
+                    XCTAssertEqual(editor.currentTopLine, line, accuracy: 0.1, "\(layout.rawValue) 第\(round)次\(what)")
                 }
-                XCTAssertEqual(editor.currentTopLine, line, accuracy: 0.1, "\(what)打开")
-                try await change("\(what)关掉") { if isOldTab { win.closeTab(win.selectedID) } else { win.tapPreview(allowsSplit: true) } }
-                XCTAssertEqual(editor.currentTopLine, line, accuracy: 0.1, "\(what)关掉")
             }
             app.close()
         }

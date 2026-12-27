@@ -231,7 +231,7 @@ extension WorkspaceStore {
         ICloudWorkspaceRules.normalizeFilePath(url.standardizedFileURL.path)
     }
 
-    /// 只接管磁盘上确实叫 Inbox 的系统目录。旧版本可能创建过大小写不同的用户目录。
+    /// 只接管磁盘上确实叫 Inbox 的系统目录。用户在「文件」App 里能建大小写不同的，那是用户自己的。
     private var inboxURL: URL? {
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
         let items = try? FileManager.default.contentsOfDirectory(

@@ -58,8 +58,6 @@ final class EditorViewController: UIViewController,
         case jump(Int)
         /// 上次停在第几行。
         case line(Double)
-        /// 旧版只存了离文首多少点。
-        case points(CGFloat)
     }
     private var pendingPlace: PendingPlace?
     /// 换宽前的那一行，一滚动、一改字、一跳转就作废，作废了就现读：停在文末的换宽以后会被底边截住，再换回来还要回到这一行。
@@ -167,7 +165,7 @@ final class EditorViewController: UIViewController,
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        if !needsLayoutSyncAfterLoad, pendingPlace == nil, let place { pendingPlace = .line(place) }
+        if !needsLayoutSyncAfterLoad, pendingPlace == nil { pendingPlace = .line(place) }
     }
 
     override func viewWillLayoutSubviews() {
@@ -578,19 +576,8 @@ final class EditorViewController: UIViewController,
         switch pending {
         case .jump(let line): scrollToZeroBasedLine(line)
         case .line(let line): syncScroll(toTopLine: line)
-        case .points(let distance): applyRestoredScrollY(distance)
         case nil: break
         }
-    }
-
-    private func applyRestoredScrollY(_ distanceFromTop: CGFloat) {
-        let minY = -textView.adjustedContentInset.top
-        let maxY = max(minY, textView.contentSize.height - textView.bounds.height + textView.adjustedContentInset.bottom)
-        let targetY = minY + max(0, distanceFromTop)
-        isProgrammaticScroll = true
-        textView.setContentOffset(CGPoint(x: 0, y: min(max(targetY, minY), maxY)), animated: false)
-        isProgrammaticScroll = false
-        lineNumberModule.refreshFromCurrentViewport()
     }
 
     // MARK: - 对外接口（供 DocumentSession 与 SwiftUI 桥接调用）
@@ -603,18 +590,11 @@ final class EditorViewController: UIViewController,
         textView.primarySelectedRange
     }
 
-    /// 相对文稿顶部的已滚动距离（0 表示停在顶部悬浮栏正下方，不随刘海/灵动岛高度变化）。还没排过版时是旧版留下、等着恢复的那个。
-    var currentScrollDistanceFromTop: CGFloat {
-        guard needsLayoutSyncAfterLoad else { return max(0, textView.contentOffset.y + textView.adjustedContentInset.top) }
-        return if case .points(let distance) = pendingPlace { distance } else { 0 }
-    }
-
-    /// 停在第几行（0 基，带小数）：存位置、预览从哪儿开始都问它。不在屏幕上时是等着去的那一行，那时只有旧版留下的点数就答不出来。
-    var place: Double? {
+    /// 停在第几行（0 基，带小数）：存位置、预览从哪儿开始都问它。不在屏幕上时是等着去的那一行。
+    var place: Double {
         switch pendingPlace {
         case .jump(let line): Double(line)
         case .line(let line): line
-        case .points: nil
         case nil: needsLayoutSyncAfterLoad ? 0 : keptTopLine ?? currentTopLine
         }
     }
@@ -698,7 +678,7 @@ final class EditorViewController: UIViewController,
         else { return false }
 
         let savedOffset = textView.contentOffset, savedSelection = textView.primarySelectedRange, savedPlace = place
-        let topOffset = savedPlace.map { structureModule.lineIndex.utf16Offset(forZeroBasedLine: Int($0)) } ?? 0
+        let topOffset = structureModule.lineIndex.utf16Offset(forZeroBasedLine: Int(savedPlace))
 
         isApplyingSessionEdit = true
         if !registerUndo { textView.undoManager?.disableUndoRegistration() }
@@ -710,8 +690,7 @@ final class EditorViewController: UIViewController,
         textView.primarySelectedRange = NSRange(location: newStart, length: max(0, newEnd - newStart))
         scrollingProgrammatically { textView.setContentOffset(savedOffset, animated: false) }
         handleTextDidChange(notifySession: false)
-        // 旧版留下的点数换不成行号，原样留着
-        guard let line = savedPlace.map(follower.line) else { return true }
+        let line = follower.line(savedPlace)
         if needsLayoutSyncAfterLoad || pendingPlace != nil {
             pendingPlace = .line(line)
         } else if edit.range.location <= topOffset {
@@ -922,8 +901,8 @@ final class EditorViewController: UIViewController,
         textView.setNeedsDisplay()
     }
 
-    /// 首次加载文档内容并可选恢复上次光标与滚动位置。有行号按行号，`restoreScrollY` 只给旧版留下的记录用。
-    func loadDocumentText(_ text: String, restoreCaret: Int?, restoreScrollY: CGFloat?, restoreTopLine: Double? = nil) {
+    /// 首次加载文档内容，可以接着恢复上次的光标，和上次停在第几行。
+    func loadDocumentText(_ text: String, restoreCaret: Int?, restoreTopLine: Double? = nil) {
         loadViewIfNeeded()
         isProgrammaticReload = true
         keptTopLine = nil
@@ -943,17 +922,13 @@ final class EditorViewController: UIViewController,
 
         if textView.bounds.width < 1 || view.window == nil {
             needsLayoutSyncAfterLoad = true
-            pendingPlace = restoreTopLine.map { .line($0) } ?? restoreScrollY.map { .points($0) }
+            pendingPlace = restoreTopLine.map { .line($0) }
         } else {
             needsLayoutSyncAfterLoad = false
             pendingPlace = nil
             if let restoreTopLine {
                 textView.layoutIfNeeded()
                 syncScroll(toTopLine: restoreTopLine)
-            } else if let dist = restoreScrollY, dist > 0.5 {
-                DispatchQueue.main.async { [weak self] in
-                    self?.applyRestoredScrollY(dist)
-                }
             } else {
                 let topEdge = -textView.adjustedContentInset.top
                 isProgrammaticScroll = true
@@ -969,10 +944,7 @@ final class EditorViewController: UIViewController,
     func reloadExternalText(_ text: String) {
         loadViewIfNeeded()
         let follower = PlaceFollower(from: currentText, to: text)
-        loadDocumentText(
-            text, restoreCaret: follower.offset(currentSelection.location),
-            restoreScrollY: currentScrollDistanceFromTop, restoreTopLine: place.map(follower.line)
-        )
+        loadDocumentText(text, restoreCaret: follower.offset(currentSelection.location), restoreTopLine: follower.line(place))
     }
 
     /// 跳到第 line 行（0 基）：插入点放过去，那一行贴在顶部玻璃栏下方。

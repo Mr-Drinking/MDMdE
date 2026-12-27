@@ -10,8 +10,8 @@ import Foundation
 /// 外部文件夹那一行的名字。
 ///
 /// 只在挂上、重新选这个文件夹的那一下取一次，存进挂载表（App 的 `ExternalFolderMounts`）；退出 App 再打开、重新扫描都用存下来的名字。
-/// 这个名字是逻辑路径 `External:<名字>/…` 的第一段，标签页、收藏、最近打开都按它记，所以这里的取法改了，已经挂着的不跟着改名
-/// （2026-12-17 以前挂整个「我的iPhone」存下的「本地文件」照旧叫「本地文件」，移除以后重新打开、或者再选一次这个文件夹才换成新名字）。
+/// 这个名字是逻辑路径 `External:<名字>/…` 的第一段，标签页、收藏、最近打开都按它记，所以这里的取法改了，已经挂着的不跟着改名，
+/// 移除以后重新打开、或者再选一次这个文件夹才换成新名字。
 public enum ExternalFolderNaming {
     /// 「文件」App 里「我的iPhone」「我的iPad」本身在磁盘上的目录名（本机文件提供器的存储目录）。
     static let localDeviceRootDirectoryName = "File Provider Storage"

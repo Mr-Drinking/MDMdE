@@ -33,7 +33,7 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
     func testRepeatedMergesKeepEntriesThatNeverArrive() {
         var entries = cloudEntries(["笔记/甲.md", "未同步/乙.md"]) + [FavoriteEntry(location: .workspace("本地/草稿.md"), isFolder: false, addedAt: 1)]
         let remote = FavoriteEntries.syncRecords(entries)
-        var baseline: [String: FavoriteSyncRecord]?
+        var baseline: [String: FavoriteSyncRecord] = [:]
         for _ in 0..<5 {
             let result = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: baseline)
             entries = FavoriteEntries.applying(result.local, to: entries)

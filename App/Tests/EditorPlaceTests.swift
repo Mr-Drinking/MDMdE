@@ -172,10 +172,10 @@ final class EditorPlaceTests: XCTestCase {
 
     override func tearDown() async throws { window.isHidden = true }
 
-    private func open(_ text: String, _ shape: Shape, topLine: Double? = nil, scrollY: CGFloat? = nil) async throws -> Page {
+    private func open(_ text: String, _ shape: Shape, topLine: Double? = nil) async throws -> Page {
         let page = Page(in: window)
         // 文稿总是先载入、后上屏
-        page.editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: scrollY, restoreTopLine: topLine)
+        page.editor.loadDocumentText(text, restoreCaret: 0, restoreTopLine: topLine)
         page.show(shape)
         try await settle()
         return page
@@ -353,7 +353,7 @@ final class EditorPlaceTests: XCTestCase {
                 try await settle()
                 XCTAssertNotEqual(view.contentSize.height, height, "\(name)，\(what)：没有重排，等于没测")
                 XCTAssertEqual(page.topLine, place, accuracy: 1, "\(name)，\(what)")
-                XCTAssertEqual(try XCTUnwrap(page.editor.place), page.topLine, accuracy: 1, "\(name)，\(what)：记着的和看着的对不上")
+                XCTAssertEqual(page.editor.place, page.topLine, accuracy: 1, "\(name)，\(what)：记着的和看着的对不上")
             }
             var preferences = EditorPreferences()
             for (what, change) in steps {
@@ -466,17 +466,17 @@ final class EditorPlaceTests: XCTestCase {
         page.change(to: .pad)
         try await settle()
         let shown = page.topLine
-        XCTAssertGreaterThan(try XCTUnwrap(page.editor.place), shown + 1, "前提：记着的和看着的不是同一行")
+        XCTAssertGreaterThan(page.editor.place, shown + 1, "前提：记着的和看着的不是同一行")
         page.editor.scrollToZeroBasedLine(596)
         try await settle()
         XCTAssertEqual(page.topLine, shown, accuracy: 0.1, "前提：已经到底，画面不动")
-        XCTAssertEqual(try XCTUnwrap(page.editor.place), shown, accuracy: 0.1)
+        XCTAssertEqual(page.editor.place, shown, accuracy: 0.1)
         page.close()
     }
 
     // MARK: - 关掉再打开
 
-    /// 存下来的是第几行，再打开时宽度一样、不一样都停在那一行。以前存离文首多少点，长文宽度没变也会偏几百行。
+    /// 存下来的是第几行，再打开时宽度一样、不一样都停在那一行。
     func testOpeningAgainGoesBackToTheSavedLine() async throws {
         for (name, text) in [("600行", Self.short), ("10万字", Self.long)] {
             let lines = Double(text.split(separator: "\n", omittingEmptySubsequences: false).count)
@@ -486,11 +486,11 @@ final class EditorPlaceTests: XCTestCase {
                     before.editor.scrollToZeroBasedLine(Int(lines * part))
                     try await settle()
                 } else { before.scroll(past: lines * part) }
-                let line = before.topLine, scrollY = before.editor.currentScrollDistanceFromTop
+                let line = before.topLine
                 XCTAssertEqual(before.editor.place, line)
                 before.close()
                 for shape in [Shape.portrait, .landscape, .padSidebar] {
-                    let after = try await open(text, shape, topLine: line, scrollY: scrollY)
+                    let after = try await open(text, shape, topLine: line)
                     XCTAssertEqual(after.topLine, line, accuracy: 0.1, "\(name)，\(shape.name)")
                     after.close()
                 }
@@ -626,15 +626,12 @@ final class EditorPlaceTests: XCTestCase {
         }
     }
 
-    /// 还没上屏、还没排过版的时候又存了一次：存的是等着恢复的那一行，不是第 0 行。旧版留下的点数换不成行号，原样留着。
+    /// 还没上屏、还没排过版的时候又存了一次：存的是等着恢复的那一行，不是第 0 行。
     func testSavingBeforeItIsShownKeepsTheSavedPlace() async throws {
         let page = Page(in: window)
-        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: 900, restoreTopLine: 321.5)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreTopLine: 321.5)
         XCTAssertEqual(page.editor.place, 321.5)
-        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: 900)
-        XCTAssertNil(page.editor.place)
-        XCTAssertEqual(page.editor.currentScrollDistanceFromTop, 900)
-        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: nil)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0)
         XCTAssertEqual(page.editor.place, 0)
         page.editor.teardown()
     }
@@ -642,7 +639,7 @@ final class EditorPlaceTests: XCTestCase {
     /// 从搜索结果打开一篇以前看过的文稿：去搜到的那一行，不回上次看的地方；停得和开着的时候跳过去一样，不贴着顶栏。
     func testJumpingBeforeItIsShownWinsOverTheSavedPlace() async throws {
         let page = Page(in: window)
-        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreScrollY: 9000, restoreTopLine: 450)
+        page.editor.loadDocumentText(Self.short, restoreCaret: 0, restoreTopLine: 450)
         page.editor.scrollToZeroBasedLine(200)
         XCTAssertEqual(page.editor.place, 200)
         // 载入完到上屏隔着好几轮
@@ -663,7 +660,7 @@ final class EditorPlaceTests: XCTestCase {
         let text = "开头。\n" + String(repeating: "很长的一段，没有换行。", count: 1500)
         let before = try await open(text, .portrait)
         before.scroll(past: 1.4)
-        let line = try XCTUnwrap(before.editor.place)
+        let line = before.editor.place
         XCTAssertGreaterThan(line, 1.4)
         before.close()
         let after = try await open(text, .portrait, topLine: line)
@@ -699,7 +696,7 @@ final class EditorPlaceTests: XCTestCase {
                 let line = page.topLine
                 page.hide()
                 if isReload { page.editor.reloadExternalText(added + Self.short) } else { page.editor.syncTextFromPeerWindow(added + Self.short) }
-                XCTAssertEqual(try XCTUnwrap(page.editor.place), line + 20, accuracy: 0.01, how)
+                XCTAssertEqual(page.editor.place, line + 20, accuracy: 0.01, how)
                 page.show(shape)
                 try await settle()
                 XCTAssertEqual(page.topLine, line + 20, accuracy: 1, how)

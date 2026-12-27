@@ -76,7 +76,7 @@ final class EditorRestyleTests: XCTestCase {
         window.rootViewController?.addChild(editor)
         editor.view.frame = CGRect(x: 0, y: 0, width: 390, height: 4000)
         window.rootViewController?.view.addSubview(editor.view)
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(text, restoreCaret: 0)
         editor.view.layoutIfNeeded()
         return editor
     }
@@ -102,7 +102,7 @@ final class EditorRestyleTests: XCTestCase {
         var regenerated = 0, kept = 0
         for seed in UInt64(1)...6 {
             var random = SplitMix(state: seed), log: [String] = []
-            live.loadDocumentText(Self.article, restoreCaret: 0, restoreScrollY: nil)
+            live.loadDocumentText(Self.article, restoreCaret: 0)
             var before = try shown(in: live)
             for step in 0..<40 {
                 let length = view.textStorage.length, start = Int.random(in: 0...length, using: &random)
@@ -111,7 +111,7 @@ final class EditorRestyleTests: XCTestCase {
                 let from = try XCTUnwrap(view.position(from: view.beginningOfDocument, offset: start)), to = try XCTUnwrap(view.position(from: from, offset: removed))
                 view.replace(try XCTUnwrap(view.textRange(from: from, to: to)), withText: new)
                 live.flushPendingTextChange()
-                fresh.loadDocumentText(view.text, restoreCaret: 0, restoreScrollY: nil)
+                fresh.loadDocumentText(view.text, restoreCaret: 0)
                 let after = try shown(in: live), expected = try shown(in: fresh)
                 let place = "种子 \(seed) 第 \(step) 步：\(log.suffix(3))"
                 XCTAssertEqual(after.map(\.start), expected.map(\.start), place)

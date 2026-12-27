@@ -45,9 +45,10 @@ public struct SessionBackup: Codable, Sendable {
     public let legacyEncoding: String?
     public let detached: Bool
     public let tabIDs: [UUID]
-    /// 旧备份没有此字段，空值不编码，保持原校验和。冲突未处理时不能仅凭磁盘字节相同恢复写入。
+    /// 冲突还没处理，不能仅凭磁盘字节相同恢复写入。这一项和下一项只记真的，没有就空着、不编码：校验和按重新编码的结果算，
+    /// 改成必有的，已经存下的备份就全读不出，没存的字也没了。
     var unresolvedConflict: Bool? = nil
-    /// `legacyEncoding` 是用户看过、确认了的，恢复时照它读原件。旧备份没有此字段，那里面记的是 App 自己认的，可能认错，仍要和现在认出来的对得上。
+    /// `legacyEncoding` 是用户看过、确认了的，恢复时照它读原件。没有这一项的是 App 自己认的，可能认错，仍要和现在认出来的对得上。
     var isEncodingConfirmed: Bool? = nil
 
     var confirmedEncoding: String? { isEncodingConfirmed == true ? legacyEncoding : nil }

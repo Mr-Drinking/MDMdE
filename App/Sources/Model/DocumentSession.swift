@@ -87,7 +87,7 @@ final class DocumentSession: DocumentSessionCore {
         guard let window = windows[windowID] else { return 0 }
         if let line = window.previewScrolledLine { return line }
         if let controller = window.editor, controller.isViewLoaded, window.editorHasText {
-            return controller.place ?? controller.currentTopLine
+            return controller.place
         }
         return window.liveTopLine
     }
@@ -367,12 +367,7 @@ final class DocumentSession: DocumentSessionCore {
     /// 给编辑器装上正文，停到 `snapshot` 记的地方。有等着跳去的行（从搜索结果打开）就去那一行，并返回它。
     @discardableResult
     private func load(_ text: String, into controller: EditorViewController, windowID: UUID, snapshot: SavedViewportSnapshot?) -> Int? {
-        controller.loadDocumentText(
-            text,
-            restoreCaret: snapshot?.caretOffset,
-            restoreScrollY: snapshot.map { CGFloat($0.scrollY) },
-            restoreTopLine: snapshot?.topLine
-        )
+        controller.loadDocumentText(text, restoreCaret: snapshot?.caretOffset, restoreTopLine: snapshot?.topLine)
         controller.setEditable(canEdit)
         windows[windowID]?.editorHasText = true
         guard let jumpLine = takePendingJumpLine(for: windowID) else {
@@ -668,11 +663,10 @@ final class DocumentSession: DocumentSessionCore {
     override func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
         let targetID = windowID ?? mostRecentEditorWindowID()
         guard let id = targetID, windows[id]?.editorHasText == true, let controller = existingEditorController(for: id) else {
-            return pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0, scrollY: 0)
+            return pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0)
         }
         return SavedViewportSnapshot(
             caretOffset: controller.currentSelection.location,
-            scrollY: Double(controller.currentScrollDistanceFromTop),
             topLine: controller.place,
             previewLine: previewScrolledLine(for: id)
         )

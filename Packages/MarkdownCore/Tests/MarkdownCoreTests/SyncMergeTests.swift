@@ -10,12 +10,12 @@ import XCTest
 import CryptoKit
 #endif
 
-/// 设置与收藏共用的三方合并，六条规则逐条测（R1，决定第六节第 4 条）。
+/// 设置与收藏共用的三方合并，五条规则逐条测（R1，决定第六节第 4 条）。
 final class ThreeWayMergeTests: XCTestCase {
     private typealias Change = ThreeWayMerge.Change<String>
 
     private func merge(
-        local: [String: String], remote: [String: String], baseline: [String: String]?
+        local: [String: String], remote: [String: String], baseline: [String: String]
     ) -> ThreeWayMerge.Result<String, String> {
         ThreeWayMerge.merge(local: local, remote: remote, baseline: baseline)
     }
@@ -68,20 +68,12 @@ final class ThreeWayMergeTests: XCTestCase {
         XCTAssertEqual(r.merged, ["同改": "新", "原样": "x"])
     }
 
-    /// 规则 6：没有基线时取并集，同一个键以云端为准，什么都不删。
-    func testWithoutBaselineTakeTheUnionAndPreferTheCloud() {
-        let r = merge(local: ["只在本机": "a", "两边都有": "本机"], remote: ["只在云端": "b", "两边都有": "云端"], baseline: nil)
-        XCTAssertEqual(r.merged, ["只在本机": "a", "只在云端": "b", "两边都有": "云端"])
-        XCTAssertEqual(r.local, ["只在云端": .set("b"), "两边都有": .set("云端")])
-        XCTAssertEqual(r.remote, ["只在本机": .set("a")])
-        XCTAssertFalse(r.local.values.contains(.remove))
-        XCTAssertFalse(r.remote.values.contains(.remove))
-    }
-
-    /// 空的基线和没有基线不一样：空基线时云端多出来的是别的设备新加的，本机少的不会被删。
-    func testEmptyBaselineIsNotMissingBaseline() {
-        let r = merge(local: [:], remote: ["云端加": "b"], baseline: [:])
+    /// 基线是空的：两边各有的都是新加的，都留着，什么都不删；两边都没了的键不用管。
+    func testNothingIsRemovedWithAnEmptyBaseline() {
+        let r = merge(local: ["本机加": "a"], remote: ["云端加": "b"], baseline: [:])
+        XCTAssertEqual(r.merged, ["本机加": "a", "云端加": "b"])
         XCTAssertEqual(r.local, ["云端加": .set("b")])
+        XCTAssertEqual(r.remote, ["本机加": .set("a")])
         let gone = merge(local: [:], remote: [:], baseline: ["都删了": "x"])
         XCTAssertEqual(gone, ThreeWayMerge.Result())
     }
@@ -261,30 +253,6 @@ final class FavoriteSyncTests: XCTestCase {
         XCTAssertEqual(updated.filter(\.isFolder).map(\.location), [.workspace("目录.md"), .workspace("暂时失联")])
     }
 
-    /// 旧版本机收藏转成条目：按原先后补收藏时间（第一条最新），类型以索引为准、看不到的看旧类型表；
-    /// iCloud 的换成规范路径（容器还没接上也行），重复的只留一条。
-    func testLegacyLocalFavoritesAreConvertedOnce() {
-        let roots = [ICloudRootMapping(workspaceName: "iCloud:笔记 2", relativeRoot: "笔记")]
-        let entries = FavoriteEntries.convertingLegacy(
-            paths: ["iCloud:笔记 2/甲.md", "本地/草稿.md", "iCloud:未同步", "本地/草稿.md", "本地/没了", "External:外部/乙.md"],
-            folders: ["iCloud:未同步", "本地/没了", "本地/草稿.md"],
-            roots: roots,
-            now: 1000,
-            indexedIsFolder: { $0 == "本地/草稿.md" ? false : nil }
-        )
-        XCTAssertEqual(entries, [
-            entry(.iCloud("笔记/甲.md"), 1000),
-            entry(.workspace("本地/草稿.md"), 999),
-            entry(.iCloud("未同步"), 998, folder: true),
-            entry(.workspace("本地/没了"), 997, folder: true),
-            entry(.workspace("External:外部/乙.md"), 996),
-        ])
-        XCTAssertEqual(
-            FavoriteEntries.displayList(entries, roots: roots, showsICloud: true).map(\.path),
-            ["iCloud:笔记 2/甲.md", "本地/草稿.md", "iCloud:未同步", "本地/没了", "External:外部/乙.md"]
-        )
-    }
-
     // MARK: 上限
 
     private func records(_ count: Int, from start: Int = 0, at time: (Int) -> Double) -> [String: FavoriteSyncRecord] {
@@ -323,7 +291,7 @@ final class FavoriteSyncTests: XCTestCase {
         XCTAssertEqual(again.result.remote, [:])
         XCTAssertEqual(again.result.local, [:])
 
-        let small = ThreeWayMerge.merge(local: newer, remote: [:], baseline: nil)
+        let small = ThreeWayMerge.merge(local: newer, remote: [:], baseline: [:])
         let notCapped = FavoriteSyncLimit.capping(small, remote: [:])
         XCTAssertFalse(notCapped.isOverLimit)
         XCTAssertEqual(notCapped.result, small)
@@ -358,10 +326,10 @@ final class SyncedPreferencesSyncMapTests: XCTestCase {
         XCTAssertEqual(SyncedPreferencesPayload(syncMap: payload.fullMap), payload)
     }
 
-    /// 云端读到的键：旧写法换成现在的，默认值照样列出；认不出的、云端没有的取基线里的，没有基线就不列。
+    /// 云端读到的键：默认值照样列出，字号取整；认不出的、类型不对的、云端没有的取基线里的，没有基线就不列。
     func testRemoteValuesAreNormalizedAndMissingKeysKeepTheBaseline() {
         let raw: [SyncedPreferenceField: SyncedPreferenceValue] = [
-            .themeRaw: .string("深色"),
+            .themeRaw: .string("dark"),
             .previewModeRaw: .string("auto"),
             .navBehaviorRaw: .string("来自未来"),
             .copyPathStyleRaw: .string("也来自未来"),
@@ -394,14 +362,5 @@ final class SyncedPreferencesSyncMapTests: XCTestCase {
         )
         let reset = ThreeWayMerge.merge(local: SyncedPreferencesPayload().fullMap, remote: base, baseline: base)
         XCTAssertEqual(reset.remote, [.themeRaw: .set(.string("system"))])
-    }
-
-    /// 升级后第一次合并（没有基线）：云端明确写了默认值，同一项以云端为准（审查 P1·5）。
-    func testExplicitCloudDefaultWinsWithoutBaseline() {
-        let local = SyncedPreferencesPayload(showsLineNumbers: true).fullMap
-        let remote = SyncedPreferencesPayload.fullMap(fromRemote: [.showsLineNumbers: .bool(false)], baseline: nil)
-        let result = ThreeWayMerge.merge(local: local, remote: remote, baseline: nil)
-        XCTAssertEqual(result.local[.showsLineNumbers], .set(.bool(false)))
-        XCTAssertNil(result.remote[.showsLineNumbers])
     }
 }

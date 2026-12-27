@@ -10,14 +10,13 @@
 
 import Foundation
 
-/// 按六条规则合并本机、云端和基线三份「键→值」。纯函数，不读写任何存储。
+/// 按五条规则合并本机、云端和基线三份「键→值」。纯函数，不读写任何存储。
 ///
 /// 1. 本机比基线，得出本机的新增、修改、删除；
 /// 2. 云端比基线，得出云端的新增、修改、删除；
 /// 3. 本机的改动写到云端，云端的改动套到本机；
 /// 4. 同一个键两边都动过，以本机为准；
-/// 5. 两边已经相同的键不动；
-/// 6. 没有基线时取并集，同一个键以云端为准，什么都不删。
+/// 5. 两边已经相同的键不动。
 public enum ThreeWayMerge {
     /// 对一个键要做的改动。
     public enum Change<Value: Equatable>: Equatable {
@@ -40,29 +39,18 @@ public enum ThreeWayMerge {
         }
     }
 
-    /// - Parameter baseline: 上次合并后的状态；没有（第一次同步、换号或关同步后清掉了）时为 nil。
+    /// - Parameter baseline: 上次合并后的状态。没有就不能合并，要先比对（`InitialSyncComparison`）。
     public static func merge<Key: Hashable, Value: Equatable>(
         local: [Key: Value],
         remote: [Key: Value],
-        baseline: [Key: Value]?
+        baseline: [Key: Value]
     ) -> Result<Key, Value> {
         var result = Result<Key, Value>()
-        var keys = Set(local.keys).union(remote.keys)
-        if let baseline { keys.formUnion(baseline.keys) }
-        for key in keys {
+        for key in Set(local.keys).union(remote.keys).union(baseline.keys) {
             let mine = local[key]
             let theirs = remote[key]
-            let winner: Value?
-            if mine == theirs {
-                // 规则 5：两边已经相同
-                winner = mine
-            } else if let baseline {
-                // 规则 1–4：本机动过就以本机为准（两边都动过也是），否则只有云端动过
-                winner = mine != baseline[key] ? mine : theirs
-            } else {
-                // 规则 6：并集，同一个键以云端为准；一边没有时取有的那边，所以什么都不删
-                winner = theirs ?? mine
-            }
+            // 本机动过就以本机为准（规则 1、3、4），否则取云端的（规则 2、3）；两边相同时取哪个都一样（规则 5）
+            let winner = mine != baseline[key] ? mine : theirs
             if let winner { result.merged[key] = winner }
             if winner != mine { result.local[key] = winner.map(Change.set) ?? .remove }
             if winner != theirs { result.remote[key] = winner.map(Change.set) ?? .remove }

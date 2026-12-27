@@ -274,7 +274,7 @@ private struct DocumentSessionContentView: View {
             }
             let oldDisplay = old.display, newDisplay = new.display
             if oldDisplay == .edit && (newDisplay == .preview || newDisplay == .split) {
-                let currentLine = editorController.place ?? editorController.currentTopLine
+                let currentLine = editorController.place
                 session.setLiveTopLine(currentLine, for: model.windowID)
                 session.setPreviewScrolledLine(nil, for: model.windowID)
                 // 从编辑区点开并排：由编辑区领头

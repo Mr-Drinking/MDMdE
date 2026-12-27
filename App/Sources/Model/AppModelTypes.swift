@@ -51,7 +51,7 @@ extension RemoteMediaPolicy {
     }
 }
 
-enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
+enum NavButtonBehavior: String, CaseIterable, Identifiable, Sendable {
     case parentPath
     case previousFile
     case switchTab
@@ -63,15 +63,6 @@ enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
         case .parentPath: return "返回路径上一级"
         case .previousFile: return "返回上一页"
         case .switchTab: return "切换标签页"
-        }
-    }
-
-    init(fromStored raw: String) {
-        switch raw {
-        case "parentPath", "返回路径上一级": self = .parentPath
-        case "previousFile", "返回上一个文件": self = .previousFile
-        case "switchTab", "切换标签页": self = .switchTab
-        default: self = .parentPath
         }
     }
 
@@ -88,7 +79,7 @@ enum NavButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
 }
 
 /// 打开文稿、设置时新开标签页，还是替换当前的（作者定，一个选项管所有打开的地方）。
-enum OpenPlacement: String, CaseIterable, Identifiable, Codable, Sendable {
+enum OpenPlacement: String, CaseIterable, Identifiable, Sendable {
     case newTab
     case replaceCurrent
 
@@ -98,14 +89,6 @@ enum OpenPlacement: String, CaseIterable, Identifiable, Codable, Sendable {
         switch self {
         case .newTab: return "新建标签页"
         case .replaceCurrent: return "替换当前标签页"
-        }
-    }
-
-    init(fromStored raw: String) {
-        switch raw {
-        case "newTab", "新建标签页": self = .newTab
-        case "replaceCurrent", "替换当前标签页": self = .replaceCurrent
-        default: self = .newTab
         }
     }
 }

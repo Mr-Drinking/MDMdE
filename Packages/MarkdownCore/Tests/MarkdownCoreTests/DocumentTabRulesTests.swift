@@ -188,17 +188,19 @@ final class DocumentTabRulesTests: XCTestCase {
         }
     }
 
-    /// 0.5.1 以前并排是另开的标签页，升级后还开着的：关掉并排就关掉它、回文稿页，不变成两个一样的。
-    func testASplitTabLeftByOlderVersionsClosesItself() {
-        let home = BrowserTab(page: .document(a))
-        var window = Window(home, BrowserTab(page: .splitPreview(a), openerID: home.id))
-        window.selected = window.tabs[1].id
+    /// 复制出来的标签页，来源是原来那一个：在它里面开了并排再关掉，还是这一页，不当成另开的预览关掉。
+    func testLeavingSplitInACopiedTabKeepsTheTab() {
+        let original = BrowserTab(page: .document(a)), copy = BrowserTab(page: .document(a), openerID: original.id)
+        var window = Window(original, copy)
+        (window.mode, window.selected) = (.split, copy.id)
         window.tapPreview()
-        XCTAssertEqual(window.tabs, [home])
-        XCTAssertEqual(window.selected, home.id)
+        XCTAssertEqual(window.pages, [.document(a), .splitPreview(a)])
+        window.tapPreview()
+        XCTAssertEqual(window.tabs, [original, copy])
+        XCTAssertEqual(window.selected, copy.id)
     }
 
-    /// 开着几个文稿页的（复制过标签页、旧版本留下来的）：回到打开它的那一个，不是排在最前面的。
+    /// 开着几个文稿页的（复制过标签页）：回到打开它的那一个，不是排在最前面的。
     func testLeavingAPreviewTabReturnsToTheTabThatOpenedIt() {
         let first = BrowserTab(page: .document(a)), second = BrowserTab(page: .document(a)), third = BrowserTab(page: .document(a))
         for mode in [PreviewMode.split, .newTab] {

@@ -10,7 +10,6 @@ final class InMemoryCloudKVStore: KeyValueCloudStoring {
     var boolStorage: [String: Bool] = [:]
     var doubleStorage: [String: Double] = [:]
     var stringStorage: [String: String] = [:]
-    var arrayStorage: [String: [String]] = [:]
     var dictionaryStorage: [String: [String: Any]] = [:]
     /// 经 `set`、`removeObject` 写过的键，按先后记下（测试直接改上面几个字典来模拟云端来的数据，不记在这里）。
     var writtenKeys: [String] = []
@@ -27,12 +26,11 @@ final class InMemoryCloudKVStore: KeyValueCloudStoring {
         boolStorage[key] = nil
         doubleStorage[key] = nil
         stringStorage[key] = nil
-        arrayStorage[key] = nil
         dictionaryStorage[key] = nil
         writtenKeys.append(key)
     }
     var allKeys: [String] {
-        Array(Set(boolStorage.keys).union(doubleStorage.keys).union(stringStorage.keys).union(arrayStorage.keys).union(dictionaryStorage.keys))
+        Array(Set(boolStorage.keys).union(doubleStorage.keys).union(stringStorage.keys).union(dictionaryStorage.keys))
     }
 
     /// 写过的内容键：去掉云端标记（R1b：第一次合并、打开同步时云端没有标记就写一个）。断言「没往云端写内容」用它。
@@ -319,7 +317,7 @@ final class ICloudSyncTests: XCTestCase {
 
         // iPhone A：本机与 iCloud 均有「日记」（开启偏好与收藏同步）
         let envA = try makeIsolatedDirectories()
-        envA.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        envA.defaults.markAsSyncing(with: sharedCloudKV)
         try FileManager.default.createDirectory(at: envA.localDocs.appending(path: "日记", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("本机私密".utf8).write(to: envA.localDocs.appending(path: "日记/私密.md"))
 
@@ -346,7 +344,7 @@ final class ICloudSyncTests: XCTestCase {
 
         // iPhone B（同类设备）：开启同步后同步到 iPhone A 的偏好和 iCloud 收藏，不含本机私密文件
         let envB = try makeIsolatedDirectories()
-        envB.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        envB.defaults.markAsSyncing(with: sharedCloudKV)
         let storeB = WorkspaceStore(
             defaults: envB.defaults,
             documentsDirectoryURL: envB.localDocs,
@@ -364,7 +362,7 @@ final class ICloudSyncTests: XCTestCase {
 
         // iPad C（跨类别设备）：绝不拉取 iPhone 的设置，但照常同步 iCloud 个人收藏
         let envC = try makeIsolatedDirectories()
-        envC.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        envC.defaults.markAsSyncing(with: sharedCloudKV)
         let storeC = WorkspaceStore(
             defaults: envC.defaults,
             documentsDirectoryURL: envC.localDocs,
@@ -404,9 +402,8 @@ final class ICloudSyncTests: XCTestCase {
         try fm.createDirectory(at: env.iCloudDocs.appending(path: "随笔", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("内容".utf8).write(to: env.iCloudDocs.appending(path: "随笔/草稿.md"))
 
-        // 历史 iCloud 收藏带 `iCloud:` 前缀，无需依赖旧版 lastKnownICloudWorkspaces 列表即可识别
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
+        env.defaults.saveFavorites(["iCloud:随笔/草稿.md"])
 
         let loadingStore = WorkspaceStore(
             defaults: env.defaults,
@@ -427,7 +424,7 @@ final class ICloudSyncTests: XCTestCase {
         )
         let shared = SharedAppStore(store: loadingStore, defaults: env.defaults, iCloudSync: resolverService)
 
-        // 加载期绝不误删历史 iCloud 收藏
+        // 加载期绝不误删 iCloud 收藏
         XCTAssertEqual(shared.favorites, ["iCloud:随笔/草稿.md"])
 
         // 容器先接好，索引后套上：等索引
@@ -471,7 +468,7 @@ final class ICloudSyncTests: XCTestCase {
         // 1. 全新设备首次启动面对空 KVS（含同步尚未到达前）：不主动把本地默认值或空收藏列表写入云端
         let emptyKV = InMemoryCloudKVStore()
         let freshEnv = try makeIsolatedDirectories()
-        freshEnv.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        freshEnv.defaults.markAsSyncing(with: emptyKV)
         let freshStore = WorkspaceStore(
             defaults: freshEnv.defaults,
             documentsDirectoryURL: freshEnv.localDocs,
@@ -490,7 +487,7 @@ final class ICloudSyncTests: XCTestCase {
         populatedKV.putFavorites(["日记/今天.md", "待同步目录/远端文稿.md"])
 
         let envB = try makeIsolatedDirectories()
-        envB.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        envB.defaults.markAsSyncing(with: populatedKV)
         let fm = FileManager.default
         try fm.createDirectory(at: envB.localDocs.appending(path: "本地", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("本地稿".utf8).write(to: envB.localDocs.appending(path: "本地/草稿.md"))
@@ -620,7 +617,7 @@ final class ICloudSyncTests: XCTestCase {
     /// R11：iCloud 解析成用不了后整块冻结，个人收藏和「最近项目」里的云端记录均保留并灰显，不趁不可用清空（决定五9）。
     func testPendingICloudLoadKeepsFavoritesAndRecentDimmedWhenICloudUnavailable() async throws {
         let env = try makeIsolatedDirectories()
-        env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_favorites_v1")
+        env.defaults.saveFavorites(["iCloud:随笔/草稿.md"])
         env.defaults.set(["iCloud:随笔/草稿.md"], forKey: "mdmde_recentDocuments_v1")
         // 用过iCloud云盘的设备才会有这些记录；从没开过的不冻结（`testNeverUsedICloudIsNotFrozenAndStillAutoEnables`）
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
@@ -1720,37 +1717,11 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertEqual(ctx.shared.editorPreferences.theme, .system, "iPad 的设置不套到 iPhone 上")
     }
 
-    /// 0.3.2 及更早的版本开着同步升级上来：没有「已确认」标记，按一直在同步处理，不弹框也不重新比对。
-    /// 旧版的整份收藏数组不再读（R1）：只认每条一个键的收藏。
-    func testLegacyEnabledDeviceKeepsSyncingAfterUpgrade() throws {
-        let kv = InMemoryCloudKVStore()
-        kv.stringStorage[Self.themeKey] = AppTheme.dark.rawValue
-        kv.putFavorites(["笔记/云端.md"])
-        kv.arrayStorage["mdmde_synced_icloud_favorites_v1"] = ["笔记/旧版.md"]
-        let env = try makeIsolatedDirectories()
-        env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
-        let fm = FileManager.default
-        try fm.createDirectory(at: env.iCloudDocs.appending(path: "笔记", directoryHint: .isDirectory), withIntermediateDirectories: true)
-        try Data("云端".utf8).write(to: env.iCloudDocs.appending(path: "笔记/云端.md"))
-        let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.localDocs, iCloudDocumentsDirectoryURL: env.iCloudDocs)
-        let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { nil })
-        let shared = SharedAppStore(store: store, defaults: env.defaults, preferencesSync: prefSync)
-
-        XCTAssertTrue(prefSync.isActive)
-        XCTAssertTrue(shared.syncsPreferencesWithICloud)
-        XCTAssertNil(shared.preferencesSyncPrompt)
-        // 和以前一样：启动时拉取云端已有的键和收藏
-        XCTAssertEqual(shared.editorPreferences.theme, .dark)
-        XCTAssertEqual(shared.favorites, ["iCloud:笔记/云端.md"])
-        XCTAssertTrue(kv.writtenDataKeys.isEmpty)
-        XCTAssertNotNil(env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey))
-    }
-
-    /// 审计跟进（1C）：旧版本开着同步升级上来时拿不到账号标识（没登录、iCloud 云盘整个关着），「已确认」标记只能先记成空的。
+    /// 审计跟进（1C）：开始同步时拿不到账号标识（没登录、iCloud 云盘整个关着），「已确认」标记只能先记成空的。
     /// 以后哪次启动拿到标识了就补记上，这样再往后 App 没在运行时换了 Apple 账号，冷启动才认得出来。
     func testEmptyConfirmedAccountMarkerIsFilledOnceIdentityIsKnown() throws {
         let env = try makeIsolatedDirectories()
-        env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        env.defaults.markAsSyncing(with: InMemoryCloudKVStore())
         let accountA = Data("账号甲".utf8)
         let accountB = Data("账号乙".utf8)
         func coldStart(identity: Data?) -> CloudPreferencesSync {
@@ -1759,7 +1730,7 @@ final class ICloudSyncTests: XCTestCase {
             )
         }
 
-        // 升级后第一次启动：拿不到标识，按一直在同步处理
+        // 还是拿不到标识：接着同步，标记照旧是空的
         XCTAssertTrue(coldStart(identity: nil).isActive)
         XCTAssertEqual(env.defaults.data(forKey: CloudPreferencesSync.confirmedAccountDefaultsKey), Data())
 

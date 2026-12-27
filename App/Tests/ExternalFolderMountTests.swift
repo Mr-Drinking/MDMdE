@@ -114,7 +114,6 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertTrue(relaunched.isFile("外部文稿/稿.md"))
         XCTAssertEqual(win.currentDocument, path)
         XCTAssertEqual(win.favorites, [path])
-        XCTAssertNil(env.defaults.object(forKey: "mdmde_favorites_v1"), "收藏存成条目（R1），旧的路径数组不再写")
     }
 
     /// 本地的文件夹在外面删掉了，正好又挂着同名的外部文件夹：原来的标签页换成起始页，最近打开里去掉，都不指到外部那一份上。

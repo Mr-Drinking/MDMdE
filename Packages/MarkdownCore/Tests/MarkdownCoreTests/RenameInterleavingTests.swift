@@ -31,7 +31,7 @@ private final class World {
         var mark = 0
         var attachment: Task<Void, Never>?
         override func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
-            SavedViewportSnapshot(caretOffset: mark, scrollY: 0)
+            SavedViewportSnapshot(caretOffset: mark)
         }
         override func waitForAttachments() async { await attachment?.value }
     }

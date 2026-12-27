@@ -307,7 +307,7 @@ extension SessionTimingTests {
         let newID = archivedIdentity(new.name)
         let device = FakeDevice(name: "手机", server: old, identity: oldID,
                                 limits: .init(), localLimit: 1024)
-        device.defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
+        device.startSyncing()
         device.kvs.download()
         device.launch()
         let w = World(files: device.files)

@@ -99,23 +99,11 @@ public enum FileTreeSeparatorRules {
 }
 
 /// 工具栏「＋」新建文稿/文件夹的默认存放位置（设置 › iCloud）。
-public enum DefaultCreateLocation: String, CaseIterable, Identifiable, Codable, Sendable {
+public enum DefaultCreateLocation: String, CaseIterable, Identifiable, Sendable {
     case local
     case iCloud
 
     public var id: Self { self }
-
-    public init(fromStored raw: String) {
-        switch raw {
-        case "iCloud", "icloud": self = .iCloud
-        default: self = .local
-        }
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        self.init(fromStored: (try? container.decode(String.self)) ?? "local")
-    }
 }
 
 /// 新建文稿/文件夹的目标位置。

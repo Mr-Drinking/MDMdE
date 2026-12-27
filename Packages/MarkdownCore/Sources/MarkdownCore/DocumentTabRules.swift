@@ -71,16 +71,11 @@ public enum DocumentTabRules {
     }
 
     /// 关掉当前页该回哪一页，不该关的为 nil。另开的预览标签页回打开它的那一页，那一页关掉了、换了文稿就找这一篇别的页。
-    /// 并排的本来就是文稿页，不关；只有 0.5.1 以前从文稿页另开出来的，关掉回文稿页，不留下两个一样的。
+    /// 并排的本来就是文稿页，不关。
     private static func home(of current: BrowserTab, among tabs: [BrowserTab]) -> BrowserTab? {
-        let others = tabs.filter { $0.id != current.id }
-        switch current.currentPage {
-        case .startPage, .settings, .document: return nil
-        case .splitPreview: return others.first { $0.id == current.openerID && $0.currentPage.isDocumentPage }
-        case .preview:
-            let homes = others.filter { $0.currentPage.isDocumentPage || $0.display == .split }
-            return homes.first { $0.id == current.openerID } ?? homes.first
-        }
+        guard case .preview = current.currentPage else { return nil }
+        let homes = tabs.filter { $0.id != current.id && ($0.currentPage.isDocumentPage || $0.display == .split) }
+        return homes.first { $0.id == current.openerID } ?? homes.first
     }
 
     /// 指定一种方式打开预览。已经是那个样子的、这篇不能预览的返回 nil。

@@ -6,7 +6,7 @@
 //   · 云端未下载占位符（`.文件名.icloud`）的解析、还原与反向构造；
 //   · 单个条目的云端同步状态与下载触发判断；
 //   · 平铺 iCloud 容器工作区下，逻辑路径与跨设备规范相对路径的双向映射；
-//   · 跨设备同步的通用偏好载荷编解码（容错兼容）；
+//   · 跨设备同步的通用偏好载荷；
 //   · iCloud 与 Git 互斥判定规则（docs/scope.md、ADR-005）。
 
 import Foundation
@@ -324,7 +324,6 @@ public enum SyncedPreferenceField: String, CaseIterable, Equatable, Hashable, Se
     case previewModeRaw
     case navBehaviorRaw
     case fileTreeOpenBehaviorRaw
-    case opensFileLinksInNewTab
     case alwaysShowTabStripOnWide
     case imagePasteFormatRaw
     case defaultCreateLocationRaw
@@ -354,7 +353,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
     public var previewModeRaw: String
     public var navBehaviorRaw: String
     public var fileTreeOpenBehaviorRaw: String
-    public var opensFileLinksInNewTab: Bool
     public var alwaysShowTabStripOnWide: Bool
     public var imagePasteFormatRaw: String
     public var defaultCreateLocationRaw: String
@@ -370,7 +368,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         previewModeRaw: String = "auto",
         navBehaviorRaw: String = "parentPath",
         fileTreeOpenBehaviorRaw: String = "newTab",
-        opensFileLinksInNewTab: Bool = true,
         alwaysShowTabStripOnWide: Bool = false,
         imagePasteFormatRaw: String = "original",
         defaultCreateLocationRaw: String = "local",
@@ -385,7 +382,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         self.previewModeRaw = previewModeRaw
         self.navBehaviorRaw = navBehaviorRaw
         self.fileTreeOpenBehaviorRaw = fileTreeOpenBehaviorRaw
-        self.opensFileLinksInNewTab = opensFileLinksInNewTab
         self.alwaysShowTabStripOnWide = alwaysShowTabStripOnWide
         self.imagePasteFormatRaw = imagePasteFormatRaw
         self.defaultCreateLocationRaw = defaultCreateLocationRaw
@@ -403,7 +399,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         case .previewModeRaw: .string(previewModeRaw)
         case .navBehaviorRaw: .string(navBehaviorRaw)
         case .fileTreeOpenBehaviorRaw: .string(fileTreeOpenBehaviorRaw)
-        case .opensFileLinksInNewTab: .bool(opensFileLinksInNewTab)
         case .alwaysShowTabStripOnWide: .bool(alwaysShowTabStripOnWide)
         case .imagePasteFormatRaw: .string(imagePasteFormatRaw)
         case .defaultCreateLocationRaw: .string(defaultCreateLocationRaw)
@@ -426,7 +421,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
             case (.previewModeRaw, .string(let v)): copy.previewModeRaw = v
             case (.navBehaviorRaw, .string(let v)): copy.navBehaviorRaw = v
             case (.fileTreeOpenBehaviorRaw, .string(let v)): copy.fileTreeOpenBehaviorRaw = v
-            case (.opensFileLinksInNewTab, .bool(let v)): copy.opensFileLinksInNewTab = v
             case (.alwaysShowTabStripOnWide, .bool(let v)): copy.alwaysShowTabStripOnWide = v
             case (.imagePasteFormatRaw, .string(let v)): copy.imagePasteFormatRaw = v
             case (.defaultCreateLocationRaw, .string(let v)): copy.defaultCreateLocationRaw = v
@@ -438,33 +432,33 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         return copy
     }
 
-    /// 一个字段读到的值换成本机认得的写法：旧的中文写法换成现在的，字号取整并夹在范围内；
-    /// 类型不对、越界的数值、认不出的枚举（比如更新的版本写的）为 nil。
+    /// 一个字段读到的值，本机能用的才要：字号取整并夹在范围内；类型不对、越界的数值、认不出的选项（比如更新的版本写的）为 nil。
     public static func normalizedValue(_ value: SyncedPreferenceValue, for field: SyncedPreferenceField) -> SyncedPreferenceValue? {
         switch (field, value) {
-        case (.showsLineNumbers, .bool), (.usesOLEDBlack, .bool), (.opensFileLinksInNewTab, .bool), (.alwaysShowTabStripOnWide, .bool),
-             (.opensInPreview, .bool):
+        case (.showsLineNumbers, .bool), (.usesOLEDBlack, .bool), (.alwaysShowTabStripOnWide, .bool), (.opensInPreview, .bool):
             return value
         case (.fontSizeOffset, .double(let v)):
             return v.isFinite ? .double(min(8, max(-4, v.rounded()))) : nil
         case (.maxLineWidth, .double(let v)):
             return [600.0, 700.0, 820.0, 2000.0].contains(v) ? value : nil
-        case (.themeRaw, .string(let v)):
-            return canonicalThemeRaw(v).map(SyncedPreferenceValue.string)
-        case (.previewModeRaw, .string(let v)):
-            return canonicalPreviewModeRaw(v).map(SyncedPreferenceValue.string)
-        case (.navBehaviorRaw, .string(let v)):
-            return canonicalNavBehaviorRaw(v).map(SyncedPreferenceValue.string)
-        case (.fileTreeOpenBehaviorRaw, .string(let v)):
-            return canonicalFileTreeOpenBehaviorRaw(v).map(SyncedPreferenceValue.string)
-        case (.imagePasteFormatRaw, .string(let v)):
-            return canonicalImagePasteFormatRaw(v).map(SyncedPreferenceValue.string)
-        case (.defaultCreateLocationRaw, .string(let v)):
-            return canonicalDefaultCreateLocationRaw(v).map(SyncedPreferenceValue.string)
-        case (.copyPathStyleRaw, .string(let v)):
-            return canonicalCopyPathStyleRaw(v).map(SyncedPreferenceValue.string)
+        case (_, .string(let v)):
+            return options(for: field).contains(v) ? value : nil
         default:
             return nil
+        }
+    }
+
+    /// 选项类的字段有哪几种取值，别的字段为空。深浅色、返回按钮、打开方式的枚举在 App 里。
+    private static func options(for field: SyncedPreferenceField) -> [String] {
+        switch field {
+        case .themeRaw: ["system", "light", "dark"]
+        case .previewModeRaw: PreviewMode.allCases.map(\.rawValue)
+        case .navBehaviorRaw: ["parentPath", "previousFile", "switchTab"]
+        case .fileTreeOpenBehaviorRaw: ["newTab", "replaceCurrent"]
+        case .imagePasteFormatRaw: ImagePasteFormat.allCases.map(\.rawValue)
+        case .defaultCreateLocationRaw: DefaultCreateLocation.allCases.map(\.rawValue)
+        case .copyPathStyleRaw: CopyPathStyle.allCases.map(\.rawValue)
+        case .showsLineNumbers, .fontSizeOffset, .maxLineWidth, .usesOLEDBlack, .alwaysShowTabStripOnWide, .opensInPreview: []
         }
     }
 
@@ -480,7 +474,7 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         self = SyncedPreferencesPayload().applying(syncMap)
     }
 
-    /// 云端读到的键换成合并用的那一份：值换成认得的写法，默认值照样列出。认不出的值（更新的版本写的）和云端没有的键
+    /// 云端读到的键换成合并用的那一份，默认值照样列出。认不出的值（更新的版本写的）和云端没有的键
     /// 当作没变，取基线里的：斟酌从不删设置键，云端缺了只可能是缓存没到或云端被清空，这时不能把本机改回默认值。
     public static func fullMap(
         fromRemote raw: [SyncedPreferenceField: SyncedPreferenceValue],
@@ -495,67 +489,6 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
             }
         }
         return map
-    }
-
-    private static func canonicalThemeRaw(_ raw: String) -> String? {
-        switch raw {
-        case "system", "跟随系统": "system"
-        case "light", "浅色": "light"
-        case "dark", "深色": "dark"
-        default: nil
-        }
-    }
-
-    private static func canonicalPreviewModeRaw(_ raw: String) -> String? {
-        switch raw {
-        case "auto", "自动": "auto"
-        case "inPlace", "在当前标签页预览": "inPlace"
-        case "split", "并排预览（宽屏）": "split"
-        case "newTab", "在新标签页预览": "newTab"
-        default: nil
-        }
-    }
-
-    private static func canonicalNavBehaviorRaw(_ raw: String) -> String? {
-        switch raw {
-        case "parentPath", "返回路径上一级": "parentPath"
-        case "previousFile", "返回上一个文件": "previousFile"
-        case "switchTab", "切换标签页": "switchTab"
-        default: nil
-        }
-    }
-
-    private static func canonicalFileTreeOpenBehaviorRaw(_ raw: String) -> String? {
-        switch raw {
-        case "newTab", "新建标签页": "newTab"
-        case "replaceCurrent", "替换当前标签页": "replaceCurrent"
-        default: nil
-        }
-    }
-
-    private static func canonicalImagePasteFormatRaw(_ raw: String) -> String? {
-        switch raw {
-        case "original", "原图": "original"
-        case "png", "PNG": "png"
-        case "heif", "heic", "HEIF", "HEIC": "heif"
-        default: nil
-        }
-    }
-
-    private static func canonicalDefaultCreateLocationRaw(_ raw: String) -> String? {
-        switch raw {
-        case "local", "本地": "local"
-        case "iCloud", "icloud": "iCloud"
-        default: nil
-        }
-    }
-
-    private static func canonicalCopyPathStyleRaw(_ raw: String) -> String? {
-        switch raw {
-        case "relative", "相对路径": "relative"
-        case "absolute", "绝对路径": "absolute"
-        default: nil
-        }
     }
 }
 

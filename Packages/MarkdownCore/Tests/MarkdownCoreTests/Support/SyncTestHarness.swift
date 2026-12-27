@@ -162,6 +162,9 @@ final class FakeDevice {
         self.kvs = FakeKVS(server: server, localLimit: localLimit)
     }
 
+    /// 当成一直在同步的设备，第一次 `launch()` 以前调。
+    func startSyncing() { markAsSyncing(defaults, with: kvs.server, account: identity) }
+
     var isLocalUnreadable: Bool { defaults.bool(forKey: Self.unreadableKey) }
 
     /// 本机此刻能看到的 iCloud 收藏（属于此刻账号的）。
@@ -287,6 +290,16 @@ final class FakeDevice {
         if refused { engine.handleExternalChange(.quotaViolation) }
         engine.handleExternalChange(first ? .initialSync : .serverChange)
     }
+}
+
+/// 偏好里写成和 `server` 同步过的样子：开关开着，账号确认过，基线是空的（上次合并完两边都没有收藏，设置都是默认值）。
+func markAsSyncing(_ defaults: MemoryDefaults, with server: FakeServer, account: Data?) {
+    let marker = server.values[PreferencesSyncEngine.cloudMarkerKey] as? String ?? "上次的标记"
+    server.values[PreferencesSyncEngine.cloudMarkerKey] = marker
+    defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
+    defaults.set(account ?? Data(), forKey: PreferencesSyncEngine.confirmedAccountDefaultsKey)
+    defaults.set(Data(#"{"marker":"\#(marker)","values":{}}"#.utf8), forKey: PreferencesSyncEngine.preferencesBaselineDefaultsKey)
+    defaults.set(Data(#"{"marker":"\#(marker)","records":{}}"#.utf8), forKey: PreferencesSyncEngine.favoritesBaselineDefaultsKey)
 }
 
 func archivedIdentity(_ name: String) -> Data {

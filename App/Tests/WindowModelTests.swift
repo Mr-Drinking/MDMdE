@@ -88,8 +88,8 @@ final class WindowModelTests: XCTestCase {
         let docB = try await seed.store.createDocument(in: folder, named: "乙")
         let tabs = [BrowserTab(page: .document(docA)), BrowserTab(page: .splitPreview(docB))]
 
-        // 存下来的选中标签页不在列表里：选第一个。没有「最近关闭」这一项（旧版本存的）：留空
-        try save(SavedTabsMirror(tabs: tabs, selectedID: UUID(), recentlyClosed: nil), in: env)
+        // 存下来的选中标签页不在列表里：选第一个
+        try save(SavedTabsMirror(tabs: tabs, selectedID: UUID(), recentlyClosed: []), in: env)
         let restored = launch(env, primary: true)
         XCTAssertEqual(restored.win.tabs.map(\.currentPage), [.document(docA), .splitPreview(docB)])
         XCTAssertEqual(restored.win.selectedID, tabs[0].id)
@@ -377,13 +377,6 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(saved.selectedID, tab.id)
         let expectedClosed = replacing(closedLocal, entries: [entry(.startPage), entry(.document("笔记/本机.md"))], forward: [])
         XCTAssertEqual(saved.recentlyClosed, [expectedClosed])
-
-        // 旧版本存的记录里没有「最近关闭」：洗完还是没有
-        try save(SavedTabsMirror(tabs: [tab], selectedID: nil, recentlyClosed: nil), in: env)
-        WindowModel.scrubPersistedICloudTabs(in: env.defaults)
-        let legacy = try JSONDecoder().decode(SavedTabsMirror.self, from: try XCTUnwrap(env.defaults.data(forKey: "mdmde_openTabs_v1")))
-        XCTAssertEqual(legacy.tabs, [expectedTab])
-        XCTAssertNil(legacy.recentlyClosed)
     }
 
     func testColdInboxAndOpenURLImportOnceIntoPreferredCloudRoot() async throws {
@@ -1171,7 +1164,7 @@ final class WindowModelTests: XCTestCase {
         try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closed, BrowserTab(page: .document(missing))]), in: env)
         env.defaults.set([inside, missing, loose], forKey: "mdmde_recentDocuments_v1")
         env.defaults.set([named], forKey: "mdmde_expandedFolders_v1")
-        let snapshots = [inside: SavedViewportSnapshot(caretOffset: 2, scrollY: 42)]
+        let snapshots = [inside: SavedViewportSnapshot(caretOffset: 2, topLine: 42)]
         env.defaults.set(try JSONEncoder().encode(snapshots), forKey: "mdmde_viewportSnapshots_v1")
 
         let restored = launch(env, primary: true)
@@ -1186,8 +1179,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertTrue(toast.contains("不在了.md"), toast)
     }
 
-    /// 存进偏好的格式不能变：下面两段是 0.3.2 写出来的样子和更早只存页面、不存每页显示方式的样子。
-    /// 0.3.10 以前把并排写成文稿页的一种显示方式，怎么读见 `BrowserTabTests`。
+    /// 存进偏好的格式：改了，已经存下的标签页就读不出来。每种页怎么写见 `BrowserTabTests`。
     func testSavedTabFormatStaysReadable() throws {
         let current = """
         {"historyEntries":[{"display":"edit","page":{"startPage":{}}},{"display":"preview","page":{"document":{"_0":"笔记/甲.md"}}}],\
@@ -1207,20 +1199,9 @@ final class WindowModelTests: XCTestCase {
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         XCTAssertEqual(String(decoding: try encoder.encode(expected), as: UTF8.self), current, "写出来的也还是这个样子")
 
-        let legacy = """
-        {"id":"11111111-2222-3333-4444-555555555555","historyEntries":[{"startPage":{}},{"document":{"_0":"笔记/甲.md"}}],\
-        "historyIndex":1,"display":"preview"}
-        """
-        let migrated = try JSONDecoder().decode(BrowserTab.self, from: Data(legacy.utf8))
-        XCTAssertEqual(migrated.historyEntries, [entry(.startPage), entry(.document("笔记/甲.md"), .preview)])
-        XCTAssertEqual(migrated.historyIndex, 1)
-        XCTAssertEqual(migrated.pathForwardStack, [])
-        XCTAssertNil(migrated.openerID)
-
-        // 什么都对不上的记录：退回一个起始页，不让整个列表读不出来
-        let broken = try JSONDecoder().decode(BrowserTab.self, from: Data(#"{"historyEntries":[],"historyIndex":7}"#.utf8))
-        XCTAssertEqual(broken.historyEntries, [entry(.startPage)])
-        XCTAssertEqual(broken.historyIndex, 0)
+        // 一页都没有、位置也对不上的记录：退回一个起始页
+        let empty = #"{"historyEntries":[],"historyIndex":7,"id":"11111111-2222-3333-4444-555555555555","pathForwardStack":[]}"#
+        XCTAssertEqual(try JSONDecoder().decode(BrowserTab.self, from: Data(empty.utf8)), BrowserTab(id: expected.id))
     }
 
     // MARK: - 搜索
@@ -1477,7 +1458,7 @@ final class WindowModelTests: XCTestCase {
     private struct SavedTabsMirror: Codable {
         let tabs: [BrowserTab]
         let selectedID: UUID?
-        let recentlyClosed: [BrowserTab]?
+        let recentlyClosed: [BrowserTab]
     }
 
     private func thumbnail(of tab: BrowserTab) -> TabThumbnail { TabThumbnail(image: UIImage(), page: tab.currentPage) }

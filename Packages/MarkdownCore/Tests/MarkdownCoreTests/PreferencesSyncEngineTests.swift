@@ -17,7 +17,7 @@ final class PreferencesSyncEngineTests: XCTestCase {
         _ name: String, server: FakeServer, identity: Data?, syncOn: Bool = true, loaded: Bool = true
     ) -> FakeDevice {
         let device = FakeDevice(name: name, server: server, identity: identity, limits: limits, localLimit: 1024)
-        if syncOn { device.defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey) }
+        if syncOn { device.startSyncing() }
         if loaded { device.kvs.download() }
         return device
     }
@@ -69,10 +69,10 @@ final class PreferencesSyncEngineTests: XCTestCase {
 
     /// App 读出本机设置、收藏的时候也会报「本机改了」，那时还没核对过账号：`start()` 以前什么都不写（R9，原来靠 App 的 `isInitialized` 挡）。
     func testNothingIsWrittenBeforeStart() {
-        let kvs = FakeKVS(server: FakeServer(name: "甲", hardLimit: 1024), localLimit: 1024)
-        let defaults = MemoryDefaults()
-        defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
-        let identity = accountA
+        let server = FakeServer(name: "甲", hardLimit: 1024), kvs = FakeKVS(server: server, localLimit: 1024)
+        let defaults = MemoryDefaults(), identity = accountA
+        markAsSyncing(defaults, with: server, account: identity)
+        kvs.download()
         let engine = PreferencesSyncEngine(cloudStore: kvs, defaults: defaults, deviceFamily: .phone, accountIdentity: { identity })
         engine.localSnapshotProvider = {
             var preferences = SyncedPreferencesPayload()
@@ -83,6 +83,22 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(kvs.writtenKeys, [])
         engine.start()
         XCTAssertFalse(kvs.writtenKeys.isEmpty)
+    }
+
+    /// 开关记着开，却没有和哪个账号确认过的记录：当成没开，两边都不动；再打开照常先比对。
+    func testSwitchWithoutAConfirmedAccountCountsAsOff() {
+        let server = FakeServer(name: "甲", hardLimit: 1024)
+        server.putFavorites(["云端.md"])
+        let d = device("机", server: server, identity: accountA, syncOn: false)
+        d.defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
+        d.launch()
+        d.toggleFavorite("本机.md")
+        XCTAssertFalse(d.engine.isEnabled)
+        XCTAssertEqual(d.favoritePaths, ["本机.md"])
+        XCTAssertEqual(d.kvs.writtenKeys, [])
+        d.enableSync()
+        XCTAssertEqual(d.engine.phase, .awaitingResolution)
+        XCTAssertEqual(d.kvs.writtenKeys, [])
     }
 
     func testColdStartWithAccountAlreadyChangedWritesNothing() {
@@ -169,11 +185,11 @@ final class PreferencesSyncEngineTests: XCTestCase {
     // MARK: 第 3、4 行：本机收藏、设置读不出
 
     func testUnreadableLocalEntriesRestoreFromCloudWithoutTouchingIt() {
-        for hasBaseline in [true, false] {
+        for hasMerged in [true, false] {
             let server = FakeServer(name: "甲", hardLimit: 1024)
             server.putFavorites(["甲.md", "乙.md"])
             let d = device("机", server: server, identity: accountA)
-            if hasBaseline {
+            if hasMerged {
                 d.launch()
                 d.kvs.upload()
                 XCTAssertEqual(d.favoritePaths.count, 2)
@@ -182,8 +198,8 @@ final class PreferencesSyncEngineTests: XCTestCase {
             let before = server.values.count
             d.launch()
             d.kvs.upload()
-            XCTAssertEqual(server.favoritePaths, ["甲.md", "乙.md"], "hasBaseline=\(hasBaseline)")
-            XCTAssertLessThanOrEqual(server.values.count, before + 1)
+            XCTAssertEqual(server.favoritePaths, ["甲.md", "乙.md"], "hasMerged=\(hasMerged)")
+            XCTAssertEqual(server.values.count, before)
             XCTAssertEqual(d.favoritePaths, ["甲.md", "乙.md"])
             XCTAssertFalse(d.isLocalUnreadable)
         }
@@ -259,7 +275,7 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(server.favoritePaths, ["别的.md"])
     }
 
-    /// 两份基线都没了，可是这台设备同步过：不当成第一次合并去取并集，停下来问。
+    /// 两份基线都没了：分不清哪些是别的设备删的，不取并集，停下来问。
     func testClearedBaselineDoesNotSilentlyTakeTheUnion() {
         let server = FakeServer(name: "甲", hardLimit: 1024)
         server.putFavorites(["甲.md"])
@@ -283,7 +299,7 @@ final class PreferencesSyncEngineTests: XCTestCase {
         server.putFavorites(["别的.md"])
         d.kvs.download()
         d.engine.handleExternalChange(.serverChange)
-        XCTAssertEqual(d.engine.phase, .awaitingResolution, "读不出的基线不当成没有基线去取并集")
+        XCTAssertEqual(d.engine.phase, .awaitingResolution, "读不出的基线也不拿来合并")
         XCTAssertEqual(d.favoritePaths, ["甲.md"])
     }
 
@@ -310,23 +326,27 @@ final class PreferencesSyncEngineTests: XCTestCase {
 
     // MARK: 第 6 行：默认值也是值
 
-    func testUpgradeRespectsExplicitCloudDefault() {
-        let server = FakeServer(name: "甲", hardLimit: 1024)
-        server.values[SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)] = false
+    /// 别的设备把一项改回了默认值：云端明确写着，这台跟着改回来，不当成没有这一项。
+    func testExplicitCloudDefaultIsFollowed() {
+        let server = FakeServer(name: "甲", hardLimit: 1024), key = SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)
         let d = device("机", server: server, identity: accountA)
-        d.preferences.showsLineNumbers = true
         d.launch()
+        d.setShowsLineNumbers(true)
+        d.syncNow()
+        XCTAssertEqual(server.values[key] as? Bool, true)
+        server.values[key] = false
+        d.syncNow()
         d.kvs.upload()
         XCTAssertFalse(d.preferences.showsLineNumbers)
-        XCTAssertEqual(server.values[SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)] as? Bool, false)
+        XCTAssertEqual(server.values[key] as? Bool, false)
     }
 
-    // MARK: 升级以后多出来的一项
+    // MARK: 后来才加的一项
 
-    /// 已经在同步的设备升级以后，基线里没有新加的那一项。没动过的默认值不能盖掉别的设备设好的；本机改过的照样推上去；谁都没设过就不写。
+    /// 已经在同步的设备，基线里没有后来才加的那一项。没动过的默认值不能盖掉别的设备设好的；本机改过的照样推上去；谁都没设过就不写。
     func testASettingAddedLaterIsNotOverwrittenByItsDefault() throws {
         let field = SyncedPreferenceField.opensInPreview, key = field.kvsKey(for: .phone)
-        /// 同步着的设备，基线和云端都换成旧版本留下的样子。
+        /// 同步着的设备，基线和云端都还没有这一项。
         func upgraded(_ server: FakeServer) throws -> FakeDevice {
             let d = device("机", server: server, identity: accountA)
             d.launch()
@@ -387,7 +407,6 @@ final class PreferencesSyncEngineTests: XCTestCase {
     func testTwoDevicesUsingTheLastSlotKeepBothFavorites() {
         let server = FakeServer(name: "甲", hardLimit: 1024)
         server.putFavorites((1...799).map { "档案\($0).md" })
-        // 先后升级：第二台看到第一台写的云端标记
         let a = device("甲机", server: server, identity: accountA)
         a.launch()
         a.syncNow()
@@ -476,9 +495,9 @@ final class PreferencesSyncEngineTests: XCTestCase {
         let goodJSON = try XCTUnwrap(String(data: JSONEncoder().encode(good), encoding: .utf8))
         XCTAssertEqual(FavoriteEntryStorage.decode(Data("[\(goodJSON), {}]".utf8)), .unreadable(recovered: [good]))
         XCTAssertEqual(FavoriteEntryStorage.decode(Data("不是JSON".utf8)), .unreadable(recovered: []))
-        // 旧版没有账号字段的条目照样读得出
-        let legacy = Data(#"[{"kind":"iCloud","path":"甲.md","folder":false,"addedAt":1}]"#.utf8)
-        XCTAssertEqual(FavoriteEntryStorage.decode(legacy), .entries([FavoriteEntry(location: .iCloud("甲.md"), isFolder: false, addedAt: 1)]))
+        // 认不出账号时收藏的，没有账号这一项
+        let unknown = Data(#"[{"kind":"iCloud","path":"甲.md","folder":false,"addedAt":1}]"#.utf8)
+        XCTAssertEqual(FavoriteEntryStorage.decode(unknown), .entries([FavoriteEntry(location: .iCloud("甲.md"), isFolder: false, addedAt: 1)]))
     }
 
     func testReconcilingAccount() {
@@ -543,7 +562,7 @@ final class PreferencesSyncRandomSequenceTests: XCTestCase {
                 name: "设备\(i)", server: world.servers[account]!, identity: world.identity(account),
                 limits: limits, localLimit: localLimit
             )
-            device.defaults.set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
+            device.startSyncing()
             world.devices.append(device)
             world.accountOf[i] = account
             device.launch()

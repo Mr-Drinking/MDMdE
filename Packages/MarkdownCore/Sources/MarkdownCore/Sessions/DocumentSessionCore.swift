@@ -751,7 +751,7 @@ open class DocumentSessionCore {
         return (saved.text.fingerprint, saved.encoding.legacyName)
     }
 
-    /// 备份里只记真的，没有就空着，旧格式的校验和不变。
+    /// 备份里只记真的，没有就空着（`SessionBackup.isEncodingConfirmed`）。
     private func isConfirmed(_ legacyEncoding: String?) -> Bool? {
         legacyEncoding != nil && legacyEncoding == backing.chosenEncoding ? true : nil
     }
@@ -839,7 +839,7 @@ open class DocumentSessionCore {
     open func isCancelledDownload(_ error: Error) -> Bool { error is CancellationError }
     open func readConflictVersions() -> Bool { backing.hasConflictVersions }
     open func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
-        pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0, scrollY: 0)
+        pendingSnapshot ?? SavedViewportSnapshot(caretOffset: 0)
     }
 
     /// 编辑器要拆了，把它停的地方记回会话。之后再存位置、再在别的窗口打开都从这里接着，不会退回当初打开时的那一份：

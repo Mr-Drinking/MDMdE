@@ -22,19 +22,9 @@ enum AppTheme: String, CaseIterable, Identifiable, Codable, Sendable {
         }
     }
 
-    init(fromStored raw: String) {
-        switch raw {
-        case "system", "跟随系统": self = .system
-        case "light", "浅色": self = .light
-        case "dark", "深色": self = .dark
-        default: self = .system
-        }
-    }
-
+    /// 认不出的当跟随系统，不连累存在一起的字号、宽度。
     init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let raw = (try? container.decode(String.self)) ?? "system"
-        self = AppTheme(fromStored: raw)
+        self = AppTheme(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .system
     }
 
     var colorScheme: ColorScheme? {

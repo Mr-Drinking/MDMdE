@@ -274,7 +274,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
     func testInternalRenameUpdatesSnapshotsWithoutDetaching() async throws {
         let old = "笔记/旧.md"
         let new = "笔记/新.md"
-        let saved = SavedViewportSnapshot(caretOffset: 12, scrollY: 88)
+        let saved = SavedViewportSnapshot(caretOffset: 12, topLine: 88)
         let w = World(snapshots: [old: saved])
         let session = try await w.openExact(old)
         let opID = UUID()

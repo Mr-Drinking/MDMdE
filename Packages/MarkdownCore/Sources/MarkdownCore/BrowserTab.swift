@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 一个标签页：前进后退记录（每一条是停在哪种页上、哪一篇文稿）、路径「前进」栈、来源标签页。
-// 存进偏好的就是这几个类型，改字段、改名字之前先看两处 `init(from:)` 兼容的旧格式（App 侧有用例钉着这个格式）。
+// 存进偏好的就是这几个类型：改了字段、名字，已经存下的标签页就读不出来（App 侧有用例钉着这个格式）。
 // 文稿、文件夹被改名、移走、删掉以后，标签页里记的路径怎么跟着变，也在这里（修复重构计划 3C）。
 // 关掉的标签页怎么记也在这里。同一篇开着几个标签页时去哪一个，在 DocumentTabRules.swift。
 
@@ -28,7 +28,7 @@ public enum DocDisplay: String, Codable, Hashable, Sendable {
 /// 标签页停在哪种页上。文稿页和并排预览是同一个标签页的两种样子，在原位互相换；预览标签页是另开出来的，关掉预览就回文稿页。
 public enum TabPage: Hashable, Codable, Sendable {
     case startPage
-    /// 设置，停在哪一级。能开几个标签页，也能和文稿记在同一个标签页里。0.5.4和更早的版本认不得它，读到了会把那个标签页的记录整条丢掉。
+    /// 设置，停在哪一级。能开几个标签页，也能和文稿记在同一个标签页里。
     case settings(SettingsPlace)
     /// 文稿页。编辑和预览在这一页里来回切（`TabHistoryEntry.display`）。
     case document(String)
@@ -81,7 +81,7 @@ public struct TabHistoryEntry: Hashable, Sendable {
     }
 
     /// 此刻怎么摆。改它是在原位换：编辑、预览是文稿页，并排是并排预览；另开的预览标签页换成预览时不变。起始页、设置没有可换的。
-    /// 不能预览的文稿（`DocDisplay.canPreview`）怎么换都是编辑着的文稿页，读进旧版本存下的、改名换了扩展名的也一样。
+    /// 不能预览的文稿（`DocDisplay.canPreview`）怎么换都是编辑着的文稿页，改名换了扩展名的也一样。
     public var display: DocDisplay {
         get {
             switch page {
@@ -112,7 +112,7 @@ public struct TabHistoryEntry: Hashable, Sendable {
 extension TabHistoryEntry: Codable {
     private enum CodingKeys: String, CodingKey { case page, display }
 
-    /// 0.3.10 以前没有 `splitPreview`，并排存成 `document` 配 `split`，读进来换成 `splitPreview`。
+    /// 存的是 `display`，不是 `isPreviewing`：每种页都写着此刻怎么摆。
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(page: try c.decode(TabPage.self, forKey: .page), display: try c.decode(DocDisplay.self, forKey: .display))
@@ -157,29 +157,25 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
         )
     }
 
-    // 兼容旧版仅存 [TabPage] + display 的持久化格式
     private enum CodingKeys: String, CodingKey {
-        case id, historyEntries, historyIndex, display, openerID, pathForwardStack
+        case id, historyEntries, historyIndex, openerID, pathForwardStack
     }
 
+    /// 记录里有认不得的页，这个标签页就只剩一张起始页，标识不变，不连累别的标签页。
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
-        let openerID = try c.decodeIfPresent(UUID.self, forKey: .openerID)
-        let pathForwardStack = try c.decodeIfPresent([String].self, forKey: .pathForwardStack) ?? []
-        let idx = try c.decodeIfPresent(Int.self, forKey: .historyIndex) ?? 0
-
-        if let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries), !entries.isEmpty {
-            self.init(id: id, historyEntries: entries, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
-        } else if let legacyPages = try? c.decode([TabPage].self, forKey: .historyEntries), !legacyPages.isEmpty {
-            let legacyDisplay = (try? c.decode(DocDisplay.self, forKey: .display)) ?? .edit
-            let converted = legacyPages.enumerated().map { offset, page in
-                TabHistoryEntry(page: page, display: offset == idx ? legacyDisplay : .edit)
-            }
-            self.init(id: id, historyEntries: converted, historyIndex: idx, openerID: openerID, pathForwardStack: pathForwardStack)
-        } else {
+        let id = try c.decode(UUID.self, forKey: .id)
+        guard let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries) else {
             self.init(id: id)
+            return
         }
+        self.init(
+            id: id,
+            historyEntries: entries,
+            historyIndex: try c.decode(Int.self, forKey: .historyIndex),
+            openerID: try c.decodeIfPresent(UUID.self, forKey: .openerID),
+            pathForwardStack: try c.decode([String].self, forKey: .pathForwardStack)
+        )
     }
 
     public func encode(to encoder: any Encoder) throws {

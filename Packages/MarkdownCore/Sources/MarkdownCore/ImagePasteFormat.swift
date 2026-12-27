@@ -7,7 +7,7 @@
 
 import Foundation
 
-public enum ImagePasteFormat: String, CaseIterable, Identifiable, Codable, Sendable {
+public enum ImagePasteFormat: String, CaseIterable, Identifiable, Sendable {
     /// 保留原图，不转码。
     case original
     /// 转为 PNG。
@@ -16,19 +16,6 @@ public enum ImagePasteFormat: String, CaseIterable, Identifiable, Codable, Senda
     case heif
 
     public var id: Self { self }
-
-    public init(fromStored raw: String) {
-        switch raw {
-        case "png", "PNG": self = .png
-        case "heif", "heic", "HEIF", "HEIC": self = .heif
-        default: self = .original
-        }
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        self.init(fromStored: (try? container.decode(String.self)) ?? "original")
-    }
 
     /// 判断一张图片是否需要转码；需要时返回目标格式（`.png` 或 `.heif`），保留原件返回 `nil`。
     public func transcodeTarget(isAnimated: Bool, isVector: Bool, alreadyMatchesTarget: Bool) -> ImagePasteFormat? {

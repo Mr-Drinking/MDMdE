@@ -190,10 +190,11 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertNil(ICloudFavoriteCodec.canonicalPath(forLogicalPath: "斟酌笔记/本地.md", roots: deviceARoots))
 
         // 从设备 A 同步到设备 B：A 上的逻辑路径换成规范路径存成条目（本机工作区的不进同步记录，重复的只留一条）
-        let entriesOnA = FavoriteEntries.convertingLegacy(
-            paths: ["斟酌笔记/本地.md", "日记 2/2026/今天.md", "iCloud:草稿.md", "日记 2/2026/今天.md"],
-            folders: [], roots: deviceARoots, now: 100, indexedIsFolder: { _ in false }
-        )
+        let entriesOnA = ["斟酌笔记/本地.md", "日记 2/2026/今天.md", "iCloud:草稿.md", "日记 2/2026/今天.md"].enumerated().reversed().reduce([]) {
+            FavoriteEntries.adding(FavoriteEntry(
+                location: .forLogicalPath($1.element, roots: deviceARoots), isFolder: false, addedAt: Double(100 - $1.offset)
+            ), to: $0)
+        }
         let records = FavoriteEntries.syncRecords(entriesOnA)
         XCTAssertEqual(Set(records.values.map(\.path)), ["日记/2026/今天.md", "草稿.md"])
 
@@ -222,8 +223,8 @@ final class ICloudRulesTests: XCTestCase {
             ["iCloud:日记/今天.md", "斟酌笔记/本地.md"]
         )
         let local = FavoriteEntries.syncRecords(entries)
-        let result = ThreeWayMerge.merge(local: local, remote: [:], baseline: nil)
-        XCTAssertEqual(result.local, [:], "没有基线时什么都不删")
+        let result = ThreeWayMerge.merge(local: local, remote: [:], baseline: [:])
+        XCTAssertEqual(result.local, [:], "本机新加的，云端没有也不删")
         XCTAssertEqual(result.merged, local)
     }
 
@@ -236,7 +237,7 @@ final class ICloudRulesTests: XCTestCase {
             $0[record.key] = record
         }
         var entries = [FavoriteEntry(location: .workspace("本机文件夹/旧藏.md"), isFolder: false, addedAt: 1)]
-        let first = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: nil)
+        let first = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: [:])
         entries = FavoriteEntries.applying(first.local, to: entries)
         let firstList = FavoriteEntries.displayList(entries, roots: deviceBRoots, showsICloud: true).map(\.path)
         XCTAssertEqual(firstList, ["iCloud:日记/今天.md", "iCloud:未同步目录/明早.md", "iCloud:新散稿.md", "本机文件夹/旧藏.md"])

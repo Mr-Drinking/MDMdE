@@ -350,12 +350,12 @@ final class BrowserTabTests: XCTestCase {
 
     // MARK: 存取
 
-    /// 0.3.10 以前并排是文稿页的一种显示方式，读进来是并排预览标签页，再存就是新的写法。文稿页、起始页的写法没变。
-    func testSplitSavedAsADocumentDisplayBecomesASplitTab() throws {
+    /// 每种页存成什么样。改了写法，已经存下的标签页就读不出来。
+    func testSavedPagesReadBackAsTheyWere() throws {
         func decode(_ json: String) throws -> TabHistoryEntry { try JSONDecoder().decode(TabHistoryEntry.self, from: Data(json.utf8)) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let unchanged: [(String, TabHistoryEntry)] = [
+        let pages: [(String, TabHistoryEntry)] = [
             (#"{"display":"edit","page":{"startPage":{}}}"#, entry(.startPage)),
             (#"{"display":"edit","page":{"settings":{"_0":"main"}}}"#, entry(.settings(.main))),
             (#"{"display":"edit","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"))),
@@ -363,14 +363,13 @@ final class BrowserTabTests: XCTestCase {
             (#"{"display":"preview","page":{"preview":{"_0":"笔记/甲.md"}}}"#, entry(.preview("笔记/甲.md"))),
             (#"{"display":"split","page":{"splitPreview":{"_0":"笔记/甲.md"}}}"#, entry(.splitPreview("笔记/甲.md"))),
         ]
-        for (json, expected) in unchanged {
+        for (json, expected) in pages {
             XCTAssertEqual(try decode(json), expected)
             XCTAssertEqual(String(decoding: try encoder.encode(expected), as: UTF8.self), json)
         }
-        XCTAssertEqual(try decode(#"{"display":"split","page":{"document":{"_0":"笔记/甲.md"}}}"#), entry(.splitPreview("笔记/甲.md")))
     }
 
-    /// 旧版本读到认不得的页：那一个标签页换成起始页、标识不变，别的标签页照旧。所以设置不和文稿记在同一个标签页里。
+    /// 读到认不得的页：那一个标签页换成起始页、标识不变，别的标签页照旧。
     func testUnknownPageOnlyAffectsItsOwnTab() throws {
         let ids = [UUID(), UUID()]
         let json = """
@@ -381,8 +380,8 @@ final class BrowserTabTests: XCTestCase {
         XCTAssertEqual(tabs, [BrowserTab(id: ids[0], historyEntries: [entry(.document("甲.md"))]), BrowserTab(id: ids[1])])
     }
 
-    /// 不能预览的文稿怎么都停在编辑着的文稿页：直接要预览、旧版本存下的预览页、看着预览时改了扩展名。改回来也不自己变回预览。
-    func testDocumentsThatCannotBePreviewedAlwaysEdit() throws {
+    /// 不能预览的文稿怎么都停在编辑着的文稿页：直接要预览、看着预览时改了扩展名。改回来也不自己变回预览。
+    func testDocumentsThatCannotBePreviewedAlwaysEdit() {
         let pages: [(TabPage, DocDisplay?)] = [
             (.document("甲.txt"), .preview), (.document("甲.txt"), .split), (.preview("甲.txt"), nil), (.splitPreview("甲.txt"), nil), (.preview("甲.txt"), .preview),
         ]
@@ -391,13 +390,8 @@ final class BrowserTabTests: XCTestCase {
             XCTAssertEqual(tab.currentPage, .document("甲.txt"), "\(page)")
             XCTAssertEqual(tab.display, .edit, "\(page)")
         }
-        let saved = Data(#"{"historyEntries":[{"page":{"preview":{"_0":"甲.txt"}},"display":"preview"},{"page":{"document":{"_0":"乙.md"}},"display":"preview"}],"historyIndex":1}"#.utf8)
-        var tab = try JSONDecoder().decode(BrowserTab.self, from: saved)
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.document("甲.txt"), .document("乙.md")])
-        XCTAssertEqual(tab.historyEntries.map(\.display), [.edit, .preview], "能预览的照旧")
-
         for page in [TabPage.document("稿.md"), .preview("稿.md"), .splitPreview("稿.md")] {
-            tab = BrowserTab(page: page, display: page.isDocumentPage ? .preview : nil)
+            var tab = BrowserTab(page: page, display: page.isDocumentPage ? .preview : nil)
             tab.rewriteDocumentPaths { $0 == "稿.md" ? "稿.txt" : nil }
             XCTAssertEqual(tab.currentPage, .document("稿.txt"), "\(page)")
             XCTAssertEqual(tab.display, .edit, "\(page)")

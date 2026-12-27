@@ -443,10 +443,10 @@ final class DocumentSessionWindowTests: XCTestCase {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
         let session = makeSession(url)
-        await session.startOpening(snapshot: SavedViewportSnapshot(caretOffset: 1, scrollY: 0)).value
+        await session.startOpening(snapshot: SavedViewportSnapshot(caretOffset: 1)).value
         let a = UUID(), b = UUID()
         // 还没有编辑器：给打开时带进来的那一份
-        XCTAssertEqual(session.viewportSnapshot(), SavedViewportSnapshot(caretOffset: 1, scrollY: 0))
+        XCTAssertEqual(session.viewportSnapshot(), SavedViewportSnapshot(caretOffset: 1))
         let editorA = session.editorController(for: a, preferences: EditorPreferences())
         let editorB = session.editorController(for: b, preferences: EditorPreferences())
         editorA.textView.primarySelectedRange = NSRange(location: 2, length: 0)
@@ -472,7 +472,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         try Data("第一行。\n\n第三行。\n".utf8).write(to: url)
         let first = makeSession(url), window = UUID()
-        await first.startOpening(snapshot: SavedViewportSnapshot(caretOffset: 0, scrollY: 0, topLine: 1)).value
+        await first.startOpening(snapshot: SavedViewportSnapshot(caretOffset: 0, topLine: 1)).value
         attach(WindowProbe(), to: first, windowID: window)
         XCTAssertEqual(first.previewStartLine(for: window), 1, "没在预览里滚过，从编辑区等着恢复的那一行开始")
         XCTAssertNil(first.viewportSnapshot().previewLine)

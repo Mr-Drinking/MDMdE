@@ -12,13 +12,4 @@ final class PreviewModeTests: XCTestCase {
         XCTAssertEqual(modes.map { $0.showsPreviewOnly(allowsSplit: true) }, [false, true, false])
         XCTAssertEqual(modes.map { $0.showsPreviewOnly(allowsSplit: false) }, [false, true, true])
     }
-
-    func testLegacySettingAndRawValueRoundTrip() throws {
-        let legacy = Data("\"并排预览（宽屏）\"".utf8)
-        XCTAssertEqual(try JSONDecoder().decode(PreviewMode.self, from: legacy), .split)
-        for mode in PreviewMode.allCases {
-            let stored = try JSONEncoder().encode(mode)
-            XCTAssertEqual(try JSONDecoder().decode(PreviewMode.self, from: stored), mode)
-        }
-    }
 }

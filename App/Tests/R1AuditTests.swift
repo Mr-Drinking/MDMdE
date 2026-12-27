@@ -7,7 +7,7 @@ import Observation
 import XCTest
 @testable import MDMdE
 
-// R1 审计（2026-12-19，基线 955c467）随附的用例，R1b 收进来作回归。留下的都是 App 接线：换号、旧设置升级、读不出。
+// R1 审计（2026-12-19，基线 955c467）随附的用例，R1b 收进来作回归。留下的都是 App 接线：换号、设置增减、读不出。
 // 只考合并规则的几条，包里 `PreferencesSyncEngineTests` 有同样的场景。
 
 @MainActor
@@ -37,9 +37,8 @@ final class R1AuditTests: XCTestCase {
             let service = drive ? ICloudSyncService(startsMetadataQuery: false, defaults: defaults, hasIdentityToken: { true }, containerResolver: { _ in nil }) : nil
             return SharedAppStore(store: store, defaults: defaults, iCloudSync: service, preferencesSync: sync)
         }
-        func enable() {
-            defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
-        }
+        /// 当成一直在同步的设备。
+        func enable() { defaults.markAsSyncing(with: cloud) }
     }
 
     func testDriveIdentityNotificationBeforeKVS() throws {
@@ -64,12 +63,11 @@ final class R1AuditTests: XCTestCase {
         XCTAssertFalse(s.syncsPreferencesWithICloud)
     }
 
-    func testUpgradeWithDriveAccountChangeBeforeFirstMerge() throws {
+    func testDriveAccountChangeBeforeFirstMerge() throws {
         let d = try Device(test: self)
         d.enable()
-        d.defaults.set(Data(), forKey: CloudPreferencesSync.confirmedAccountDefaultsKey)
         d.defaults.set(d.accountA, forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
-        d.defaults.set(["iCloud:甲的项目.md"], forKey: "mdmde_favorites_v1")
+        d.defaults.saveFavorites(["iCloud:甲的项目.md"])
         d.cloud.putFavorites(["乙.md"])
         let s = d.launch(identity: d.accountB, drive: true)
         XCTAssertFalse(s.favorites.contains("iCloud:甲的项目.md"))
@@ -81,7 +79,7 @@ final class R1AuditTests: XCTestCase {
         let d = try Device(test: self)
         d.enable()
         d.defaults.set(d.accountA, forKey: CloudPreferencesSync.confirmedAccountDefaultsKey)
-        d.defaults.set(["iCloud:甲的项目.md", "本地.md"], forKey: "mdmde_favorites_v1")
+        d.defaults.saveFavorites(["iCloud:甲的项目.md", "本地.md"])
         let s = d.launch(identity: d.accountB, drive: true)
         XCTAssertEqual(s.preferencesSyncPrompt, .accountChanged)
         XCTAssertEqual(s.favorites, ["本地.md"])
@@ -120,26 +118,26 @@ final class R1AuditTests: XCTestCase {
         XCTAssertEqual((d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1") as? [Data])?.first, Data("坏了".utf8))
     }
 
-    /// 行距以前是一项设置，存在本机、基线和云端里。读到带着它的旧数据：别的设置照样读得出、接着同步，云端留给旧版本的那个键不动。
-    func testDataWithTheRemovedLineHeightSettingStillWorks() throws {
+    /// 去掉了的设置还留在本机、基线和云端里：别的设置照样读得出、接着同步，云端那个键不动，没更新的设备还在用。
+    func testRemovedSettingsLeftInSavedDataAreIgnored() throws {
         let d = try Device(test: self)
         d.enable()
         let s = d.launch()
         s.editorPreferences.fontSizeOffset = 3
         s.editorPreferences.maxLineWidth = 820
-        let removedKey = "mdmde_p_phone_lineHeightMultiple"
+        let removedKey = "mdmde_p_phone_opensFileLinksInNewTab"
         func edit(_ key: String, _ change: (inout [String: Any]) throws -> Void) throws {
             var object = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(d.defaults.data(forKey: key), key)) as? [String: Any])
             try change(&object)
             d.defaults.set(try JSONSerialization.data(withJSONObject: object), forKey: key)
         }
-        try edit("mdmde_editorPrefs_v1") { $0["lineHeightMultiple"] = 1.5 }
+        try edit("mdmde_editorPrefs_v1") { $0["opensFileLinksInNewTab"] = false }
         try edit(CloudPreferencesSync.preferencesBaselineDefaultsKey) {
             var values = try XCTUnwrap($0["values"] as? [String: Any])
-            values["lineHeightMultiple"] = ["double": ["_0": 1.5]]
+            values["opensFileLinksInNewTab"] = ["bool": ["_0": false]]
             $0["values"] = values
         }
-        d.cloud.doubleStorage[removedKey] = 1.5
+        d.cloud.boolStorage[removedKey] = false
         // 别的设备同时改了一项
         d.cloud.boolStorage[SyncedPreferenceField.usesOLEDBlack.kvsKey(for: .phone)] = true
         d.cloud.writtenKeys.removeAll()
@@ -151,10 +149,43 @@ final class R1AuditTests: XCTestCase {
         XCTAssertTrue(d.cloud.writtenDataKeys.isEmpty, "没有要往云端写的")
         next.editorPreferences.fontSizeOffset = 1
         XCTAssertEqual(d.cloud.writtenDataKeys, [SyncedPreferenceField.fontSizeOffset.kvsKey(for: .phone)])
-        XCTAssertEqual(d.cloud.doubleStorage[removedKey], 1.5, "旧版本的设备还在用")
+        XCTAssertEqual(d.cloud.boolStorage[removedKey], false, "没更新的设备还在用")
     }
 
-    /// 「默认打开方式」是后加的：旧版本存的编辑器设置里没有选不选预览，别的照样读得出。选了预览，重开还在，也同步出去。
+    /// 存着的选项认不出：那一项用默认值，存在一起的字号、行号照旧，不当成整份读不出。
+    func testUnknownOptionsFallBackWithoutLosingTheOthers() throws {
+        let d = try Device(test: self)
+        d.defaults.set("认不出", forKey: "mdmde_previewMode_v1")
+        d.defaults.set(NavButtonBehavior.switchTab.rawValue, forKey: "mdmde_navBehavior_v1")
+        let s = d.launch(), key = "mdmde_editorPrefs_v1"
+        XCTAssertEqual(s.previewMode, .auto)
+        XCTAssertEqual(s.navBehavior, .switchTab)
+        s.editorPreferences = EditorPreferences(showsLineNumbers: true, fontSizeOffset: 3, theme: .dark)
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(d.defaults.data(forKey: key))) as? [String: Any])
+        saved["theme"] = "认不出"
+        d.defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: key)
+        XCTAssertEqual(d.launch().editorPreferences, EditorPreferences(showsLineNumbers: true, fontSizeOffset: 3))
+        XCTAssertNil(d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1"), "不能当成读不出")
+    }
+
+    /// 同步认得 App 里的每一个选项。漏了哪个，别的设备选了它，这台收不到。
+    func testSyncRecognizesEveryOption() {
+        let options: [(SyncedPreferenceField, [String])] = [
+            (.themeRaw, AppTheme.allCases.map(\.rawValue)), (.previewModeRaw, PreviewMode.allCases.map(\.rawValue)),
+            (.navBehaviorRaw, NavButtonBehavior.allCases.map(\.rawValue)), (.fileTreeOpenBehaviorRaw, OpenPlacement.allCases.map(\.rawValue)),
+            (.imagePasteFormatRaw, ImagePasteFormat.allCases.map(\.rawValue)),
+            (.defaultCreateLocationRaw, DefaultCreateLocation.allCases.map(\.rawValue)),
+            (.copyPathStyleRaw, CopyPathStyle.allCases.map(\.rawValue)),
+        ]
+        for (field, values) in options {
+            for value in values {
+                XCTAssertEqual(SyncedPreferencesPayload.normalizedValue(.string(value), for: field), .string(value), "\(field)")
+            }
+            XCTAssertNil(SyncedPreferencesPayload.normalizedValue(.string("认不出"), for: field), "\(field)")
+        }
+    }
+
+    /// 「默认打开方式」是 0.6.0 加的，存下的编辑器设置里可以没有这一项，别的照样读得出。选了预览，重开还在，也同步出去。
     func testEditorPreferencesSavedBeforeOpeningInPreviewStillLoad() throws {
         let d = try Device(test: self)
         d.enable()
@@ -190,7 +221,7 @@ final class R1AuditTests: XCTestCase {
     func testColdStartLimitNoticeReachesWindow() throws {
         let d = try Device(test: self)
         d.enable()
-        d.defaults.set((0...800).map { "iCloud:甲\($0).md" }, forKey: "mdmde_favorites_v1")
+        d.defaults.saveFavorites((0...800).map { "iCloud:甲\($0).md" })
         let s = d.launch()
         XCTAssertEqual(d.cloud.favoritePaths.count, 800)
         XCTAssertEqual(s.favorites.count, 801)

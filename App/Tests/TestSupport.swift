@@ -40,6 +40,37 @@ final class MemoryDefaults: UserDefaults {
     }
 }
 
+extension UserDefaults {
+    /// 存好这几条收藏，第一条最新。iCloud 里的，`kv` 里已经有的照它的记录存。
+    func saveFavorites(_ paths: [String], folders: Set<String> = [], matching kv: InMemoryCloudKVStore? = nil) {
+        let now = Date().timeIntervalSince1970
+        let entries = paths.enumerated().map { offset, path in
+            let entry = FavoriteEntry(
+                location: .forLogicalPath(path, roots: []), isFolder: folders.contains(path), addedAt: now - Double(offset)
+            )
+            return kv?.favoriteRecords.first { $0.key == entry.syncRecord?.key }.map { FavoriteEntry(record: $0) } ?? entry
+        }
+        set(FavoriteEntryStorage.encode(entries), forKey: "mdmde_favoriteEntries_v2")
+    }
+
+    /// 写成和 `kv` 同步过的样子：开关开着，账号确认过，基线里是两边都有的收藏，设置都是默认值。收藏先存好再调。
+    func markAsSyncing(with kv: InMemoryCloudKVStore, account: Data? = nil) {
+        struct Preferences: Encodable { let marker: String, values: [String: SyncedPreferenceValue] = [:] }
+        struct Favorites: Encodable { let marker: String, records: [String: FavoriteSyncRecord] }
+        let marker = kv.stringStorage[PreferencesSyncEngine.cloudMarkerKey] ?? "上次的标记"
+        kv.stringStorage[PreferencesSyncEngine.cloudMarkerKey] = marker
+        var records: [String: FavoriteSyncRecord] = [:]
+        if case .entries(let entries) = FavoriteEntryStorage.decode(data(forKey: "mdmde_favoriteEntries_v2")) {
+            let mine = FavoriteEntries.syncRecords(entries)
+            for record in kv.favoriteRecords where mine[record.key] == record { records[record.key] = record }
+        }
+        set(true, forKey: PreferencesSyncEngine.syncEnabledDefaultsKey)
+        set(account ?? Data(), forKey: PreferencesSyncEngine.confirmedAccountDefaultsKey)
+        set(try? JSONEncoder().encode(Preferences(marker: marker)), forKey: PreferencesSyncEngine.preferencesBaselineDefaultsKey)
+        set(try? JSONEncoder().encode(Favorites(marker: marker, records: records)), forKey: PreferencesSyncEngine.favoritesBaselineDefaultsKey)
+    }
+}
+
 extension UIView {
     /// 屏幕上此刻画着多少点查找气泡的那种黄。系统画的气泡问不到，只能看画面。
     var highlightedPoints: Int { countPoints { $0 > 200 && $1 > 170 && $2 < 90 } }

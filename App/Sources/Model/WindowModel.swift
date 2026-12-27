@@ -410,9 +410,7 @@ final class WindowModel {
         guard let saved = Self.savedTabs(in: shared.defaults, store: store) else { return }
         tabs = saved.tabs
         selectedID = saved.selectedID
-        if let closed = saved.recentlyClosed {
-            recentlyClosed = closed
-        }
+        recentlyClosed = saved.recentlyClosed
         if let notice = saved.notice { showToast(notice) }
     }
 

@@ -224,7 +224,7 @@ final class SharedAppStore {
         }
     }
 
-    /// 0.6.0 和更早的版本只管文件列表，存的键、同步的键（`fileTreeOpenBehaviorRaw`）都沿用。
+    /// 起初只管文件列表，本机的键、同步的键（`fileTreeOpenBehaviorRaw`）还叫原来的名字。
     var openPlacement: OpenPlacement {
         didSet {
             defaults.set(openPlacement.rawValue, forKey: Self.openPlacementKey)
@@ -235,14 +235,6 @@ final class SharedAppStore {
     var alwaysShowTabStripOnWide: Bool {
         didSet {
             defaults.set(alwaysShowTabStripOnWide, forKey: Self.alwaysShowStripKey)
-            pushPreferencesToCloudIfNeeded()
-        }
-    }
-
-    /// 0.6.0 和更早的版本里链接单独一项。这一版不看它，原样存着、原样同步，留给还没更新的设备。
-    private(set) var opensFileLinksInNewTab: Bool {
-        didSet {
-            defaults.set(opensFileLinksInNewTab, forKey: Self.fileLinksNewTabKey)
             pushPreferencesToCloudIfNeeded()
         }
     }
@@ -312,24 +304,23 @@ final class SharedAppStore {
     private static let unreadableEditorPrefsKey = "mdmde_unreadableEditorPrefs_v1"
     private static let localSyncDataUnreadableKey = "mdmde_localSyncDataUnreadable_v1"
     private static let toldUnreadablePreferencesKey = "mdmde_toldUnreadablePreferences_v1"
-    /// 旧版的本机收藏：路径数组和文件夹类型表。启动时转成条目一次，转完删掉。
-    private static let legacyFavoritesKey = "mdmde_favorites_v1"
-    private static let legacyFavoriteFoldersKey = "mdmde_favorite_folders_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
     private static let openPlacementKey = "mdmde_fileTreeOpenBehavior_v1"
     private static let alwaysShowStripKey = "mdmde_alwaysShowTabStrip_v1"
-    private static let fileLinksNewTabKey = "mdmde_fileLinksNewTab_v1"
     private static let remoteMediaKey = "mdmde_remoteMedia_v1"
     private static let imagePasteFormatKey = "mdmde_imagePasteFormat_v1"
     private static let defaultCreateLocationKey = "mdmde_defaultCreateLocation_v1"
     private static let copyPathStyleKey = "mdmde_copyPathStyle_v1"
 
     /// 编辑器、预览里长按链接，菜单据此给出另一种打开方式。
-    static var storedOpenPlacement: OpenPlacement {
-        UserDefaults.standard.string(forKey: openPlacementKey).map(OpenPlacement.init(fromStored:)) ?? .newTab
-    }
+    static var storedOpenPlacement: OpenPlacement { saved(openPlacementKey, in: .standard, or: .newTab) }
     private static let editorPrefsKey = "mdmde_editorPrefs_v1"
+
+    /// 存着的选项。没存过、认不出的用 `fallback`。
+    private static func saved<Option: RawRepresentable<String>>(_ key: String, in defaults: UserDefaults, or fallback: Option) -> Option {
+        defaults.string(forKey: key).flatMap(Option.init(rawValue:)) ?? fallback
+    }
 
     init(
         store: WorkspaceStore? = nil,
@@ -392,17 +383,14 @@ final class SharedAppStore {
 
         collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
 
-        previewMode = defaults.string(forKey: Self.previewModeKey).map(PreviewMode.init(fromStored:)) ?? .auto
-        navBehavior = defaults.string(forKey: Self.navBehaviorKey).map(NavButtonBehavior.init(fromStored:)) ?? .parentPath
-        openPlacement = defaults.string(forKey: Self.openPlacementKey).map(OpenPlacement.init(fromStored:)) ?? .newTab
+        previewMode = Self.saved(Self.previewModeKey, in: defaults, or: .auto)
+        navBehavior = Self.saved(Self.navBehaviorKey, in: defaults, or: .parentPath)
+        openPlacement = Self.saved(Self.openPlacementKey, in: defaults, or: .newTab)
         alwaysShowTabStripOnWide = defaults.object(forKey: Self.alwaysShowStripKey) as? Bool ?? false
-        opensFileLinksInNewTab = defaults.object(forKey: Self.fileLinksNewTabKey) as? Bool ?? true
         remoteMedia = RemoteMediaPolicy(fromStored: defaults.string(forKey: Self.remoteMediaKey))
-        imagePasteFormat = defaults.string(forKey: Self.imagePasteFormatKey).map(ImagePasteFormat.init(fromStored:)) ?? .original
-        defaultCreateLocation = defaults.string(forKey: Self.defaultCreateLocationKey)
-            .map(DefaultCreateLocation.init(fromStored:)) ?? .local
-        copyPathStyle = defaults.string(forKey: Self.copyPathStyleKey)
-            .map(CopyPathStyle.init(fromStored:)) ?? .relative
+        imagePasteFormat = Self.saved(Self.imagePasteFormatKey, in: defaults, or: .original)
+        defaultCreateLocation = Self.saved(Self.defaultCreateLocationKey, in: defaults, or: .local)
+        copyPathStyle = Self.saved(Self.copyPathStyleKey, in: defaults, or: .relative)
 
         let editorPrefsData = defaults.data(forKey: Self.editorPrefsKey)
         if let editorPrefsData, let decoded = try? JSONDecoder().decode(EditorPreferencesCodable.self, from: editorPrefsData) {
@@ -416,7 +404,7 @@ final class SharedAppStore {
             }
         }
 
-        favoriteEntries = Self.loadFavoriteEntries(defaults: defaults, store: resolvedStore)
+        favoriteEntries = Self.loadFavoriteEntries(defaults: defaults)
         // 没齐的那几份里的先留着，齐了再对（`dropMissingRecords`）
         recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { resolvedStore.isFile($0) || resolvedStore.mayStillExist($0) }
 
@@ -1108,7 +1096,6 @@ final class SharedAppStore {
             previewModeRaw: previewMode.rawValue,
             navBehaviorRaw: navBehavior.rawValue,
             fileTreeOpenBehaviorRaw: openPlacement.rawValue,
-            opensFileLinksInNewTab: opensFileLinksInNewTab,
             alwaysShowTabStripOnWide: alwaysShowTabStripOnWide,
             imagePasteFormatRaw: imagePasteFormat.rawValue,
             defaultCreateLocationRaw: defaultCreateLocation.rawValue,
@@ -1125,34 +1112,31 @@ final class SharedAppStore {
                 fontSizeOffset: payload.fontSizeOffset,
                 maxLineWidth: payload.maxLineWidth,
                 usesOLEDBlack: payload.usesOLEDBlack,
-                theme: AppTheme(fromStored: payload.themeRaw),
+                theme: AppTheme(rawValue: payload.themeRaw) ?? .system,
                 opensInPreview: payload.opensInPreview
             )
             if editorPreferences != nextEditor { editorPreferences = nextEditor }
 
-            let nextPreview = PreviewMode(fromStored: payload.previewModeRaw)
+            let nextPreview = PreviewMode(rawValue: payload.previewModeRaw) ?? .auto
             if previewMode != nextPreview { previewMode = nextPreview }
 
-            let nextNav = NavButtonBehavior(fromStored: payload.navBehaviorRaw)
+            let nextNav = NavButtonBehavior(rawValue: payload.navBehaviorRaw) ?? .parentPath
             if navBehavior != nextNav { navBehavior = nextNav }
 
-            let nextPlacement = OpenPlacement(fromStored: payload.fileTreeOpenBehaviorRaw)
+            let nextPlacement = OpenPlacement(rawValue: payload.fileTreeOpenBehaviorRaw) ?? .newTab
             if openPlacement != nextPlacement { openPlacement = nextPlacement }
 
-            if opensFileLinksInNewTab != payload.opensFileLinksInNewTab {
-                opensFileLinksInNewTab = payload.opensFileLinksInNewTab
-            }
             if alwaysShowTabStripOnWide != payload.alwaysShowTabStripOnWide {
                 alwaysShowTabStripOnWide = payload.alwaysShowTabStripOnWide
             }
 
-            let nextPasteFormat = ImagePasteFormat(fromStored: payload.imagePasteFormatRaw)
+            let nextPasteFormat = ImagePasteFormat(rawValue: payload.imagePasteFormatRaw) ?? .original
             if imagePasteFormat != nextPasteFormat { imagePasteFormat = nextPasteFormat }
 
-            let nextCreateLocation = DefaultCreateLocation(fromStored: payload.defaultCreateLocationRaw)
+            let nextCreateLocation = DefaultCreateLocation(rawValue: payload.defaultCreateLocationRaw) ?? .local
             if defaultCreateLocation != nextCreateLocation { defaultCreateLocation = nextCreateLocation }
 
-            let nextCopyStyle = CopyPathStyle(fromStored: payload.copyPathStyleRaw)
+            let nextCopyStyle = CopyPathStyle(rawValue: payload.copyPathStyleRaw) ?? .relative
             if copyPathStyle != nextCopyStyle { copyPathStyle = nextCopyStyle }
         }
     }
@@ -1447,41 +1431,17 @@ final class SharedAppStore {
 
     // MARK: - 个人收藏（R1：条目）
 
-    /// 读出收藏条目（决定第六节第 8、17 条，第一节第 5、10 条）：没有、读得出、读不出分开。
-    /// - 读得出：旧版留下的路径数组和文件夹类型表可以删了。
-    /// - 读不出：原数据另存一份不删，能逐条认出的留着，标记为读不出（同步不把它当成本机的真实状态推上去）。
-    /// - 没有：旧版的路径数组和文件夹类型表转成条目（按原先后补收藏时间，类型以索引为准），新数据写好并读回核对以后才删旧键。
-    ///   旧版条目不知道属于哪个 Apple 账号，账号留空，启动时按此刻的账号整理（`reconcileFavoriteAccount`）。
-    private static func loadFavoriteEntries(defaults: UserDefaults, store: WorkspaceStore) -> [FavoriteEntry] {
+    /// 读出收藏条目（决定第六节第 8、17 条，第一节第 5、10 条）：没有、读得出、读不出分开。读不出的，原数据另存一份不删，
+    /// 能逐条认出的留着，标记为读不出（同步不把它当成本机的真实状态推上去）。
+    private static func loadFavoriteEntries(defaults: UserDefaults) -> [FavoriteEntry] {
         let stored = defaults.data(forKey: favoriteEntriesKey)
         switch FavoriteEntryStorage.decode(stored) {
-        case .entries(let entries):
-            defaults.removeObject(forKey: legacyFavoritesKey)
-            defaults.removeObject(forKey: legacyFavoriteFoldersKey)
-            return entries
+        case .absent: return []
+        case .entries(let entries): return entries
         case .unreadable(let recovered):
             if let stored { backUpUnreadable(stored, key: unreadableFavoriteEntriesKey, defaults: defaults) }
             defaults.set(true, forKey: localSyncDataUnreadableKey)
             return recovered
-        case .absent:
-            let legacyPaths = defaults.stringArray(forKey: legacyFavoritesKey)
-            let legacyFolders = defaults.stringArray(forKey: legacyFavoriteFoldersKey)
-            guard legacyPaths != nil || legacyFolders != nil else { return [] }
-            let converted = FavoriteEntries.convertingLegacy(
-                paths: legacyPaths ?? [],
-                folders: Set(legacyFolders ?? []),
-                roots: store.iCloudRootMappings(),
-                now: Date().timeIntervalSince1970,
-                indexedIsFolder: { path in store.isFolder(path) ? true : store.isFile(path) ? false : nil }
-            )
-            if let data = FavoriteEntryStorage.encode(converted) {
-                defaults.set(data, forKey: favoriteEntriesKey)
-                if FavoriteEntryStorage.decode(defaults.data(forKey: favoriteEntriesKey)) == .entries(converted) {
-                    defaults.removeObject(forKey: legacyFavoritesKey)
-                    defaults.removeObject(forKey: legacyFavoriteFoldersKey)
-                }
-            }
-            return converted
         }
     }
 
@@ -1661,7 +1621,7 @@ private struct EditorPreferencesCodable: Codable {
     var maxLineWidth: Double
     var usesOLEDBlack: Bool
     var theme: AppTheme
-    /// 0.5.4 以前存的没有这一项。写成必有的，旧的整份都读不出来
+    /// 0.6.0 才加的。这一份只在改设置时重写，写成必有的，那以后没改过设置的整份都读不出来
     var opensInPreview: Bool?
 
     init(from prefs: EditorPreferences) {

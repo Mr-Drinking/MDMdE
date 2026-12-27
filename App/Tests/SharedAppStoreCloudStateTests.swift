@@ -19,9 +19,6 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
     private typealias Env = (root: URL, localDocs: URL, iCloudDocs: URL, defaults: UserDefaults)
 
-    /// 旧版的本机收藏路径数组：启动时转成条目（第一条最新）。
-    private static let savedFavoritesKey = "mdmde_favorites_v1"
-
     /// 测试中途换掉容器解析结果用（解析在后台线程上跑）。
     private final class ContainerBox: @unchecked Sendable {
         private let lock = NSLock()
@@ -55,7 +52,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     ) -> (kv: InMemoryCloudKVStore, prefSync: CloudPreferencesSync, shared: SharedAppStore) {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(cloudFavorites)
-        env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        env.defaults.markAsSyncing(with: kv)
         let store = WorkspaceStore(
             defaults: env.defaults,
             documentsDirectoryURL: env.localDocs,
@@ -135,7 +132,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     }
 
     /// 启动时容器还在连接，存着的云端收藏都留着。容器接好以后，目标已经不在的那一条（在别处删掉了，没人取消收藏，
-    /// 云端记录里也还有）照样留着、灰着，什么都不往云端写。升级后第一次合并没有基线，同一条以云端为准，所以先后跟云端的收藏时间走（R1）。
+    /// 云端记录里也还有）照样留着、灰着，什么都不往云端写。
     func testMissingFavoritesStayAfterContainerResolvesAndNothingIsWritten() async throws {
         let env = try makeEnv()
         try write("甲", to: "笔记/甲.md", in: env.iCloudDocs)
@@ -143,13 +140,11 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let container = env.iCloudDocs.deletingLastPathComponent()
 
         let kv = InMemoryCloudKVStore()
-        // 云端的先后和本机存着的相反
-        let cloudFavorites = ["笔记/旧.md", "笔记/乙.md", "笔记/甲.md"]
+        let cloudFavorites = ["笔记/旧.md", "笔记/乙.md", "笔记/甲.md"], saved = cloudFavorites.map { "iCloud:\($0)" }
         kv.putFavorites(cloudFavorites)
-        env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
+        env.defaults.saveFavorites(saved, matching: kv)
+        env.defaults.markAsSyncing(with: kv)
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        let saved = ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "iCloud:笔记/旧.md"]
-        env.defaults.set(saved, forKey: Self.savedFavoritesKey)
         // 「最近项目」照旧会清：拿它看容器接好以后的那一步跑完了没有
         env.defaults.set(["iCloud:笔记/不在了.md"], forKey: "mdmde_recentDocuments_v1")
 
@@ -163,15 +158,13 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let prefSync = CloudPreferencesSync(cloudStore: kv, defaults: env.defaults, deviceFamily: .phone, accountIdentity: { nil })
         let shared = SharedAppStore(store: store, defaults: env.defaults, iCloudSync: iCloudSync, preferencesSync: prefSync)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
-        let cloudOrder = cloudFavorites.map { "iCloud:\($0)" }
-        XCTAssertEqual(Set(shared.favorites), Set(saved), "容器还在连接时一条都不删")
-        XCTAssertEqual(shared.favorites, cloudOrder)
+        XCTAssertEqual(shared.favorites, saved, "容器还在连接时一条都不删")
         XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/旧.md"), .connectingICloud)
 
         try await waitUntil { shared.recent.isEmpty }
 
         XCTAssertTrue(store.isICloudContainerAvailable)
-        XCTAssertEqual(shared.favorites, cloudOrder)
+        XCTAssertEqual(shared.favorites, saved)
         XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/甲.md"), .available)
         XCTAssertEqual(window.favoriteStatus(of: "iCloud:笔记/旧.md"), .missing)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
@@ -187,10 +180,10 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/甲.md"])
-        env.defaults.set(true, forKey: CloudPreferencesSync.syncEnabledDefaultsKey)
-        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        env.defaults.set(["iCloud:笔记/甲.md", "本地/草稿.md"], forKey: Self.savedFavoritesKey)
         let oldAccount = try NSKeyedArchiver.archivedData(withRootObject: "account-A" as NSString, requiringSecureCoding: true)
+        env.defaults.saveFavorites(["iCloud:笔记/甲.md", "本地/草稿.md"], matching: kv)
+        env.defaults.markAsSyncing(with: kv, account: oldAccount)
+        env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         env.defaults.set(oldAccount, forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
 
         // 容器这时还接着（清收藏的那一步只有「不往云端推」这一道挡着），新账号的容器解析不出来

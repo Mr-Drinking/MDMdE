@@ -51,7 +51,7 @@ final class EditorInteractionTests: XCTestCase {
             "```|", "~~~|\n代码\n~~~", "[链接|](https://a.b)", "~~删掉|~~", "- [x] 完成|", "> 引用\n|", "> # 标题|", "- # 标题|",
         ] {
             let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count
-            editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
+            editor.loadDocumentText(parts.joined(), restoreCaret: caret)
             view.selectedRanges = [NSRange(location: caret, length: 0)]
             view.setMarkedText("pin", selectedRange: NSRange(location: 3, length: 0))
             XCTAssertNotNil(view.markedTextRange, before)
@@ -70,7 +70,7 @@ final class EditorInteractionTests: XCTestCase {
         }
 
         // 自己带着颜色来的（英文键盘的行内预测，还没打的字是灰的）原样画，不跟着变成代码的颜色
-        editor.loadDocumentText("`let`", restoreCaret: 4, restoreScrollY: nil)
+        editor.loadDocumentText("`let`", restoreCaret: 4)
         view.selectedRanges = [NSRange(location: 4, length: 0)]
         let predicted = NSMutableAttributedString(string: "ter")
         predicted.addAttribute(.foregroundColor, value: UIColor.systemGray, range: NSRange(location: 1, length: 2))
@@ -82,7 +82,7 @@ final class EditorInteractionTests: XCTestCase {
 
         for before in ["> 引用\n\n|", "前`代码`后|", "|前`代码`", "# 标题\n|", "- 列表|", "```\n代码|\n```", "```\n|", "---\nt: |\n---", "    代码|", "前$x|$", "> ```\n> 代码|", "- 列表\n  接着|"] {
             let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count
-            editor.loadDocumentText(parts.joined(), restoreCaret: caret, restoreScrollY: nil)
+            editor.loadDocumentText(parts.joined(), restoreCaret: caret)
             view.selectedRanges = [NSRange(location: caret, length: 0)]
             XCTAssertNil(view.markedTextColor?("pin"), before)
         }
@@ -108,7 +108,7 @@ final class EditorInteractionTests: XCTestCase {
         func caretTop() throws -> CGFloat { view.caretRect(for: try XCTUnwrap(view.selectedTextRange).end).minY - view.contentOffset.y }
 
         for lines in [9, 200] {
-            editor.loadDocumentText(String(repeating: line, count: lines), restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(String(repeating: line, count: lines), restoreCaret: 0)
             inset(100)
             view.setContentOffset(CGPoint(x: 0, y: -100), animated: false)
             inset(230)
@@ -160,7 +160,7 @@ final class EditorInteractionTests: XCTestCase {
         }
         for size in [-4, 0, 8] as [Double] {
             editor.updatePreferences(EditorPreferences(fontSizeOffset: size))
-            editor.loadDocumentText(String(repeating: line, count: 200), restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(String(repeating: line, count: 200), restoreCaret: 0)
             inset(115)
             view.becomeFirstResponder()
             view.setContentOffset(CGPoint(x: 0, y: -115), animated: false)
@@ -181,7 +181,7 @@ final class EditorInteractionTests: XCTestCase {
         let (editor, close) = try showEditor(EditorPreferences())
         defer { close() }
         let view = editor.textView, title = "# " + String(repeating: "很长的标题", count: 20)
-        editor.loadDocumentText(title + "\n\n" + String(repeating: "正文\n", count: 200), restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(title + "\n\n" + String(repeating: "正文\n", count: 200), restoreCaret: 0)
         func inset(_ top: CGFloat) {
             editor.updateChromeInsets(top: top, bottom: 80)
             editor.view.layoutIfNeeded()
@@ -468,7 +468,7 @@ final class EditorInteractionTests: XCTestCase {
             host.window.isHidden = true
         }
 
-        editor.loadDocumentText(longText, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(longText, restoreCaret: 0)
         container.claim(editor)
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 44, trailing: 44)
         container.view.layoutIfNeeded()
@@ -571,7 +571,7 @@ final class EditorInteractionTests: XCTestCase {
         let view = editor.textView, layout = try XCTUnwrap(view.textLayoutManager)
         let plain = String(repeating: "斟酌是一款原生的写作编辑器", count: 20)
         let prose = String(repeating: "写作时先把想到的记下来，长短不必计较；写完再回头看，哪里啰唆就删掉，哪里含糊就补上一句。改到自己读着顺了，再给别人看，别人停下来的地方，多半没写清楚。", count: 4)
-        editor.loadDocumentText("\(plain)\n\(prose)", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("\(plain)\n\(prose)", restoreCaret: 0)
         for (width, side) in [(375, 0), (390, 0), (402, 0), (440, 0), (812, 50), (834, 0), (1194, 0)] as [(CGFloat, CGFloat)] {
             host.place(container, width: width, height: 844)
             editor.updateChromeInsets(top: 100, bottom: 80, leading: side, trailing: side)
@@ -612,7 +612,7 @@ final class EditorInteractionTests: XCTestCase {
         let editor = EditorViewController(preferences: EditorPreferences())
         defer { editor.teardown() }
         editor.view.frame = CGRect(x: 0, y: 0, width: 956, height: 440)
-        editor.loadDocumentText("第一行\n第二行", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("第一行\n第二行", restoreCaret: 0)
         editor.view.layoutIfNeeded()
         let textView = editor.textView
         let gutter = try XCTUnwrap(textView.subviews.first { $0 is GutterCanvasView })
@@ -650,7 +650,7 @@ final class EditorInteractionTests: XCTestCase {
             }
             for text in ["", "\n", "甲\n", "甲\n\n", "甲\r\n\r\n", "# 甲\n", "- 甲\n\n\n"] {
                 let what = "行号\(showsNumbers)，字号\(size)，\(text.debugDescription)"
-                editor.loadDocumentText(text, restoreCaret: (text as NSString).length, restoreScrollY: nil)
+                editor.loadDocumentText(text, restoreCaret: (text as NSString).length)
                 for step in ["载入", "再打一个回车"] {
                     if step != "载入" { view.insertText("\n") }
                     let before = place()
@@ -683,7 +683,7 @@ final class EditorInteractionTests: XCTestCase {
                     XCTAssertLessThanOrEqual(widest, gutter.bounds.width, "字号\(size)，\(count)行，\(what)")
                 }
                 let text = Array(repeating: line, count: count).joined(separator: "\n")
-                editor.loadDocumentText(text, restoreCaret: (text as NSString).length, restoreScrollY: nil)
+                editor.loadDocumentText(text, restoreCaret: (text as NSString).length)
                 editor.view.layoutIfNeeded()
                 editor.scrollToZeroBasedLine(count - 1)
                 view.becomeFirstResponder()
@@ -707,7 +707,7 @@ final class EditorInteractionTests: XCTestCase {
                 editor.view.layoutIfNeeded()
                 XCTAssertGreaterThan(view.textContainerInset.left, inset.left, "多了两位，放不下，要变宽")
                 assertNumbersFit("粘贴一大段")
-                editor.loadDocumentText("甲", restoreCaret: 0, restoreScrollY: nil)
+                editor.loadDocumentText("甲", restoreCaret: 0)
                 editor.view.layoutIfNeeded()
                 XCTAssertLessThanOrEqual(view.textContainerInset.left, inset.left, "重新载入，照行数来")
             }
@@ -738,7 +738,7 @@ final class EditorInteractionTests: XCTestCase {
                 XCTAssertTrue(caret.minY...caret.maxY ~= baseline, "\(step)，第\(entry.lineNumber)行的号画在\(baseline)，字在\(caret)")
             }
         }
-        editor.loadDocumentText(try longSample(), restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(try longSample(), restoreCaret: 0)
         try check("载入长文")
         view.becomeFirstResponder()
         for line in [800, LineIndex(text: view.text).lineCount - 1] {
@@ -754,7 +754,7 @@ final class EditorInteractionTests: XCTestCase {
             try check("第\(line)行选了词")
         }
         for text in ["", "一行", "一行\n", "\n"] {
-            editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(text, restoreCaret: 0)
             try check("只有\(text.debugDescription)")
         }
     }
@@ -765,7 +765,7 @@ final class EditorInteractionTests: XCTestCase {
         let (editor, close) = try showEditor(EditorPreferences())
         defer { close() }
         let view = editor.textView
-        editor.loadDocumentText(try longSample(), restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(try longSample(), restoreCaret: 0)
         view.layoutIfNeeded()
         var reported: [Double] = []
         editor.onTopLineChanged = { reported.append($0) }
@@ -790,7 +790,7 @@ final class EditorInteractionTests: XCTestCase {
             .joined(separator: "\n\n") as NSString
         let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
         defer { close() }
-        editor.loadDocumentText(text as String, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(text as String, restoreCaret: 0)
         view.layoutIfNeeded()
         let layout = try XCTUnwrap(view.textLayoutManager)
         func scroll(by distance: CGFloat, steps: Int) {
@@ -883,7 +883,7 @@ final class EditorInteractionTests: XCTestCase {
         func answers(ofSystem: Bool) throws -> [(point: CGPoint, found: Int)] {
             let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
             defer { close() }
-            editor.loadDocumentText(text as String, restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(text as String, restoreCaret: 0)
             view.layoutIfNeeded()
             if ofSystem {
                 let layout = try XCTUnwrap(view.textLayoutManager)
@@ -949,10 +949,10 @@ final class EditorInteractionTests: XCTestCase {
         for (showsNumbers, theme, isBlack) in [(false, AppTheme.light, false), (true, .dark, false), (false, .dark, true)] {
             editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, usesOLEDBlack: isBlack, theme: theme))
             let traits = editor.textView.traitCollection
-            editor.loadDocumentText("正文", restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText("正文", restoreCaret: 0)
             let body = try XCTUnwrap(try displayedParagraphs(in: editor).first?.text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont)
             for sample in samples {
-                editor.loadDocumentText(sample.text, restoreCaret: 0, restoreScrollY: nil)
+                editor.loadDocumentText(sample.text, restoreCaret: 0)
                 let shown = try shownText(in: editor), what = "行号\(showsNumbers)，\(theme)，\(sample.text.debugDescription)"
                 let beside = try sample.beside.map { try XCTUnwrap(values(.font, as: UIFont.self, of: $0, in: shown).first) } ?? body
                 for word in sample.code {
@@ -1006,7 +1006,7 @@ final class EditorInteractionTests: XCTestCase {
             for showsNumbers in [false, true] {
                 editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, theme: theme))
                 for sample in samples {
-                    editor.loadDocumentText(sample.text, restoreCaret: 0, restoreScrollY: nil)
+                    editor.loadDocumentText(sample.text, restoreCaret: 0)
                     let found = values(.foregroundColor, as: UIColor.self, of: sample.word, in: try shownText(in: editor))
                     XCTAssertEqual(
                         Set(found.map { $0.resolvedColor(with: editor.textView.traitCollection) }), [sample.colors[index]],
@@ -1037,7 +1037,7 @@ final class EditorInteractionTests: XCTestCase {
     func testTablesWithCodeStayAlignedWhenLineNumbersAreShown() throws {
         let (editor, close) = try showEditor(EditorPreferences(showsLineNumbers: true)), layout = try XCTUnwrap(editor.textView.textLayoutManager)
         defer { close() }
-        editor.loadDocumentText("| name   | note |\n| ------ | ---- |\n| `code` | $x$  |\n| plain  | word |", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("| name   | note |\n| ------ | ---- |\n| `code` | $x$  |\n| plain  | word |", restoreCaret: 0)
         editor.textView.layoutIfNeeded()
         var rows: [[CGFloat]] = []
         layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
@@ -1073,7 +1073,7 @@ final class EditorInteractionTests: XCTestCase {
             return found
         }
         func load(_ lines: [String]) -> [[CGFloat]] {
-            editor.loadDocumentText(lines.joined(separator: "\n").replacingOccurrences(of: "|", with: ""), restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(lines.joined(separator: "\n").replacingOccurrences(of: "|", with: ""), restoreCaret: 0)
             return places(lines)
         }
         let long = String(repeating: "写长一点，让它折行。", count: 6)
@@ -1134,7 +1134,7 @@ final class EditorInteractionTests: XCTestCase {
             ".markdown-alert-title": "[!NOTE]", "pre code": "丁",
         ]
         let weights: [String: UIFont.Weight] = ["400": .regular, "500": .medium, "600": .semibold]
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(text, restoreCaret: 0)
         let paragraphs = try displayedParagraphs(in: editor).map(\.text)
         func font(of word: String) throws -> UIFont {
             let paragraph = try XCTUnwrap(paragraphs.first { $0.string.contains(word) }, word)
@@ -1197,7 +1197,7 @@ final class EditorInteractionTests: XCTestCase {
         defer { close() }
         for (size, showsNumbers) in [(0.0, false), (0, true), (-4, false), (8, false), (8, true)] {
             editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
-            editor.loadDocumentText("正文\n正文`代码`$x$\n# 标题\n# 标题`代码`\n```\n代码 code\n```", restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText("正文\n正文`代码`$x$\n# 标题\n# 标题`代码`\n```\n代码 code\n```", restoreCaret: 0)
             let heights = try displayedParagraphs(in: editor).map(\.height), what = "字号加\(size)，行号\(showsNumbers)"
             XCTAssertEqual(heights.count, 7, what)
             for index in [1, 4, 5, 6] { XCTAssertEqual(heights[index], heights[0], accuracy: 0.01, "\(what)，第\(index + 1)行") }
@@ -1213,7 +1213,7 @@ final class EditorInteractionTests: XCTestCase {
         let view = editor.textView, lines = ["正文", "# 一级", "## 二级", "### 三级", "#### 四级", "##### 五级", "###### 六级", ""]
         for (size, showsNumbers) in (-4...8).map({ (Double($0), false) }) + [(0, true), (8, true)] {
             editor.updatePreferences(EditorPreferences(showsLineNumbers: showsNumbers, fontSizeOffset: size))
-            editor.loadDocumentText(lines.joined(separator: "\n"), restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(lines.joined(separator: "\n"), restoreCaret: 0)
             let paragraphs = try displayedParagraphs(in: editor).map(\.text)
             var offset = 0, body: CGFloat = 0
             for (index, line) in lines.enumerated() {
@@ -1254,7 +1254,7 @@ final class EditorInteractionTests: XCTestCase {
         /// 和键盘按下去一样：先问代理，放行了系统才改字。`|` 是光标
         func press(_ key: String, _ before: String) throws -> String {
             let parts = before.components(separatedBy: "|"), caret = parts[0].utf16.count, text = parts.joined()
-            editor.loadDocumentText(text, restoreCaret: caret, restoreScrollY: nil)
+            editor.loadDocumentText(text, restoreCaret: caret)
             view.selectedRanges = [NSRange(location: caret, length: 0)]
             switch key {
             case "Shift+Tab":
@@ -1299,7 +1299,7 @@ final class EditorInteractionTests: XCTestCase {
             (view as? UIButton).flatMap { $0.accessibilityLabel == "项目符号列表" ? $0 : nil } ?? view.subviews.lazy.compactMap(button).first
         }
         let bullet = try XCTUnwrap(view.inputAccessoryView.flatMap(button))
-        editor.loadDocumentText("甲\n乙丙", restoreCaret: 3, restoreScrollY: nil)
+        editor.loadDocumentText("甲\n乙丙", restoreCaret: 3)
         for expected in ["甲\n- 乙|丙", "甲\n  - 乙|丙", "甲\n乙|丙", "甲\n- 乙|丙"] {
             bullet.performPrimaryAction()
             let shown = NSMutableString(string: view.text)
@@ -1307,7 +1307,7 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertEqual(shown as String, expected)
         }
         let code = "```\n甲\n```\n"
-        editor.loadDocumentText(code, restoreCaret: 4, restoreScrollY: nil)
+        editor.loadDocumentText(code, restoreCaret: 4)
         bullet.performPrimaryAction()
         XCTAssertEqual(view.text, code)
     }
@@ -1322,7 +1322,7 @@ final class EditorInteractionTests: XCTestCase {
         let bar = try XCTUnwrap(view.inputAccessoryView)
         for (label, before, after, caret) in [("添加链接", "[very mu]()", "[very mu]()", 10), ("粗体", "very mu", "very mu****", 9), ("项目符号列表", "very mu", "- very mu", 9)] {
             let button = try XCTUnwrap(button(label, in: bar)), typed = (before as NSString).range(of: "mu").upperBound
-            editor.loadDocumentText(before, restoreCaret: typed, restoreScrollY: nil)
+            editor.loadDocumentText(before, restoreCaret: typed)
             view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
             XCTAssertNotNil(view.markedTextRange, "前提：灰字在")
             XCTAssertTrue(button.isEnabled, label)
@@ -1332,7 +1332,7 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertNil(view.markedTextRange, label)
         }
         let undo = try XCTUnwrap(button("撤销", in: bar))
-        editor.loadDocumentText("甲", restoreCaret: 1, restoreScrollY: nil)
+        editor.loadDocumentText("甲", restoreCaret: 1)
         view.insertText("very mu")
         view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
         XCTAssertTrue(undo.isEnabled)
@@ -1340,7 +1340,7 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(view.text, "甲")
         // 列表里回车、⇧Tab 照样管用
         for (key, after) in [("\n", "- 甲\n  - very mu\n  - "), ("\t", "- 甲\n- very mu")] {
-            editor.loadDocumentText("- 甲\n  - very mu", restoreCaret: 15, restoreScrollY: nil)
+            editor.loadDocumentText("- 甲\n  - very mu", restoreCaret: 15)
             view.setMarkedText("ch", selectedRange: NSRange(location: 0, length: 0))
             if key == "\t" {
                 let command = try XCTUnwrap(view.keyCommands?.first { $0.input == key && $0.modifierFlags == .shift }), action = try XCTUnwrap(command.action)
@@ -1353,7 +1353,7 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertNil(view.markedTextRange)
         }
         // 正在组的字不算灰字：拼音插入点在末尾，日文变换时选中的是开头一段
-        editor.loadDocumentText("甲", restoreCaret: 1, restoreScrollY: nil)
+        editor.loadDocumentText("甲", restoreCaret: 1)
         for (letters, selected) in [("pin", NSRange(location: 3, length: 0)), ("今日は", NSRange(location: 0, length: 2))] {
             view.setMarkedText(letters, selectedRange: selected)
             XCTAssertFalse(try XCTUnwrap(button("粗体", in: bar)).isEnabled, letters)
@@ -1414,7 +1414,7 @@ final class EditorInteractionTests: XCTestCase {
         let text = try longSample(), headings = OutlineScanner.headings(in: text)
         let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
         defer { close() }
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(text, restoreCaret: 0)
         view.layoutIfNeeded()
         for heading in [headings[30], headings[60], headings[4]] {
             XCTAssertEqual(view.highlightedPoints, 0, "\(heading.title)：还没弹")
@@ -1466,7 +1466,7 @@ final class EditorInteractionTests: XCTestCase {
         let text = long.joined() + (1...3).map { "# 短\($0)\n一行字\n\n" }.joined() + "最后一行"
         let headings = OutlineScanner.headings(in: text), lines = LineIndex(text: text)
         XCTAssertEqual(headings.map(\.line), [0, 60, 120, 180, 240, 243, 246])
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(text, restoreCaret: 0)
         container.claim(editor)
         editor.updateChromeInsets(top: 100, bottom: 80)
         container.view.layoutIfNeeded()
@@ -1548,14 +1548,14 @@ final class EditorInteractionTests: XCTestCase {
 
     /// 长文先在零宽度下写入、接上窗口后才排版（performRealWidthLayoutSync 那条路），修复前内容高度卡在 180pt，换宽也救不回来。
     func testLongDocumentLoadedBeforeAttachKeepsContentHeight() throws {
-        try checkPreloadedLongDocument(restoreScrollY: nil)
+        try checkPreloadedLongDocument(restoreTopLine: nil)
     }
 
-    func testPreloadedLongDocumentRestoresScrollAfterLayoutRepair() throws {
-        try checkPreloadedLongDocument(restoreScrollY: 4000)
+    func testPreloadedLongDocumentRestoresItsLineAfterLayoutRepair() throws {
+        try checkPreloadedLongDocument(restoreTopLine: 100.5)
     }
 
-    private func checkPreloadedLongDocument(restoreScrollY: CGFloat?) throws {
+    private func checkPreloadedLongDocument(restoreTopLine: Double?) throws {
         let text = try longSample()
         let host = try FixedSizeHost()
         let container = EditorContainerController()
@@ -1567,7 +1567,7 @@ final class EditorInteractionTests: XCTestCase {
             editor.teardown()
             host.window.isHidden = true
         }
-        editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: restoreScrollY)
+        editor.loadDocumentText(text, restoreCaret: 0, restoreTopLine: restoreTopLine)
         container.claim(editor)
         container.view.layoutIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.25))
@@ -1583,8 +1583,8 @@ final class EditorInteractionTests: XCTestCase {
             XCTAssertGreaterThan(fragment.layoutFragmentFrame.minY, 10000, stage)
         }
         try assertNotCollapsed("载入后", width: 956)
-        if let restoreScrollY {
-            XCTAssertEqual(editor.currentScrollDistanceFromTop, restoreScrollY, accuracy: 1)
+        if let restoreTopLine {
+            XCTAssertEqual(editor.currentTopLine, restoreTopLine, accuracy: 0.1)
         }
 
         host.place(container, width: 440, height: 956)
@@ -1609,7 +1609,7 @@ final class EditorInteractionTests: XCTestCase {
         }
 
         // 横屏先打开边栏。两侧都是 62pt 时正文会居中，收起边栏再转屏就测不到左右边距的变化。
-        editor.loadDocumentText(longText, restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText(longText, restoreCaret: 0)
         container.claim(editor)
         editor.updateChromeInsets(top: 58, bottom: 41, leading: 62, trailing: 62)
         container.view.layoutIfNeeded()
@@ -1825,7 +1825,7 @@ final class EditorInteractionTests: XCTestCase {
 
         let tv = editor.textView
         let pngBytes = try makeRasterImageData(type: .png, withAlpha: false)
-        editor.loadDocumentText("甲[选中文字]乙", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("甲[选中文字]乙", restoreCaret: 0)
         tv.primarySelectedRange = NSRange(location: 1, length: 6)
         tv.becomeFirstResponder()
 
@@ -1885,7 +1885,7 @@ final class EditorInteractionTests: XCTestCase {
         let pngBytes = try makeRasterImageData(type: .png, withAlpha: false)
 
         // 1. 粘贴单张 PNG，设置为 HEIF：转成 .heic，光标落在 [] 内，且支持一步撤销
-        editor.loadDocumentText("前文后文", restoreCaret: 2, restoreScrollY: nil)
+        editor.loadDocumentText("前文后文", restoreCaret: 2)
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.png.identifier: pngBytes]], options: [:])
         tv.paste(nil)
@@ -1903,7 +1903,7 @@ final class EditorInteractionTests: XCTestCase {
         // 2. 粘贴两张图片（设置为 PNG，源为 JPEG）：都转为 .png，光标停在第一张图的 [] 内
         currentFormat = .png
         let jpgBytes = try makeRasterImageData(type: .jpeg, withAlpha: false)
-        editor.loadDocumentText("", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("", restoreCaret: 0)
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([
             [UTType.jpeg.identifier: jpgBytes],
@@ -1917,7 +1917,7 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 2, length: 0), "粘贴多张图片后光标应停在第一张图的 [] 内")
 
         // 3. 粘贴纯文本（即使长得像图片语法）：光标保持在粘贴内容末尾，不挪进 []
-        editor.loadDocumentText("前缀：", restoreCaret: 3, restoreScrollY: nil)
+        editor.loadDocumentText("前缀：", restoreCaret: 3)
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: "![](assets/plain.png)"]], options: [:])
         tv.paste(nil)
@@ -1931,7 +1931,7 @@ final class EditorInteractionTests: XCTestCase {
 
         // 4. 在英文单词后粘贴图片（即使系统智能插空格，光标仍准确落在 [] 内）
         currentFormat = .original
-        editor.loadDocumentText("hello", restoreCaret: 5, restoreScrollY: nil)
+        editor.loadDocumentText("hello", restoreCaret: 5)
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpgBytes]], options: [:])
         tv.paste(nil)
@@ -1940,7 +1940,7 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: expectedBracketCaret, length: 0))
 
         // 5. 选中文字后粘贴图片：替换选区并把光标放进 [] 内
-        editor.loadDocumentText("甲[占位]乙", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("甲[占位]乙", restoreCaret: 0)
         tv.primarySelectedRange = NSRange(location: 1, length: 4)
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([[UTType.jpeg.identifier: jpgBytes]], options: [:])
@@ -1950,7 +1950,7 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 3, length: 0))
 
         // 6. 同时粘贴 PDF 和图片：光标落在第一张图片的 [] 内，不落在 PDF 的 [] 内
-        editor.loadDocumentText("", restoreCaret: 0, restoreScrollY: nil)
+        editor.loadDocumentText("", restoreCaret: 0)
         tv.becomeFirstResponder()
         UIPasteboard.general.setItems([
             [UTType.pdf.identifier: Data("%PDF-1.7\n".utf8)],
@@ -1974,20 +1974,20 @@ final class EditorInteractionTests: XCTestCase {
 
         // 1. P1-1: 文末无尾换行且光标在末行末尾时，⌘B 必须插在文末而非行首
         let noTrailing = "Line1\nHello"
-        editor.loadDocumentText(noTrailing, restoreCaret: (noTrailing as NSString).length, restoreScrollY: nil)
+        editor.loadDocumentText(noTrailing, restoreCaret: (noTrailing as NSString).length)
         editor.toggleBoldfaceFromKeyboard()
         XCTAssertEqual(tv.text, "Line1\nHello****")
         XCTAssertEqual(tv.primarySelectedRange, NSRange(location: 13, length: 0))
 
         // 2. P1-2: 已闭合 YAML 头后的文末新空行，格式栏与 ⌘B 必须可用
         let closedFrontmatter = "---\ntitle: Note\n---\n"
-        editor.loadDocumentText(closedFrontmatter, restoreCaret: (closedFrontmatter as NSString).length, restoreScrollY: nil)
+        editor.loadDocumentText(closedFrontmatter, restoreCaret: (closedFrontmatter as NSString).length)
         editor.toggleBoldfaceFromKeyboard()
         XCTAssertEqual(tv.text, "---\ntitle: Note\n---\n****")
 
         // 3. 未闭合的围栏代码块末尾空行仍处于代码块内，格式栏与 ⌘B 必须保持禁用
         let unclosedFence = "```\ncode\n"
-        editor.loadDocumentText(unclosedFence, restoreCaret: (unclosedFence as NSString).length, restoreScrollY: nil)
+        editor.loadDocumentText(unclosedFence, restoreCaret: (unclosedFence as NSString).length)
         editor.toggleBoldfaceFromKeyboard()
         XCTAssertEqual(tv.text, unclosedFence)
     }
@@ -2001,7 +2001,7 @@ final class EditorInteractionTests: XCTestCase {
             ("> 这是**“重点”**后文，\n> 还有别的", "别的", "> 这是**“重点”**后文，\n> 还有<strong>别的</strong>"),
             ("前面\n\n**甲\n乙** 丙", "乙", "前面\n\n甲\n乙 丙"), ("装`npm install`就行", "npm", "装`npm install`就行"),
         ] {
-            editor.loadDocumentText(text, restoreCaret: 0, restoreScrollY: nil)
+            editor.loadDocumentText(text, restoreCaret: 0)
             view.primarySelectedRange = (text as NSString).range(of: words)
             editor.toggleBoldfaceFromKeyboard()
             XCTAssertEqual(view.text, expected)

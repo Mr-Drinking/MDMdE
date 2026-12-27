@@ -659,6 +659,28 @@ const crowded = await page.evaluate(async () => {
   return performance.now() - started;
 });
 assert.ok(crowded < 10_000, `两万个加粗用了 ${Math.round(crowded)} 毫秒`);
+
+// ---- 2g. 表格的列对齐和 GitHub 一样 ----
+// 每条是 [源码, GitHub 的回答]，回答是它的 Markdown 接口（mode: gfm）给的，只抄单元格：写了对齐的列每一格都带 align，缺的格子也带；没写的什么都不带；
+// 标签里自己写的 style 去掉，align 留着。画出来的也照它，没写的还是正文格靠行首、表头居中（列表里的跟着列表项靠左，不在这里比）
+const tableStart = lineOf('| :--- | :---: | ---: |') - 1;
+const alignedTables = [
+  [lines.slice(tableStart, tableStart + 5).join('\n'), '<th align="left">功能</th><th align="center">状态</th><th align="right">备注</th>'
+    + '<td align="left">脚注</td><td align="center">支持</td><td align="right">见下文</td><td align="left">数学公式</td><td align="center">支持</td><td align="right">KaTeX</td>'
+    + '<td align="left">流程图</td><td align="center">支持</td><td align="right">Mermaid</td>'],
+  ['| 左 | 中 | 右 | 无 |\n| :-- | :-: | --: | --- |\n| 1 | 2 | 3 | 4 |\n| 5 |', '<th align="left">左</th><th align="center">中</th><th align="right">右</th><th>无</th>'
+    + '<td align="left">1</td><td align="center">2</td><td align="right">3</td><td>4</td><td align="left">5</td><td align="center"></td><td align="right"></td><td></td>'],
+  ['> - | 甲 | 乙 |\n>   | --: | :-: |\n>   | 1 | 2 |', '<th align="right">甲</th><th align="center">乙</th><td align="right">1</td><td align="center">2</td>'],
+  ['<table><tr><th style="text-align:right">甲</th><td style="text-align:center">乙</td><td align="right">丙</td></tr></table>', '<th>甲</th><td>乙</td><td align="right">丙</td>'],
+];
+for (const [source, github] of alignedTables) {
+  const cells = await page.evaluate(async (text) => {
+    await window.MDPreview.render(text);
+    return [...document.querySelectorAll('#content :is(th, td)')].map((cell) => [cell.outerHTML, getComputedStyle(cell).textAlign.replace('-webkit-', '')]);
+  }, source);
+  assert.equal(cells.map(([html]) => html).join(''), github, `${source}：单元格应和 GitHub 一样`);
+  assert.deepEqual(cells.map(([, drawn]) => drawn), [...github.matchAll(/<(t[hd])(?: align="(\w+)")?>/g)].map(([, tag, align]) => align ?? { th: 'center', td: 'start' }[tag]), `${source}：画出来的对齐`);
+}
 await page.evaluate((md) => window.MDPreview.render(md), sample);
 
 // ---- 3. 过滤与安全加固回归测试 ----

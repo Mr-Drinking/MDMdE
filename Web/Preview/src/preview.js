@@ -36,6 +36,15 @@ md.core.ruler.push('source_lines', (state) => {
 
 md.use(headingAnchors);
 
+// 表格的列对齐写成 align 属性，和 GitHub 一样。markdown-it 写的是 style="text-align:center"，style 一律过滤掉（见下面的 PURIFY），留不下来
+md.core.ruler.push('column_align', (state) => {
+  for (const token of state.tokens) {
+    if (token.type !== 'th_open' && token.type !== 'td_open') continue;
+    const style = token.attrs?.find(([name]) => name === 'style');
+    if (style) style.splice(0, 2, 'align', style[1].replace('text-align:', ''));
+  }
+});
+
 // 待办的方框记下自己在源码哪一行（从 0 数）：点它时 App 照这个去改。方框写在这一项头一段的开头，不一定和列表标记同一行。
 // 外面包一层，手指点偏一点也点得中（extra.css）
 md.core.ruler.push('task_lines', (state) => {

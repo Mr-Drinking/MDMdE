@@ -75,7 +75,7 @@
   - 选「HTTPS与HTTP」以后，别人的文稿一打开就能让预览向局域网里的设备发请求（比如`![](http://192.168.1.1/…)`）。文稿里没有脚本，读不到结果。网页视图的流量不要本地网络授权（[苹果的说明](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy)，2026-12-22查），系统不会替用户拦，所以在设置里写明。
   - 这项设置只存本机，不随「同步设置与个人收藏」走：放宽的是这台设备的网络安全，每台各自决定。
   - 系统的App传输安全默认拦下`http:`，所以`project.yml`对网页内容放开了它（`NSAllowsArbitraryLoadsInWebContent`）。它写死在包里，不能跟着设置变：拦不拦`http:`只靠内容安全策略，`https:`的远程图片也不再受它对TLS的额外要求。App自己的网络请求不受影响。上架时要说明理由，见[ADR-009](009-license/compliance.md#上架前的待办)。
-- **过滤**（`preview.js`的`PURIFY`）：DOMPurify禁用`style`属性、`autoplay`，去掉表单控件、`<iframe>`一类的嵌入内容和非任务列表的`<input>`。公式和图的源码放在文本节点里过滤，不放进属性（值里有`-->`的属性会被删掉）；过滤以后才画成SVG，画出来的不再过滤，靠MathJax的`safe`扩展和Mermaid的`securityLevel: 'strict'`。
+- **过滤**（`preview.js`的`PURIFY`）：DOMPurify禁用`style`属性、`autoplay`，去掉表单控件、`<iframe>`一类的嵌入内容和非任务列表的`<input>`。表格的列对齐markdown-it写成`style`，过滤以前改写成`align`属性，和GitHub的输出一样；文稿里用标签写的`style`照样去掉，`align`留着。公式和图的源码放在文本节点里过滤，不放进属性（值里有`-->`的属性会被删掉）；过滤以后才画成SVG，画出来的不再过滤，靠MathJax的`safe`扩展和Mermaid的`securityLevel: 'strict'`。
 
 ## 待办
 

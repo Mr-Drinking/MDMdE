@@ -10,6 +10,7 @@ import DOMPurify from 'dompurify';
 import { parse as parseYaml } from 'yaml';
 import { APP_ADDRESS, createMarkdown, escapeHtml, HEADING_ID_PREFIX, headingAnchors } from './markdown.mjs';
 import { loadMathJax } from './mathjax.mjs';
+import { applyAutospace } from './autospace.mjs';
 
 // ---------- 渲染管线 ----------
 
@@ -750,6 +751,7 @@ async function render(markdown, options) {
   const t0 = performance.now();
   const root = document.getElementById('content');
   root.innerHTML = toHtml(markdown);
+  applyAutospace(root);
   document.documentElement.dataset.renderSerial = String((options && options.serial) || 0);
   countDigits();
   updateTasks();

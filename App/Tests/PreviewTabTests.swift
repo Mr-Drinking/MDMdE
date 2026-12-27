@@ -1244,7 +1244,9 @@ final class PreviewTabTests: XCTestCase {
                 page = try await web.callAsyncJavaScript(
                     """
                     const a = document.getElementById('content'), s = getComputedStyle(a), left = parseFloat(s.paddingLeft);
-                    return [window.innerWidth, a.getBoundingClientRect().left + left, a.clientWidth - left - parseFloat(s.paddingRight)];
+                    // 右边多留的那份间距放不下字，不算（extra.css 的 --mdmde-line-end）
+                    const lineEnd = parseFloat(s.fontSize) / 8;
+                    return [window.innerWidth, a.getBoundingClientRect().left + left, a.clientWidth - left - parseFloat(s.paddingRight) - lineEnd];
                     """, arguments: [:], in: nil, contentWorld: .page
                 ) as? [Double] ?? []
             }

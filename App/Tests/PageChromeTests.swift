@@ -177,8 +177,9 @@ final class PageChromeTests: SwipeTestCase {
             // 安全区比刘海宽十来点
             let expected = orientation == .landscapeLeft && safeArea > 0 ? safeArea - 16...safeArea + 4 : 0...10
 
+            // 右边多留的那份间距放不下字，算在边距里（extra.css 的 --mdmde-line-end）
             let raw = try await web.callAsyncJavaScript(
-                "return parseFloat(getComputedStyle(document.getElementById('content')).paddingRight)", contentWorld: .page
+                "const s = getComputedStyle(document.getElementById('content')); return parseFloat(s.paddingRight) + parseFloat(s.fontSize) / 8", contentWorld: .page
             )
             XCTAssertGreaterThanOrEqual(try XCTUnwrap(raw as? Double), safeArea + 15.5, "预览的正文避开安全区")
             var gap = try await indicatorGap(in: web.scrollView)

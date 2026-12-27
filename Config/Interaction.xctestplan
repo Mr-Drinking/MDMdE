@@ -14,6 +14,7 @@
       "parallelizable" : false,
       "selectedTests" : [
         "AttachmentPasteTests",
+        "AutospaceTests/testThePreviewIsSpacedLikeTheEditor()",
         "BlockedFileOperationTests/testCopyFailureDoesNotDismissAnIndependentError()",
         "BlockedFileOperationTests/testOtherBlockedEntriesAlsoNameTheDocument()",
         "BlockedFileOperationTests/testReviewCopyAndShareReadOnly()",

@@ -100,5 +100,6 @@
 
 - `PagePictureTests`的`testTypingTakesThePictureAway`在每次运行里第一遍必败，单独跑、整组跑都一样（「等不到：撤掉」，限时1秒），用`-test-iterations`接着跑的后几遍都过（iOS 27.3的iPhone、iPad模拟器）。
   多半是进程里头一次弹键盘占着主线程，没有核实。
+- `PagePictureTests`的`testSwipingAgainWhileThePictureIsStillUp`在机器忙时会败（`XCTUnwrap failed`）：三份测试同时跑时iPhone、iPad模拟器各败一次，不挤的时候连过18遍。它自己就要三十来秒，画面最多盖30秒，推测是超了时，没细查。
 - `testRandomMountSequences`（种子624）在13 mini上失败过一次，说有一个文件夹的访问没放开；单独重跑3遍都过，原因没查。
 - `DocumentSessionCore.backUpNow(forAccountChange:)`和`SessionBackups.write(_:reporting:)`的参数没有地方传别的值，可以清掉。

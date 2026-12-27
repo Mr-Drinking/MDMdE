@@ -191,4 +191,4 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。
 - 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
   iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。
-- 不要往源文件里插入中英文之间的空格。间距是排版层的事：编辑器靠系统，预览页靠样式表里的 `text-autospace`。
+- 不要往源文件里插入中英文之间的空格。间距是排版层的事：编辑器靠系统，预览页由 `Web/Preview/src/autospace.mjs` 照系统的规则加（ADR-003）。

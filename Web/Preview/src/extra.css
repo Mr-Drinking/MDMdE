@@ -27,7 +27,7 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
      标点在网页里正好占一格，不用像编辑区那样另外让；多给的半个像素是怕差在取整上，最后一个字被挤到下一行 */
   --mdmde-visible-width: min(100% - var(--mdmde-left-inset) - var(--mdmde-right-inset), var(--mdmde-max-text-width) + 32px);
   --mdmde-side: calc((var(--mdmde-visible-width) - round(down, var(--mdmde-visible-width) - 32px, var(--mdmde-han-width)) - .5px) / 2);
-  padding: var(--mdmde-top-inset) calc(var(--mdmde-right-inset) + var(--mdmde-side)) var(--mdmde-bottom-inset) calc(var(--mdmde-left-inset) + var(--mdmde-side));
+  padding: var(--mdmde-top-inset) calc(var(--mdmde-right-inset) + var(--mdmde-side) - var(--mdmde-line-end)) var(--mdmde-bottom-inset) calc(var(--mdmde-left-inset) + var(--mdmde-side));
   font-size: var(--mdmde-font-size);
 }
 /* 列表缩进两个汉字，列表里的字也在网格上。原来的 2em 比两个字宽一点，大字号时每行又会少一个字 */
@@ -41,9 +41,22 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
 .markdown-body .task-box { position: relative; margin-inline: -1.4em .2em; -webkit-tap-highlight-color: transparent; }
 .markdown-body .task-box::before { content: ""; position: absolute; inset-block: calc(-.16em - 2px); inset-inline: -1em -.2em; }
 .markdown-body .task-box .task-list-item-checkbox { margin-inline: 0; }
-/* 中西文之间的间距：编辑器里由系统排版处理，网页要显式打开（Safari 18.4 起支持）。代码保持等宽对齐，不加间距。 */
-.markdown-body { text-autospace: normal; }
-.markdown-body pre, .markdown-body code, .markdown-body kbd, .markdown-body samp { text-autospace: no-autospace; }
+/* 中西文之间的间距由 autospace.mjs 照编辑区的规则加，WebKit 自带的默认关着，两边结果一样的那些字才打开。
+   间距是空元素的边距，链接和画着线的字里是前一个字的字距。不能改用伪元素放空格：旁白会在那里断开，一句话分好几次念 */
+.markdown-body { text-autospace: no-autospace; }
+.markdown-body .autospace { text-autospace: normal; }
+.markdown-body .autospace-gap { --mdmde-gap: .125em; letter-spacing: var(--mdmde-gap); }
+.markdown-body .autospace-gap.date { --mdmde-gap: .04em; }
+.markdown-body .autospace-gap:empty { margin-inline-end: var(--mdmde-gap); }
+/* 间距落在行尾时照样占地方：一行汉字正好排满、后面接着链接，最后一个字就会被挤下去，右边缺一格。所以正文这一栏右边多留一份间距给它
+   （上面的 padding），文字看不出来，也多放不下一个字；有边、有底色、铺满一栏、居中的块再收回去，左右还是一样宽。
+   标题的字大、间距也大，这一份不一定够，偶尔少一个字：标题本来就不在网格上，看不出来 */
+.markdown-body { --mdmde-line-end: calc(var(--mdmde-font-size) / 8); }
+.markdown-body :is(h1, h2, hr, pre, .mermaid-block, .math-block, .footnotes, center, [align]) { margin-right: var(--mdmde-line-end); }
+.markdown-body :is(table, img, video) { max-width: calc(100% - var(--mdmde-line-end)); }
+.markdown-body :is(table.frontmatter, audio) { width: calc(100% - var(--mdmde-line-end)); }
+/* 收回去的块，里面的不再收一次 */
+.markdown-body :is(.mermaid-block, .footnotes, table, center, [align]) > * { --mdmde-line-end: 0px; }
 /* 中文不做斜体（ADR-013）：字体没有斜体字形时，浏览器默认会把字形推斜来冒充；这里关掉。有真斜体的西文字体不受影响。 */
 .markdown-body { font-synthesis-style: none; }
 .line-marker { height: 0; margin: 0; padding: 0; border: 0; }
@@ -52,7 +65,6 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
 .markdown-body table th, .markdown-body table td { border-width: 0 1px 1px 0; }
 table.frontmatter {
   font-size: 88%;
-  width: 100%;
   display: table;
   margin-bottom: 18px;
 }
@@ -147,8 +159,6 @@ mjx-assistive-mml {
   pointer-events: none;
 }
 .markdown-body .heading-flash, .markdown-body .heading-flash * { color: #000; }
-.markdown-body img, .markdown-body video { max-width: 100%; }
-.markdown-body audio { width: 100%; }
 @media (prefers-color-scheme: dark) {
   /* 垫在全屏时的黑底上，依次是 #111113、#1c1c1e、#2c2c2e、#222224 */
   .markdown-body {

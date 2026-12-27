@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时，链接分析和渲染结果一致，强调和 GitHub 一致。
+// 用无头 WebKit 实测预览页：功能覆盖、HTML/MathJax 安全过滤、内容安全策略、滚动同步精度、长文耗时，中西文间距和编辑区一致，链接分析和渲染结果一致，强调和 GitHub 一致。
 // 用法：node test/verify.mjs（先执行node build.mjs），加--serve只启动本地演示。
 // 需要 Playwright WebKit。结果打印到终端，截图存到系统临时目录（不写入仓库）。
 import http from 'node:http';
@@ -502,6 +502,164 @@ for (const size of [11, 13, 17, 21, 25, 32]) {
 report.编号列表左边空几个字 = spacesOfLists.join(' ');
 await page.evaluate(() => window.MDPreview.setFontSize(16));
 await page.setViewportSize(viewport);
+
+// ---- 2f. 中西文间距和编辑区一样 ----
+// 每句话画出来，字比没有间距时各往右挪了多少。对照是同一份结构、间距清零；要重新放一遍，排过以后再关掉，WebKit 自带的还留着
+const shiftsOf = (sources) => page.evaluate(async (paragraphs) => {
+  const content = document.getElementById('content');
+  const range = document.createRange();
+  const measure = () => [...content.querySelectorAll('p')].map((p) => {
+    const left = p.getBoundingClientRect().left;
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    const places = []; // [位置, 是不是一截字的开头, 看不看得见]。一截字中间的位置，WebKit 只给到整数像素
+    let end = left;
+    while (walker.nextNode()) {
+      const text = walker.currentNode;
+      range.selectNodeContents(text);
+      const whole = range.getBoundingClientRect();
+      for (let i = 0; i < text.length; i++) {
+        range.setStart(text, i);
+        range.setEnd(text, i + 1);
+        places.push([(i ? range.getBoundingClientRect() : whole).left - left, !i, !/\p{Cf}/u.test(text.data[i])]);
+      }
+      end = whole.right;
+    }
+    return { places, end: end - left };
+  });
+  content.style.whiteSpace = 'nowrap';
+  await window.MDPreview.render(paragraphs);
+  const spaced = measure();
+  const none = document.createElement('style');
+  none.textContent = '.autospace-gap { margin: 0 !important; letter-spacing: 0 !important } #content, #content * { text-autospace: no-autospace !important }';
+  document.head.append(none);
+  content.innerHTML = content.innerHTML;
+  const bare = measure();
+  none.remove();
+  content.style.whiteSpace = '';
+  return spaced.map(({ places, end }, i) => ({
+    shifts: places.map(([x, ...rest], j) => [x - bare[i].places[j][0], ...rest]), total: end - bare[i].end,
+  }));
+}, sources.map((source) => `<p>${source}</p>`).join('\n\n'));
+// gaps 是 [后面那个字的位置, 千分之几的字号]
+async function assertGaps(cases) {
+  const measured = await shiftsOf(cases.map(({ source }) => source));
+  assert.equal(measured.length, cases.length);
+  cases.forEach(({ source, gaps }, i) => {
+    const { shifts, total } = measured[i];
+    const expected = new Map(gaps.map(([at, size]) => [at, size / 1000 * 16]));
+    // WebKit 自带的按汉字的宽度算，每处差不到百分之几个像素，假名差一点点
+    const slack = 0.25 + gaps.length * 0.16;
+    let sum = 0;
+    shifts.forEach(([shift, isStart, isVisible], at) => {
+      const before = sum;
+      sum += expected.get(at) ?? 0;
+      const isRight = isStart ? Math.abs(shift - sum) < slack : shift > before - 1.1 - slack && shift < sum + 1.1 + slack;
+      assert.ok(isRight || !isVisible, `${source}：第 ${at} 个字挪了 ${shift.toFixed(2)}，应当是 ${sum.toFixed(2)}`);
+    });
+    assert.ok(Math.abs(total - sum) < slack, `${source}：一共多出 ${total.toFixed(2)}，应当是 ${sum.toFixed(2)}`);
+  });
+  return cases.length;
+}
+// 答案是系统给编辑区排的（scripts/gen-autospace-table.mjs）。标签怎么套都不影响：不套、每个字各套一层、在每一处切开套链接
+const chars = (list) => list.map((char) => `&#${char.codePointAt(0)};`).join('');
+report.间距对照 = await assertGaps(JSON.parse(fs.readFileSync(new URL('autospace.json', import.meta.url), 'utf8')).filter(([text]) => text)
+  .flatMap(([text, gaps]) => {
+    const all = [...text];
+    const ways = [chars(all), all.map((char) => `<b>${chars([char])}</b>`).join('')];
+    for (let i = 1; i < all.length; i++) {
+      ways.push(`${chars(all.slice(0, i))}<a href="#x"><em>${chars(all.slice(i))}</em></a>`, `<strong><a href="#x">${chars(all.slice(0, i))}</a></strong>${chars(all.slice(i))}`);
+    }
+    return ways.map((source) => ({ source, gaps }));
+  }));
+// 代码、按键整块算一个西文字，不管写的是什么，间距都在底色外面；换行、图片隔开的不算挨着
+await assertGaps([
+  ['用<code>Swift</code>写', [1, 125], [6, 125]], ['用<code>-f</code>参数', [1, 125], [3, 125]], ['点<code>设置</code>按钮', [1, 125], [3, 125]],
+  ['按<kbd>⌘</kbd><kbd>B</kbd>键', [1, 125], [3, 125]], ['看<a href="#x"><code>#</code></a>的', [1, 125], [2, 125]],
+  ['<del>价100元(甲)<b>A</b>的</del>后', [1, 125], [4, 125], [5, 125], [9, 125]], ['用了<code>A</code>，<code>B</code>，'], ['use <code>中A中</code>now'], ['甲<img src="assets/sample.svg" width="9">A'],
+].map(([source, ...gaps]) => ({ source, gaps })));
+const spacing = await page.evaluate(async () => {
+  const content = document.getElementById('content');
+  const range = document.createRange();
+  const out = {};
+  // 旁白一句话念一次：间距不能是伪元素画的，它会在那里断开；链接里的字不拆，非拆不可的要标成一整段
+  await window.MDPreview.render('参见[GitHub的写作指南](#x)，用**Swift**写。\n\n甲<br>A\n\n<a href="#x">A</a><br>甲\n\n[涨100%的原因](#x)');
+  const links = content.querySelectorAll('a');
+  out.链接里 = [links[0].innerHTML, [...links[2].children].map((el) => `${el.getAttribute('role')} ${el.textContent}`).join()];
+  out.伪元素 = [...content.querySelectorAll('.autospace-gap')].map((gap) => getComputedStyle(gap, '::before').content);
+  out.换行前后 = [...content.querySelectorAll('p')].slice(1, 3).map((p) => p.querySelectorAll('[class*=autospace]').length);
+  // 提示块的标题是弹性布局，字拆开以后还得是一栏（另一栏是图标）
+  const title = document.createElement('div');
+  title.innerHTML = window.MDPreview.toHtml('> [!NOTE] 涨了100%的(甲)方案\n> 正文');
+  await window.MDPreview.render('> [!NOTE] 涨了100%的(甲)方案\n> 正文');
+  out.标题的栏数 = [title, content].map((el) => el.querySelector('.markdown-alert-title').childNodes.length).join();
+  // 不在段落里的也一样加，公式前后不加
+  out.别处 = {};
+  for (const source of ['## 用Swift写', '| 用Swift写 | 涨5%的 |\n| --- | --- |', '旧~~A~~新', '上<sup>B</sup>标', '设$x$为']) {
+    await window.MDPreview.render(source);
+    out.别处[source] = ['.autospace', '.autospace-gap'].map((name) => content.querySelectorAll(name).length).join();
+  }
+  // 删除线、链接的下划线不能在每处间距断开：线只画在字上，所以间距要算在前一个字里
+  await window.MDPreview.render('~~原价100元，用**Swift**写的~~，看[涨5%的](#x)');
+  out.画线的字 = [...content.querySelectorAll('.autospace-gap')].map((gap) => gap.textContent).join();
+  await window.MDPreview.render('参见[GitHub的写作指南](#x)，用**Swift**写。');
+  // 拷贝、查找到的字和原来一样
+  getSelection().selectAllChildren(content.querySelector('p'));
+  out.拷贝 = getSelection().toString().trim();
+  getSelection().removeAllRanges();
+  out.找得到 = window.find('用Swift写');
+  getSelection().removeAllRanges();
+  // 每行从哪个字开始、离左边多远
+  const lineStarts = (p) => {
+    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+    const starts = [];
+    let bottom = -Infinity;
+    for (let at = 0; walker.nextNode();) {
+      for (let i = 0; i < walker.currentNode.length; i++, at++) {
+        range.setStart(walker.currentNode, i);
+        range.setEnd(walker.currentNode, i + 1);
+        const box = range.getBoundingClientRect();
+        if (box.top > bottom - 5) starts.push([at, Math.round(box.left - p.getBoundingClientRect().left)]);
+        bottom = Math.max(bottom, box.bottom);
+      }
+    }
+    return starts;
+  };
+  await window.MDPreview.render('中文中文<a href="#x">English</a>中文(中)文2月3日用**A**和~~B~~中文中文100%的中文');
+  const paragraph = content.querySelector('p');
+  out.行首缩进 = 0;
+  for (let width = 60; width < 300; width += 3) {
+    paragraph.style.width = `${width}px`;
+    out.行首缩进 += lineStarts(paragraph).filter(([, left]) => left).length;
+  }
+  // 汉字正好排满一行、后面接着链接：行尾那一点间距不能把最后一个字挤下去，列表里也一样
+  const style = getComputedStyle(content);
+  const han = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--mdmde-han-width'));
+  const fits = Math.round((content.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)) / han);
+  const full = (count) => `${'国'.repeat(count)}[Swift](#x)写的${'国'.repeat(count)}`;
+  await window.MDPreview.render(`${full(fits)}\n\n#### ${full(fits)}\n\n- ${full(fits - 2)}\n  - ${full(fits - 4)}\n\n1. 甲\n\n   ${full(fits - 2)}`);
+  const second = [...content.querySelectorAll('p, h4, li')].filter((el) => el.firstChild.textContent.startsWith('国')).map((el) => lineStarts(el)[1][0]);
+  out.排满的行 = second.join() === [fits, fits, fits - 2, fits - 4, fits - 2].join() ? '不缺' : `${second}，应当是 ${fits}`;
+  // 右边为它多留了一份，看得见边的块要收回去：放在哪一层都和文字的右边对齐
+  const boxes = `***\n\n# 题\n\n\`\`\`\n甲\n\`\`\`\n\n| ${'宽'.repeat(2 * fits)} |\n| --- |`;
+  const indented = (width) => boxes.replace(/^(?=.)/gm, ' '.repeat(width));
+  await window.MDPreview.render(`${boxes}\n\n- 甲\n\n${indented(2)}\n\n<div align="center">\n\n${boxes}\n\n</div>\n\n甲[^1]\n\n[^1]: 甲\n\n${indented(4)}`);
+  const edges = [...content.querySelectorAll('hr, h1, pre, table, .footnotes')].map((el) => el.getBoundingClientRect().right);
+  const textEnd = content.getBoundingClientRect().left + parseFloat(style.paddingLeft) + fits * han;
+  out.右边没对齐 = [edges.length, edges.filter((edge) => Math.abs(edge - textEnd) > 1).length];
+  return out;
+});
+assert.deepEqual(spacing, {
+  链接里: ['GitHub的写作指南', 'text 涨100%的原因'], 伪元素: Array(5).fill('none'), 换行前后: [0, 0], 标题的栏数: '2,2',
+  别处: { '## 用Swift写': '1,0', '| 用Swift写 | 涨5%的 |\n| --- | --- |': '1,2', '旧~~A~~新': '0,2', '上<sup>B</sup>标': '0,2', '设$x$为': '0,0' }, 画线的字: '价,0,用,t,涨,%', 拷贝: '参见GitHub的写作指南，用Swift写。', 找得到: true, 行首缩进: 0, 排满的行: '不缺', 右边没对齐: [18, 0],
+});
+// 一段里有两万个加粗也不能卡住：每放一处都从头数一遍的话要二十几秒，现在一秒左右
+const crowded = await page.evaluate(async () => {
+  const started = performance.now();
+  await window.MDPreview.render(`<p>${'用<b>Swift</b>写第1个'.repeat(20000)}</p>`);
+  return performance.now() - started;
+});
+assert.ok(crowded < 10_000, `两万个加粗用了 ${Math.round(crowded)} 毫秒`);
+await page.evaluate((md) => window.MDPreview.render(md), sample);
 
 // ---- 3. 过滤与安全加固回归测试 ----
 const hostile = [

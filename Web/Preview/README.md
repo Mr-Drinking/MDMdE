@@ -16,7 +16,7 @@ npm test
 
 **更新产物。** 修改源码、依赖或构建脚本后，用`node build.mjs`生成产物，再运行`node build.mjs --check && npm test`。提交前用`git status --short`检查新增和删除的文件，将源码、锁文件和相应产物一起提交。替换失败时的处理见[ADR-007](../../docs/decisions/007-workspace/code-conventions.md#预览前端)。
 
-**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)和[强调测试](test/emphasis.test.mjs)、[YAML头测试](test/front-matter.test.mjs)、[公式测试](test/math.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
+**检查构建脚本。** `npm test`先跑[构建测试](test/build.test.mjs)和[强调测试](test/emphasis.test.mjs)、[YAML头测试](test/front-matter.test.mjs)、[公式测试](test/math.test.mjs)、[间距测试](test/autospace.test.mjs)，再用`node test/verify.mjs`跑WebKit回归。只跑构建测试可用`node --test test/build.test.mjs`。改动构建流程时，保留以下三类断言。
 
 - **内容正确。** 在软链接依赖的副本中生成声明，校验组件和许可证，逐个确认列出的产物存在，再与仓库里的两份声明比对。
 - **路径变化不影响结果。** 从其他目录经软链接启动，覆盖中文、空格和相对`TMPDIR`。演示服务能读取页面与样例，越界请求仍返回404。
@@ -71,7 +71,8 @@ npm test
 - App通过`mdmde-preview-status`事件把就绪和渲染状态交给隔离的桥接脚本。滚动与链接由桥接脚本监听，统一通过`webkit.messageHandlers.preview`上报。
 - 需求里的三个选项：打开预览时传一次 `line`，即「打开时同步进度」；双向持续传，即「进度一直绑定」；
   不传，即独立存在。
-- 中西文之间的间距靠样式表里的 `text-autospace: normal`（Safari 18.4 起支持），代码块除外。这样预览与编辑器里系统排版的效果一致，源文件不被改动。
+- 中西文间距由`src/autospace.mjs`在画好以后加，规则照编辑区，见[ADR-003](../../docs/decisions/003-preview-pipeline.md)。规则表`src/autospace-table.mjs`和测试的答案`test/autospace.json`都是从模拟器里量来的，不手改：
+  系统改了排法，App的`AutospaceTests`会失败，在仓库根目录跑`node scripts/gen-autospace-table.mjs <模拟器UDID>`重新量，再照新的答案改`src/autospace.mjs`。
 - 中文不做斜体（ADR-013）靠样式表里的 `font-synthesis-style: none`：字体没有斜体字形时，浏览器不再把字形推斜。
   西文字体有真斜体，不受影响。
 - 内容安全策略的`img-src`和`media-src`允许工作区资源协议`mdmde-asset:`，默认拦截远程媒体。`public/index.html`里这一句和`MarkdownCore.RemoteMediaPolicy`默认的一字不差，用户在设置里选了放行时App整句替换；改了一处要改另一处，`RemoteMediaTests`会核对。

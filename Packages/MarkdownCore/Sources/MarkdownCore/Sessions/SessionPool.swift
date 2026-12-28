@@ -51,7 +51,7 @@ public enum FileOperationBlocked: LocalizedError {
         case .saveFailed:
             "“\(name)”中有无法保存的更改，原文件可能暂时不可用或没有写入权限。请打开文稿处理这些更改。"
         case .conflict:
-            "“\(name)”已在别处被修改，冲突尚未解决。请打开文稿解决冲突。"
+            "“\(name)”已在别处更改，冲突尚未解决。请打开文稿解决冲突。"
         case .deletedRemotely:
             "“\(name)”已在别处被删除，但仍有未保存的更改。请打开文稿，轻点“另存副本”或“关闭标签页”。"
         case .iCloudFrozen:

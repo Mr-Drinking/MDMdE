@@ -58,10 +58,10 @@ extension WindowDialog {
         case .turnOffICloudDrive: return "关闭iCloud云盘？"
         case .question(let question):
             return switch question.subject {
-            case .preferencesSync(.chooseSide): "以哪一边的设置与收藏为准？"
-            case .preferencesSync(.largeDifference): "iCloud上的个人收藏和这台设备差别很大"
-            case .preferencesSync(.timedOut): "无法确认iCloud里的设置与收藏"
-            case .preferencesSync(.accountChanged): "已关闭设置与收藏同步"
+            case .preferencesSync(.chooseSide): "以哪一边的设置与个人收藏为准？"
+            case .preferencesSync(.largeDifference): "iCloud上的个人收藏与此设备差别很大"
+            case .preferencesSync(.timedOut): "无法确认iCloud中的设置与个人收藏"
+            case .preferencesSync(.accountChanged): "已关闭设置与个人收藏同步"
             case .iCloudDefaultFolder: "iCloud云盘中尚无“斟酌笔记”"
             }
         case .utf8Convert: return "转为UTF-8并编辑？"
@@ -88,8 +88,8 @@ extension WindowDialog {
             }
             if request.isPermanentFallback {
                 return isInICloud
-                    ? "无法移到“最近删除”。永久删除后会同时从iCloud云盘及所有设备移除，不能恢复。"
-                    : "无法移到“最近删除”。永久删除后不能恢复。"
+                    ? "无法移到“最近删除”。永久删除后会同时从iCloud云盘及所有设备移除，无法恢复。"
+                    : "无法移到“最近删除”。永久删除后无法恢复。"
             }
             return isInICloud
                 ? "项目会移到“最近删除”，并从iCloud云盘及所有设备移除，可以在“文件”App中恢复。"
@@ -104,7 +104,7 @@ extension WindowDialog {
                 let kind = WorkspacePath.isFolderLink(request.rawLink) ? "文件夹" : "文稿"
                 // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`。写着本地、外部文件夹的，也许是在别的设备上写的
                 let reason = request.target.scope == .iCloud ? "可能尚未从iCloud同步，或已被删除"
-                    : AddressInput(link: request.rawLink) != nil ? "不在这台设备上，或已被移动" : "不存在或已被移动"
+                    : AddressInput(link: request.rawLink) != nil ? "不在此设备上，或已被移动" : "不存在或已被移动"
                 return "链接“\(request.shownLink)”指向的\(kind)\(reason)。"
             }
             let kind = model.store.isFolder(existing) ? "文件夹" : "文稿", shown = ShownPath.correctedPart(of: request.target, as: model.store.shown(existing))
@@ -113,23 +113,23 @@ extension WindowDialog {
             return "链接“\(request.shownLink)”的大小写与\(kind)“\(shown)”不一致" + (isPortable ? "，在GitHub等区分大小写的环境中会失效。" : "。")
         case .error(let alert): return alert.message
         case .turnOffICloudDrive:
-            return "关闭后，已下载到这台设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。"
+            return "关闭后，已下载到此设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。"
         case .question(let question):
             return switch question.subject {
             case .preferencesSync(.chooseSide):
-                "iCloud里已有的设置或个人收藏和这台设备上的不一样。选“以云端为准”，这台设备改用云端的；选“以本机为准”，云端改成这台设备的，其他设备也会跟着变。"
+                "iCloud中已有的设置或个人收藏与此设备上的不一致。选择“以云端为准”，此设备改用云端的；选择“以本机为准”，云端改用此设备的，其他设备也会跟着更新。"
             case .preferencesSync(.largeDifference):
-                "这次同步会删除较多的个人收藏，已暂停同步。选“以云端为准”，这台设备改用云端的；选“以本机为准”，云端改成这台设备的，其他设备也会跟着变。"
+                "这次同步会删除较多的个人收藏，已暂停同步。选择“以云端为准”，此设备改用云端的；选择“以本机为准”，云端改用此设备的，其他设备也会跟着更新。"
             case .preferencesSync(.timedOut):
-                "没能确认云端已有的内容，同步没有打开。可能是网络不通，也可能云端还没有数据。可以检查网络后重试；确定云端没有要保留的设置与收藏时，也可以直接以这台设备的开始同步。"
+                "无法确认云端已有的内容，同步尚未打开。可能是网络不通，也可能云端还没有数据。可以检查网络后重试；确定云端没有要保留的设置与个人收藏时，也可以直接以本机开始同步。"
             case .preferencesSync(.accountChanged):
-                "检测到Apple账号已切换，已自动关闭设置与个人收藏同步。"
+                "检测到Apple账户已切换，已自动关闭设置与个人收藏同步。"
             case .iCloudDefaultFolder:
                 "如果在其他设备上使用过斟酌，可等待文稿同步；首次使用可新建此文件夹。"
             }
         case .utf8Convert(let request):
             let name = request.target(in: model.sessions)?.encoding.shownAs.flatMap { LegacyEncoding.named($0)?.name } ?? "当前编码"
-            return "请先确认文字按“\(name)”显示正确。转换前的原件会另存在同一文件夹。只用旧编码打开这个文件的其他App可能显示乱码。"
+            return "请先确认文字按“\(name)”显示正确。转换前的原文件会另存在同一文件夹。只用旧编码打开此文件的其他App可能显示乱码。"
         case .fileImporter, .quickLook: return nil
         }
     }
@@ -155,7 +155,7 @@ extension WindowDialog {
         case .create(let request):
             return [cancel, DialogButton("创建") { model, name in model.confirmCreateItem(request, inputName: name) }]
         case .rename(let request):
-            return [cancel, DialogButton("好") { model, name in model.confirmRename(request, to: name) }]
+            return [cancel, DialogButton("重新命名") { model, name in model.confirmRename(request, to: name) }]
         case .delete(let request):
             return [cancel, DialogButton(request.isPermanentFallback ? "永久删除" : "删除", .destructive) { model, _ in model.confirmDelete(request) }]
         case .deleteSection(let request):
@@ -171,14 +171,14 @@ extension WindowDialog {
         case .externalURL(let url, let id):
             return [cancel, DialogButton("打开") { model, _ in model.confirmOpenExternalURL(url, id: id) }]
         case .missingLink(let request):
-            if request.correction != nil { return [DialogButton("打开") { model, _ in model.confirmMissingLink(request) }, done] }
+            if request.correction != nil { return [DialogButton("打开") { model, _ in model.confirmMissingLink(request) }, cancel] }
             if let existing = request.caseMismatchPath {
-                return [DialogButton("打开“\(model.store.shown(existing).name)”") { model, _ in model.confirmMissingLink(request) }, done]
+                return [DialogButton("打开“\(model.store.shown(existing).name)”") { model, _ in model.confirmMissingLink(request) }, cancel]
             }
-            return request.suggestedPath == nil ? [done] : [DialogButton("新建并打开") { model, _ in model.confirmMissingLink(request) }, done]
+            return request.suggestedPath == nil ? [done] : [DialogButton("新建并打开") { model, _ in model.confirmMissingLink(request) }, cancel]
         case .error(let alert):
             // 文件操作被打开着的文稿挡下：直接打开挡住它的那一篇（修复重构计划 3E-6 第 2 件）
-            return alert.blockingSessionID == nil ? [done] : [DialogButton("打开文稿") { model, _ in model.openBlockingDocument(of: alert) }, done]
+            return alert.blockingSessionID == nil ? [done] : [DialogButton("打开文稿") { model, _ in model.openBlockingDocument(of: alert) }, cancel]
         case .turnOffICloudDrive(let id):
             return [cancel, DialogButton("关闭并移除本地副本", .destructive) { model, _ in model.confirmTurnOffICloudDrive(id) }]
         case .question(let question): return question.buttons

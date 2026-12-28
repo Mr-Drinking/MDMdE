@@ -74,12 +74,12 @@ final class FolderNamesShownTests: SwipeTestCase {
         check("新建", win.dialogs.all.first?.message(in: win), "在“Docs”中创建。不填名称则使用“未命名.md”。")
         win.dismissFirstDialog()
         for (link, source, expected) in [
-            ("external://docs/readme.md#节", "斟酌笔记/本机.md", "链接“external://docs/readme.md#节”应为“External://Docs/README.md#节”。|打开|好"),
-            ("External://docs/", "斟酌笔记/本机.md", "链接“External://docs/”的大小写与文件夹“Docs”不一致。|打开“Docs”|好"),
-            ("External://docs/稿.md", "斟酌笔记/本机.md", "链接“External://docs/稿.md”的大小写与文稿“Docs/稿.md”不一致。|打开“稿.md”|好"),
+            ("external://docs/readme.md#节", "斟酌笔记/本机.md", "链接“external://docs/readme.md#节”应为“External://Docs/README.md#节”。|打开|取消"),
+            ("External://docs/", "斟酌笔记/本机.md", "链接“External://docs/”的大小写与文件夹“Docs”不一致。|打开“Docs”|取消"),
+            ("External://docs/稿.md", "斟酌笔记/本机.md", "链接“External://docs/稿.md”的大小写与文稿“Docs/稿.md”不一致。|打开“稿.md”|取消"),
             ("../../外面.md", doc, "链接“../../外面.md”指向“Docs”文件夹外面，无法访问。|好"),
-            ("没有.md", doc, "链接“没有.md”指向的文稿不存在或已被移动。|新建并打开|好"),
-            ("readme.md", doc, "链接“readme.md”的大小写与文稿“README.md”不一致，在GitHub等区分大小写的环境中会失效。|打开“README.md”|好"),
+            ("没有.md", doc, "链接“没有.md”指向的文稿不存在或已被移动。|新建并打开|取消"),
+            ("readme.md", doc, "链接“readme.md”的大小写与文稿“README.md”不一致，在GitHub等区分大小写的环境中会失效。|打开“README.md”|取消"),
         ] as [(String, WorkspacePath, String)] { check(link, await tap(link, from: source), expected) }
 
         // 出错的话：正在移除又移除一次，位置变了
@@ -97,7 +97,7 @@ final class FolderNamesShownTests: SwipeTestCase {
         win.toastMessage = nil
         win.openIncomingFile(outside, pickerTarget: try m.store.importDestinationSnapshot(m.root.appending("Sub")), isPicked: true)
         try await waitUntil { win.toastMessage != nil || win.pendingErrorAlert != nil }
-        check("导入", win.toastMessage, "已导入到“External://Docs/Sub”，打开的是副本，原文件未修改")
+        check("导入", win.toastMessage, "已导入到“External://Docs/Sub”，打开的是副本，原文件未更改")
 
         // 断链检查、补全
         win.openFile(doc)

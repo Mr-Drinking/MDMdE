@@ -97,7 +97,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         for link in [
             "同名.md", "./同名", "/同名.md", "没有.md", "../甲.md", "../", "./", "iCloud://笔记/同名.md", "iCloud://", "icloud://笔记/同名.md", "iCloud:笔记/没有.md",
         ] {
-            XCTAssertEqual(follow(link), "这篇文稿来自另一个Apple账号，链接“\(link)”指向那个账号的iCloud云盘。", link)
+            XCTAssertEqual(follow(link), "这篇文稿来自另一个Apple账户，链接“\(link)”指向那个账户的iCloud云盘。", link)
         }
         await d.win.linkLookup?.value
         XCTAssertNil(d.win.pendingMissingLocalLink)

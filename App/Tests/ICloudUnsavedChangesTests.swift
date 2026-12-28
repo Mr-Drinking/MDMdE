@@ -439,10 +439,10 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let fm = FileManager.default
         try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.builtInRootURL.path)
         await win.saveLocalCopy(of: session, beforeLeaving: false)
-        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”，请检查可用空间后重试。")
+        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”，请检查磁盘空间或权限后重试。")
         win.pendingErrorAlert = nil
         await win.saveLocalCopy(of: session, beforeLeaving: true)
-        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”。标签页仍然打开，请检查可用空间后重试。")
+        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”。标签页仍然打开，请检查磁盘空间或权限后重试。")
         XCTAssertTrue(session.hasUnkeptChanges)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: store.builtInRootURL.path)
         try fm.removeItem(at: store.builtInRootURL)
@@ -817,7 +817,7 @@ extension ICloudUnsavedChangesTests {
 
         // 用户主动另存副本时按现行规则提示且保住原稿
         await win.saveLocalCopy(of: dirty, beforeLeaving: false)
-        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”，请检查可用空间后重试。")
+        XCTAssertEqual(win.pendingErrorAlert?.message, "无法将副本保存到“斟酌笔记”，请检查磁盘空间或权限后重试。")
         XCTAssertTrue(dirty.hasUnkeptChanges)
         XCTAssertEqual(try String(contentsOf: dirtyURL, encoding: .utf8), "甲的原文\n")
     }

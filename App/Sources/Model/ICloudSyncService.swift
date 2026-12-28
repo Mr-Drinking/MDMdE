@@ -20,14 +20,14 @@ enum ICloudUnavailableReason: Equatable, Sendable {
 
     var statusLabel: String {
         switch self {
-        case .notSignedIn: "未开启"
+        case .notSignedIn: "未打开"
         case .containerUnavailable: "不可用"
         }
     }
 
     var detailMessage: String {
         switch self {
-        case .notSignedIn: "请在系统“设置”中登录Apple账号，并为“斟酌”打开iCloud云盘。"
+        case .notSignedIn: "请在系统“设置”中登录Apple账户，并为“斟酌”打开iCloud云盘。"
         case .containerUnavailable: "当前构建未启用iCloud权限，或iCloud容器暂时不可用。"
         }
     }
@@ -62,7 +62,7 @@ enum ICloudAvailabilityState: Equatable, Sendable {
     var statusLabel: String {
         switch self {
         case .loading: "正在连接…"
-        case .available: "已开启"
+        case .available: "已打开"
         case .disabledByUser: "已关闭"
         case .unavailable(let reason): reason.statusLabel
         }
@@ -77,7 +77,10 @@ nonisolated enum ICloudDownloadError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .failed(let message):
-            return "无法从iCloud下载文稿：\(message)"
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return "无法从iCloud下载。" }
+            let ended = trimmed.last.map { "。.！!？?".contains($0) } == true ? trimmed : "\(trimmed)。"
+            return "无法从iCloud下载：\(ended)"
         case .timedOut(let name):
             return "从iCloud下载“\(name)”超时，请检查网络连接后重试。"
         case .cancelled:
@@ -983,7 +986,7 @@ final class ICloudSyncService {
                     // 占位符与真实文件均不在磁盘上：给原子替换留 1.5 秒宽限，超时即快速报缺失不再空等 30 秒
                     if let since = missingOnDiskSince {
                         if now.timeIntervalSince(since) >= 1.5 {
-                            throw ICloudDownloadError.failed("文件在云端已被移动或删除")
+                            throw ICloudDownloadError.failed("文件在云端已被移动或删除。")
                         }
                     } else {
                         missingOnDiskSince = now

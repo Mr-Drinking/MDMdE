@@ -23,9 +23,9 @@ nonisolated enum ICloudDriveDisabledError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .folder:
-            "已在设置中关闭iCloud云盘。请先在“设置 › iCloud”中开启“使用iCloud云盘”后再打开此文件夹。"
+            "已在设置中关闭iCloud云盘。请先在“设置 › iCloud”中打开“使用iCloud云盘”后再打开此文件夹。"
         case .file:
-            "已在设置中关闭iCloud云盘。请先在“设置 › iCloud”中开启“使用iCloud云盘”后再打开这篇文稿。"
+            "已在设置中关闭iCloud云盘。请先在“设置 › iCloud”中打开“使用iCloud云盘”后再打开这篇文稿。"
         }
     }
 }
@@ -48,7 +48,7 @@ nonisolated enum GitMoveIntoICloudNotAllowedError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .containsGitRepository(let name):
-            "“\(name)”包含Git仓库，不能移入iCloud工作区，以防云端同步产生冲突副本损坏仓库。"
+            "“\(name)”包含Git仓库，无法放入iCloud工作区，以防云端同步产生冲突副本损坏仓库。"
         }
     }
 }
@@ -373,13 +373,13 @@ nonisolated enum FileImportIssue: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .destinationChanged: "来源或导入位置已变更或暂不可用。请确认位置后重试。"
+        case .destinationChanged: "来源或导入位置已更改或暂不可用。请确认位置后重试。"
         case .iCloudUnavailable: "iCloud不可用，无法完成操作。请等待iCloud恢复后重试。"
-        case .inboxReplaced: "收件箱中的文件已变更。"
+        case .inboxReplaced: "收件箱中的文件已更改。"
         case .copiedButNotOpened(let name):
-            "已复制“\(name)”，但无法确认副本的位置或内容，未打开文稿。请先在“文件”App检查副本。"
+            "已导入“\(name)”，但无法确认副本的位置或内容，未打开文稿。请先在“文件”App中检查副本。"
         case .reusedButNotOpened(let name):
-            "无法确认现有副本“\(name)”的位置或内容，未打开文稿。没有新建副本，原文件未修改。"
+            "无法确认现有副本“\(name)”的位置或内容，未打开文稿。没有新建副本，原文件未更改。"
         }
     }
 }

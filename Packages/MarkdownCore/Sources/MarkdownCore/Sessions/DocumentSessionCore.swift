@@ -1163,7 +1163,7 @@ open class DocumentSessionCore {
                 refreshConflictState()
             }
         } else {
-            state.load = .failed("无法打开文稿：\(logicalPath.name)", download: false)
+            state.load = .failed("无法读取“\(logicalPath.name)”，请检查文件是否存在或具有访问权限。", download: false)
         }
     }
 

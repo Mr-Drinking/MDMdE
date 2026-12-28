@@ -545,8 +545,8 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(
             toasts,
             [
-                "已导入到“Local://斟酌笔记”，打开的是副本，原文件未修改",
-                "已打开“Local://斟酌笔记”中的现有副本，原文件未修改",
+                "已导入到“Local://斟酌笔记”，打开的是副本，原文件未更改",
+                "已打开“Local://斟酌笔记”中的现有副本，原文件未更改",
             ]
         )
 
@@ -555,7 +555,7 @@ final class WindowModelTests: XCTestCase {
         app.win.openIncomingFile(original)
         try await waitUntil { app.win.toastMessage != nil }
         XCTAssertEqual(app.win.currentDocument, "斟酌笔记/双击.md")
-        XCTAssertEqual(app.win.toastMessage, "已打开“Local://斟酌笔记”中的现有副本，原文件未修改")
+        XCTAssertEqual(app.win.toastMessage, "已打开“Local://斟酌笔记”中的现有副本，原文件未更改")
         XCTAssertEqual(
             try FileManager.default.contentsOfDirectory(atPath: app.store.builtInRootURL.path).filter { $0.hasPrefix("双击") },
             ["双击.md"]

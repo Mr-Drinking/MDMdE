@@ -393,7 +393,7 @@ final class FolderScanTests: XCTestCase {
             try await answer({ window.confirmMissingLink(missing) }, until: "\(target)/链接的.md")
             let inTwo = Set(try FileManager.default.contentsOfDirectory(atPath: two.path))
             if isAboutTheRemovedOne {
-                XCTAssertEqual(problems, ["新建文稿失败", "导入失败", "新建文稿失败"])
+                XCTAssertEqual(problems, ["无法新建文稿", "无法导入", "无法新建文稿"])
                 XCTAssertEqual(inTwo, ["稿.md"], "建到了另一个里")
             } else {
                 XCTAssertEqual(problems, [])

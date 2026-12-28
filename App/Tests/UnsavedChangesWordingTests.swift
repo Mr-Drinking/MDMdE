@@ -49,7 +49,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     /// 有冲突没解决，此设备上有未保存的更改。
     func testAlertForConflictWithChanges() {
         let wording = alertIgnoringICloudState(.conflict(hasLocalChanges: true))
-        XCTAssertEqual(wording.title, "“年度计划.md”已在别处被修改")
+        XCTAssertEqual(wording.title, "“年度计划.md”已在别处更改")
         XCTAssertEqual(wording.message, "冲突尚未解决，无法保存更改。可以将副本另存到“斟酌笔记”，或取消后解决冲突。")
         XCTAssertEqual(wording.keepCopyButton, "另存副本")
         XCTAssertEqual(wording.leaveButton, "放弃更改")
@@ -59,7 +59,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
     /// 有冲突没解决，此设备上没有未保存的更改：没有另存的按钮；离开不丢东西，按钮叫「稍后解决」，不是破坏性的。
     func testAlertForConflictWithoutChanges() {
         let wording = alertIgnoringICloudState(.conflict(hasLocalChanges: false))
-        XCTAssertEqual(wording.title, "“年度计划.md”已在别处被修改")
+        XCTAssertEqual(wording.title, "“年度计划.md”已在别处更改")
         XCTAssertEqual(wording.message, "冲突尚未解决。此设备上没有未保存的更改，各个版本都会保留，可以下次打开时再解决。")
         XCTAssertNil(wording.keepCopyButton)
         XCTAssertEqual(wording.leaveButton, "稍后解决")
@@ -129,15 +129,15 @@ final class UnsavedChangesWordingTests: XCTestCase {
 
         let recoveredSameDirty = DocumentBannerWording.frozen(hasUnsavedChanges: true, isRecovered: true, recoveryKind: .sameAccount)
         XCTAssertEqual(recoveredSameDirty.title, "iCloud已恢复")
-        XCTAssertTrue(recoveredSameDirty.message.contains("重新载入"))
+        XCTAssertTrue(recoveredSameDirty.message.contains("轻点“重新载入”"))
 
         let recoveredSwitchDirty = DocumentBannerWording.frozen(hasUnsavedChanges: true, isRecovered: true, recoveryKind: .accountChanged)
         XCTAssertEqual(recoveredSwitchDirty.title, "iCloud已恢复")
-        XCTAssertTrue(recoveredSwitchDirty.message.contains("Apple账号已切换"))
+        XCTAssertTrue(recoveredSwitchDirty.message.contains("Apple账户已切换"))
 
         let recoveredSwitchClean = DocumentBannerWording.frozen(hasUnsavedChanges: false, isRecovered: true, recoveryKind: .accountChanged)
         XCTAssertEqual(recoveredSwitchClean.title, "iCloud已恢复")
-        XCTAssertTrue(recoveredSwitchClean.message.contains("当前账号"))
+        XCTAssertTrue(recoveredSwitchClean.message.contains("当前账户"))
     }
 
     /// 因为编码只读：有损坏的说清是文件坏了，不说成别的编码。
@@ -165,7 +165,7 @@ final class UnsavedChangesWordingTests: XCTestCase {
 
     /// 有冲突没解决：说明不变。
     func testBannerForConflict() {
-        XCTAssertEqual(DocumentBannerWording.externalConflict.title, "这篇文稿已在别处被修改")
+        XCTAssertEqual(DocumentBannerWording.externalConflict.title, "这篇文稿已在别处更改")
         XCTAssertEqual(
             DocumentBannerWording.externalConflict.message,
             "解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。"

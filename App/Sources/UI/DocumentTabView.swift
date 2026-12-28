@@ -73,7 +73,7 @@ struct DocumentTabView: View {
                     } description: {
                         Text(
                             model.shared.iCloudRecoveryKind == .accountChanged
-                                ? "Apple账号已切换。轻点“重新载入”以打开当前账号的文稿。"
+                                ? "Apple账户已切换。轻点“重新载入”以打开当前账户的文稿。"
                                 : "轻点“重新载入”以打开这篇文稿。"
                         )
                     } actions: {
@@ -697,7 +697,7 @@ struct ICloudRecoveryBannerView: View {
 
     private var message: String {
         model.shared.iCloudRecoveryKind == .accountChanged
-            ? "Apple账号已切换。轻点“重新载入”以更新iCloud文稿和文件列表。"
+            ? "Apple账户已切换。轻点“重新载入”以更新iCloud文稿和文件列表。"
             : "轻点“重新载入”以恢复iCloud文稿和文件列表。"
     }
 

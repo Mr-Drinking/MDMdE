@@ -109,7 +109,7 @@ final class BlockedFileOperationTests: XCTestCase {
         session.hasExternalConflict = true
 
         let entries: [(title: String, run: () -> Void)] = [
-            ("无法移除工作区", { win.removeWorkspace(at: workspace.path) }),
+            ("无法移除文件夹", { win.removeWorkspace(at: workspace.path) }),
             ("复制失败", { win.duplicate(path: doc) }),
             ("拷贝失败", { win.copyFileTreeItem(doc) }),
             ("无法共享", { win.shareFileTreeItem(doc) }),
@@ -127,7 +127,7 @@ final class BlockedFileOperationTests: XCTestCase {
             entry.run()
             let shown = try await alert(titled: entry.title, in: win)
             XCTAssertEqual(shown.blockingDocument, doc, "第\(index + 1)个入口：\(entry.title)")
-            XCTAssertTrue(shown.message.contains("“外.md”已在别处被修改"), "第\(index + 1)个入口：\(shown.message)")
+            XCTAssertTrue(shown.message.contains("“外.md”已在别处更改"), "第\(index + 1)个入口：\(shown.message)")
             win.pendingErrorAlert = nil
         }
         XCTAssertFalse(session.isClosed)
@@ -286,7 +286,7 @@ final class BlockedFileOperationTests: XCTestCase {
         let tabCount = win.tabs.count
         win.openBlockingDocument(SessionID())
         XCTAssertEqual(win.tabs.count, tabCount, "已经关掉的不新开")
-        XCTAssertEqual(win.toastMessage, "挡住操作的文稿已关闭")
+        XCTAssertEqual(win.toastMessage, "这篇文稿已关闭")
     }
 
     /// 当前页是一张空的起始页（停在起始页、没有可以后退的记录，前进的记录不算；和从文件列表打开时用掉它是同一条判断）：

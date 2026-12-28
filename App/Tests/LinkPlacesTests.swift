@@ -158,7 +158,7 @@ final class LinkPlacesTests: XCTestCase {
         ] as [(String, String, String, WorkspacePath)] {
             await tap(link, in: app)
             let request = try XCTUnwrap(app.window.pendingMissingLocalLink, link)
-            XCTAssertEqual(alert(in: app), ["链接大小写不一致", message, button, "好"])
+            XCTAssertEqual(alert(in: app), ["链接大小写不一致", message, button, "取消"])
             XCTAssertEqual(app.window.currentDocument, "笔记/稿.md", link)
             app.window.ask(.missingLink(request))
             app.window.confirmMissingLink(request)
@@ -195,7 +195,7 @@ final class LinkPlacesTests: XCTestCase {
         ] as [(String, String, WorkspacePath)] {
             await tap(link, in: app)
             let request = try XCTUnwrap(app.window.pendingMissingLocalLink, link)
-            XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“\(LinkAddress.readable(link))”应为“\(correct)”。", "打开", "好"])
+            XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“\(LinkAddress.readable(link))”应为“\(correct)”。", "打开", "取消"])
             XCTAssertEqual(app.window.tabs.map(\.documentPath), ["笔记/稿.md"], link)
             app.window.ask(.missingLink(request))
             app.window.confirmMissingLink(request)
@@ -220,7 +220,7 @@ final class LinkPlacesTests: XCTestCase {
             XCTAssertEqual(
                 WindowDialog.missingLink(request).message(in: app.window),
                 "链接“\(LinkAddress.decoded(link))”指向的文稿"
-                    + (link.hasPrefix("iCloud") ? "可能尚未从iCloud同步，或已被删除。" : link.contains("://") ? "不在这台设备上，或已被移动。" : "不存在或已被移动。")
+                    + (link.hasPrefix("iCloud") ? "可能尚未从iCloud同步，或已被删除。" : link.contains("://") ? "不在此设备上，或已被移动。" : "不存在或已被移动。")
             )
             app.window.confirmMissingLink(request)
             try await waitUntil(link) { app.window.currentDocument == path }
@@ -279,12 +279,12 @@ final class LinkPlacesTests: XCTestCase {
         let app = try await makeApp()
         for link in ["External://没挂的/稿.md", "External://没挂的/", "External://没挂的"] {
             await tap(link, in: app)
-            XCTAssertEqual(alert(in: app), ["找不到文件夹", "这台设备上没有打开“没挂的”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。", "好"])
+            XCTAssertEqual(alert(in: app), ["找不到文件夹", "此设备上尚未打开“没挂的”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。", "好"])
         }
         XCTAssertEqual(app.window.tabs.map(\.documentPath), ["笔记/稿.md"])
         let bare = try await makeApp(mountsFolder: false)
         await tap("External://", in: bare)
-        XCTAssertEqual(alert(in: bare), ["找不到文件夹", "这台设备上没有打开外部文件夹。请先轻点“打开文件夹…”选择一个。", "好"])
+        XCTAssertEqual(alert(in: bare), ["找不到文件夹", "此设备上尚未打开外部文件夹。请先轻点“打开文件夹…”选择一个。", "好"])
         XCTAssertNil(bare.window.revealTarget)
     }
 
@@ -312,10 +312,10 @@ final class LinkPlacesTests: XCTestCase {
             XCTAssertEqual(window.currentDocument, "笔记/稿.md", link)
         }
         await tap("Settings://%E6%B2%A1%E6%9C%89%E7%9A%84", in: app)
-        XCTAssertEqual(alert(in: app), ["找不到设置", "链接“Settings://没有的”指向的设置不存在或已改名。", "好"])
+        XCTAssertEqual(alert(in: app), ["找不到设置", "链接“Settings://没有的”指向的设置不存在或已重新命名。", "好"])
         for link in ["Settings://附件/没有的", "Settings://附件/笔记", "Settings://附件/日记"] {
             await tap(link, in: app)
-            XCTAssertEqual(alert(in: app), ["找不到设置", "链接“\(link)”指向的设置不在这台设备上，或已改名。", "好"], link)
+            XCTAssertEqual(alert(in: app), ["找不到设置", "链接“\(link)”指向的设置不在此设备上，或已重新命名。", "好"], link)
         }
         for (wrong, right, target) in [
             ("Settings://关于斟酌/法律信息/gpl-3.0", "Settings://关于斟酌/法律信息/GPL-3.0", SettingsPlace.legalText(.gpl)),
@@ -324,7 +324,7 @@ final class LinkPlacesTests: XCTestCase {
         ] {
             await tap(wrong, in: app)
             let request = try XCTUnwrap(window.pendingMissingLocalLink, wrong)
-            XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“\(wrong)”应为“\(right)”。", "打开", "好"], wrong)
+            XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“\(wrong)”应为“\(right)”。", "打开", "取消"], wrong)
             XCTAssertEqual(window.currentDocument, "笔记/稿.md", wrong)
             window.ask(.missingLink(request))
             window.confirmMissingLink(request)

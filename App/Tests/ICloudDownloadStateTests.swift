@@ -97,7 +97,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         _ = try await download.value
         await store.rescanAllWorkspacesAsync()
         XCTAssertNotNil(window.renameRequest)
-        XCTAssertTrue(window.press("好", input: "改了名.md"))
+        XCTAssertTrue(window.press("重新命名", input: "改了名.md"))
         try await waitUntil("改好") { store.isFile("\(folder)/改了名.md") }
         XCTAssertNil(window.pendingErrorAlert)
     }

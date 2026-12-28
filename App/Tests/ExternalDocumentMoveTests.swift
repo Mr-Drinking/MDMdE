@@ -467,7 +467,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         win.newTab(animated: false)
         win.openBlockingDocument(original.id)
         XCTAssertEqual(win.currentPage, .startPage)
-        XCTAssertEqual(win.toastMessage, "挡住操作的文稿已关闭")
+        XCTAssertEqual(win.toastMessage, "这篇文稿已关闭")
     }
 
     func testRenamingReplacementDoesNotCloseTheDetachedPage() async throws {

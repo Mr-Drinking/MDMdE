@@ -159,7 +159,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
                 isFileReference: isFileReference
             ) else {
                 self.onShowToast?(fromShortcutsBar
-                    ? "键盘上的粘贴按钮无法粘贴图片和文件，请长按正文选“粘贴”，或按⌘V"
+                    ? "键盘上的粘贴按钮无法粘贴图片和文件，请长按正文选择“粘贴”，或按⌘V"
                     : (handling == .image ? "无法读取图片，请稍后重试" : "无法读取文件，请稍后重试"))
                 item.setNoResult()
                 return

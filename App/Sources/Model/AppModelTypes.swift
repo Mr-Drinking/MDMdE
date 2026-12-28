@@ -69,7 +69,7 @@ enum NavButtonBehavior: String, CaseIterable, Identifiable, Sendable {
     var descriptionText: String {
         switch self {
         case .parentPath:
-            return "轻点后退在文件树中返回并定位上一级目录，长按列出各级父文件夹；前进可回到刚退出的下一级，不可行时变灰。"
+            return "轻点返回按钮在文件列表中定位上一级文件夹，长按可列出各级上级文件夹；轻点前进按钮回到刚才离开的位置，不可用时变灰。"
         case .previousFile:
             return "轻点返回或前进按钮在浏览历史中移动，长按可查看历史记录。没有可返回的记录时，新开的标签页会关闭，回到打开它的那一页。"
         case .switchTab:

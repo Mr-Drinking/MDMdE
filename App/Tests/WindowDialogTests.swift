@@ -182,7 +182,7 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertTrue(win.press("创建", input: "新写的"))
         try await waitUntil { app.store.isFile("\(folder)/新写的.md") }
         win.requestRename("\(folder)/新写的.md")
-        XCTAssertTrue(win.press("好", input: "改了名.md"))
+        XCTAssertTrue(win.press("重新命名", input: "改了名.md"))
         try await waitUntil { app.store.isFile("\(folder)/改了名.md") }
         win.requestDelete(["\(folder)/改了名.md"])
         XCTAssertTrue(win.press("取消"))
@@ -358,7 +358,7 @@ final class WindowDialogTests: XCTestCase {
         app.second.rename(path: doc, to: "新名.md")
         try await waitUntil { app.store.isFile("\(self.folder)/新名.md") && session.isClosed }
         XCTAssertTrue(app.first.press("打开文稿"))
-        XCTAssertEqual(app.first.toastMessage, "挡住操作的文稿已关闭")
+        XCTAssertEqual(app.first.toastMessage, "这篇文稿已关闭")
         XCTAssertEqual(app.first.currentPage, .startPage)
         XCTAssertTrue(app.first.dialogs.all.isEmpty)
     }

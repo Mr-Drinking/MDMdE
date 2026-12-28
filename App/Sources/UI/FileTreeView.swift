@@ -165,8 +165,8 @@ struct FileTreePanel: View {
                         .font(.subheadline.weight(.semibold))
                     Text(
                         model.shared.iCloudRecoveryKind == .accountChanged
-                            ? "Apple账号已切换"
-                            : "轻点重新载入以继续使用"
+                            ? "Apple账户已切换"
+                            : "轻点“重新载入”以继续使用"
                     )
                     .font(.footnote)
                     .foregroundStyle(.secondary)

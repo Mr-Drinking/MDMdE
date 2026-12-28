@@ -125,8 +125,8 @@ extension SharedAppStore {
 
     func report(_ notice: CloudPreferencesSync.Notice) {
         let text = switch notice {
-        case .favoriteLimit: "iCloud个人收藏最多同步800条，超出的只保存在这台设备上"
-        case .quotaExceeded: "iCloud设置与收藏同步空间已满，请精简个人收藏后重试"
+        case .favoriteLimit: "iCloud个人收藏最多同步800条，超出的只保存在此设备上"
+        case .quotaExceeded: "iCloud设置与个人收藏同步空间已满，请精简个人收藏后重试"
         }
         post(WindowNotice(message: text + "。", brief: text), about: .sync(notice))
     }

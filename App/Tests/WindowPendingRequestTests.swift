@@ -145,7 +145,7 @@ final class WindowPendingRequestTests: XCTestCase {
         first.ask(.removeWorkspace(stale))
         first.confirmRemoveWorkspace(stale)
         try await waitUntil { first.pendingErrorAlert != nil }
-        XCTAssertEqual(first.pendingErrorAlert?.title, "无法移除工作区")
+        XCTAssertEqual(first.pendingErrorAlert?.title, "无法移除文件夹")
         XCTAssertEqual(first.pendingErrorAlert?.message, "“笔记”当前不可移除。")
         XCTAssertTrue(store.isFile("\(ws2.path)/b.md"), "另一个文件夹不能被这个确认框移除")
         first.dismissFirstDialog()
@@ -372,7 +372,7 @@ final class WindowPendingRequestTests: XCTestCase {
 
         win.confirmCreateItem(create, inputName: "新文稿")
         try await waitUntil { win.pendingErrorAlert != nil }
-        XCTAssertEqual(win.pendingErrorAlert?.title, "新建文稿失败")
+        XCTAssertEqual(win.pendingErrorAlert?.title, "无法新建文稿")
         XCTAssertFalse(FileManager.default.fileExists(atPath: subURL.path), "删掉的文件夹不能被建回来")
     }
 

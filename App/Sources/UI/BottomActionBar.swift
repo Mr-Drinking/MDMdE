@@ -413,7 +413,7 @@ struct PreviewToggleButton: View {
             let alternatives = model.previewAlternatives(allowsSplit: allowsSplit)
             Menu {
                 if !alternatives.isEmpty {
-                    Section("这次用") {
+                    Section("本次使用") {
                         ForEach(alternatives) { mode in
                             Button(mode.displayTitle, systemImage: mode.symbol) {
                                 model.showPreview(mode, allowsSplit: allowsSplit)

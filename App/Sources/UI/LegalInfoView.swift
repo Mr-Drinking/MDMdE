@@ -324,7 +324,7 @@ struct ThirdPartySections: View {
                     }
                 }
             } footer: {
-                Text("这些组件随预览页一起分发，各按自己的许可证提供。点开可以看许可证全文。")
+                Text("这些组件随预览页一起分发，各按自己的许可证提供。轻点可查看许可证全文。")
             }
         } else {
             Section { MissingResourceRow(name: "第三方声明（dist/third-party-notices.json）") }

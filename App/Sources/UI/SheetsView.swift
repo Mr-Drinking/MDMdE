@@ -237,7 +237,7 @@ struct MovePickerSheet: View {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("本地工作区（根目录）")
                                             .foregroundStyle(Color.primary)
-                                        Text("移到本机斟酌根目录")
+                                        Text("移到本地根目录")
                                             .font(.footnote)
                                             .foregroundStyle(.secondary)
                                     }

@@ -47,7 +47,7 @@ struct UnsavedCloseWording: Equatable {
     ) -> String {
         switch reason {
         case .saveFailed: "无法保存“\(name)”"
-        case .conflict: "“\(name)”已在别处被修改"
+        case .conflict: "“\(name)”已在别处更改"
         case .deletedRemotely: "“\(name)”的原文件不可用"
         case .iCloudFrozen:
             iCloudIsAbnormal ? "iCloud不可用，无法保存“\(name)”" : "无法保存“\(name)”"
@@ -118,17 +118,17 @@ struct DocumentBannerWording: Equatable {
             case (.accountChanged, true):
                 return DocumentBannerWording(
                     title: "iCloud已恢复",
-                    message: "Apple账号已切换。重新载入后未保存的更改将保留为只读副本，也可先另存副本。"
+                    message: "Apple账户已切换。重新载入后未保存的更改将保留为只读副本，也可先另存副本。"
                 )
             case (.accountChanged, false):
                 return DocumentBannerWording(
                     title: "iCloud已恢复",
-                    message: "Apple账号已切换。轻点“重新载入”以打开当前账号的文稿。"
+                    message: "Apple账户已切换。轻点“重新载入”以打开当前账户的文稿。"
                 )
             case (_, true):
                 return DocumentBannerWording(
                     title: "iCloud已恢复",
-                    message: "无法保存更改，请重新载入以核对原文件，或先另存副本。"
+                    message: "无法保存更改，请轻点“重新载入”以核对原文件，或先另存副本。"
                 )
             case (_, false):
                 return DocumentBannerWording(
@@ -153,7 +153,7 @@ struct DocumentBannerWording: Equatable {
 
     /// 有冲突没解决（外部修改冲突，含 iCloud 冲突版本）。
     static let externalConflict = DocumentBannerWording(
-        title: "这篇文稿已在别处被修改",
+        title: "这篇文稿已在别处更改",
         message: "解决冲突后可继续编辑。未选中的不同版本会自动另存为“冲突副本”。"
     )
 

@@ -183,7 +183,7 @@ private extension WindowModel {
         if isDisablingICloudDrive { return "正在移除本地副本…" }
         if shared.isReloadingFrozenICloud { return "正在重新载入…" }
         if shared.isICloudRecoveredAwaitingReload { return "已恢复，待重新载入" }
-        return shared.isICloudFrozen ? "不可用（已冻结）" : iCloudState.statusLabel
+        return shared.isICloudFrozen ? "不可用（已暂停）" : iCloudState.statusLabel
     }
 }
 
@@ -235,9 +235,9 @@ private struct ICloudSettings: View {
             if case .unavailable(let reason) = model.iCloudState {
                 Text(reason.detailMessage)
             } else if case .disabledByUser = model.iCloudState {
-                Text("已在这台设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。重新开启后会自动连接“iCloud云盘 › 斟酌”。")
+                Text("已在此设备上关闭iCloud云盘，云端和其他设备上的文件不受影响。重新打开后会自动连接“iCloud云盘 › 斟酌”。")
             } else {
-                Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中；首次安装时若云端已有文稿会自动开启。iCloud工作区不提供Git。")
+                Text("文稿保存在“文件”App的“iCloud云盘 › 斟酌”中；首次安装时若云端已有文稿会自动打开。iCloud工作区不提供Git。")
             }
         }
 
@@ -254,7 +254,7 @@ private struct ICloudSettings: View {
             }
             .disabled(isUnavailable)
         } footer: {
-            Text("iPhone与iPad的界面设置各自同步，iCloud个人收藏在所有设备间同步。开启时如果云端已有的内容和这台设备不一样，会先问以哪一边为准。")
+            Text("iPhone与iPad的界面设置各自同步，iCloud个人收藏在所有设备间同步。打开时如果云端已有的内容与此设备不一致，会先询问以哪一边为准。")
         }
     }
 }
@@ -300,7 +300,7 @@ private struct EditorSettings: View {
         } header: {
             Text("默认打开方式")
         } footer: {
-            Text("每篇文稿可以在“更多”菜单中单独显示或隐藏行号，之后不再跟随默认设置。显示行号时标题不放大，拷贝的是Markdown源码；不显示行号时拷贝带格式的文字。选“预览”时，切到编辑后不显示行号，新建的文稿直接编辑。")
+            Text("每篇文稿可以在“更多”菜单中单独显示或隐藏行号，之后不再跟随默认设置。显示行号时标题不放大，拷贝的是Markdown源码；不显示行号时拷贝带格式的文字。选择“预览”时，切到编辑后不显示行号，新建的文稿直接编辑。")
         }
         Section {
             Stepper(value: $model.editorPreferences.fontSizeOffset, in: -4...8, step: 1) {
@@ -448,7 +448,7 @@ private struct FileSettings: View {
             }
             .disabled(!model.canCreateInICloud)
         } footer: {
-            Text("决定文件面板“＋”与起始页的新建落点，开启iCloud云盘后可选iCloud。")
+            Text("决定文件面板“＋”与起始页的默认新建位置，打开iCloud云盘后可选iCloud。")
         }
         Section {
             Picker("拷贝路径", selection: $model.copyPathStyle) {
@@ -461,7 +461,7 @@ private struct FileSettings: View {
         } header: {
             Text("拷贝路径")
         } footer: {
-            Text("长路径可以粘贴到地址栏或链接里打开。选短路径时，粘贴到链接里的仍是长路径。要在链接里写相对路径，在括号里输入“./”，再从列出的文件中选。")
+            Text("长路径可以粘贴到地址栏或链接里打开。选择短路径时，粘贴到链接里的仍是长路径。要在链接里写相对路径，在括号里输入“./”，再从列出的文件中选择。")
         }
     }
 }
@@ -606,8 +606,8 @@ private struct AssetFolderSettings: View {
             // 根目录下的不能用系统的保留名
             if AssetFolderRules.validatedFolderName(folderName, forbiddingReservedRootNames: target.isRoot) == nil {
                 Text(target.isRoot
-                    ? "文件夹名不能是空的，不能带“/”，不能以“.”开头，也不能使用系统保留名“Inbox”。"
-                    : "文件夹名不能是空的，不能带“/”，也不能以“.”开头。")
+                    ? "文件夹名不能为空，不能包含“/”，不能以“.”开头，也不能使用系统保留名“Inbox”。"
+                    : "文件夹名不能为空，不能包含“/”，也不能以“.”开头。")
                     .foregroundStyle(.red)
             } else {
                 Text("路径上已经有同名的文件夹时，直接放进去。")

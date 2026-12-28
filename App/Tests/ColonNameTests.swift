@@ -47,7 +47,7 @@ final class ColonNameTests: XCTestCase {
         let session = try await loadedSession(written, in: win)
         session.applyExternalBatchReplacement("[去](12%3A30.md)\n")
         win.requestRename(written)
-        XCTAssertTrue(win.press("好", input: "a:b.md"))
+        XCTAssertTrue(win.press("重新命名", input: "a:b.md"))
         let renamed = folder.appending("a:b.md")
         try await waitUntil { win.currentDocument == renamed }
         XCTAssertEqual(app.text("Documents/10:30 会议/a:b.md"), "[去](12%3A30.md)\n", "没存的字先存好再改名")
@@ -160,7 +160,7 @@ final class ColonNameTests: XCTestCase {
 
         // 本机的改名、删掉，别处同名的不跟着动
         win.requestRename(WorkspacePath(.local, ["iCloud:笔记"]))
-        XCTAssertTrue(win.press("好", input: "iCloud:日记"))
+        XCTAssertTrue(win.press("重新命名", input: "iCloud:日记"))
         let diary = WorkspacePath(.local, ["iCloud:日记", "甲.md"]), rest = places.map(\.path).filter { $0.scope != .local }
         try await waitUntil { app.store.isFile(diary) }
         win.requestDeleteRootFolder(WorkspacePath(.local, ["External:资料"]))

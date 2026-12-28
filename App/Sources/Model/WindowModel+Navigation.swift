@@ -378,7 +378,7 @@ extension WindowModel {
     func openBlockingDocument(_ id: SessionID) {
         let usesCurrentTab = currentTab.isEmptyStartPage && !isSettlingTabs([selectedID])
         guard let target = sessions.session(id: id), !target.isClosed else {
-            showToast("挡住操作的文稿已关闭")
+            showToast("这篇文稿已关闭")
             return
         }
         defer { closeTabOverview() }
@@ -413,7 +413,7 @@ extension WindowModel {
         if page.isFromAnotherAccount, LinkDestination(href: rawLink, in: store.shown(page.logicalPath)).isInICloud {
             return showError(
                 title: "无法打开链接",
-                message: "这篇文稿来自另一个Apple账号，链接“\(LinkAddress.decoded(rawLink))”指向那个账号的iCloud云盘。"
+                message: "这篇文稿来自另一个Apple账户，链接“\(LinkAddress.decoded(rawLink))”指向那个账户的iCloud云盘。"
             )
         }
         openMarkdownLink(rawLink, fromDocument: page.logicalPath, inNewTab: inNewTab)
@@ -447,7 +447,7 @@ extension WindowModel {
                 let isFolder = WorkspacePath.components(of: path).first.map(String.init) == map.title(of: .attachments)
                 showError(
                     title: "找不到设置",
-                    message: "链接“\(LinkAddress.decoded(link))”指向的设置\(isFolder ? "不在这台设备上，或已改名" : "不存在或已改名")。"
+                    message: "链接“\(LinkAddress.decoded(link))”指向的设置\(isFolder ? "不在此设备上，或已重新命名" : "不存在或已重新命名")。"
                 )
             case .unknown: showToast(store.stage(of: .iCloud) == .waiting ? "正在连接iCloud，请稍候…" : "iCloud不可用，无法打开链接")
             }
@@ -480,7 +480,7 @@ extension WindowModel {
     private func openSection(_ section: WorkspaceScope) {
         if store.listsSection(section) { return revealSection(section) }
         guard section == .iCloud else {
-            return showError(title: "找不到文件夹", message: "这台设备上没有打开外部文件夹。请先轻点“打开文件夹…”选择一个。")
+            return showError(title: "找不到文件夹", message: "此设备上尚未打开外部文件夹。请先轻点“打开文件夹…”选择一个。")
         }
         switch store.stage(of: .iCloud) {
         case .waiting: showToast("正在连接iCloud，请稍候…")
@@ -555,7 +555,7 @@ extension WindowModel {
             if store.isMountingExternalFolder(named: folder) {
                 showToast("正在读取“\(folder)”，请稍候…")
             } else {
-                showError(title: "找不到文件夹", message: "这台设备上没有打开“\(folder)”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。")
+                showError(title: "找不到文件夹", message: "此设备上尚未打开“\(folder)”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。")
             }
             return nil
         }
@@ -1087,8 +1087,8 @@ extension WindowModel {
         let destination = store.localCopyDestination
         guard let name = await session.saveCopyOfCurrentText(into: destination.folder) else {
             let message = beforeLeaving
-                ? "无法将副本保存到“\(destination.name)”。标签页仍然打开，请检查可用空间后重试。"
-                : "无法将副本保存到“\(destination.name)”，请检查可用空间后重试。"
+                ? "无法将副本保存到“\(destination.name)”。标签页仍然打开，请检查磁盘空间或权限后重试。"
+                : "无法将副本保存到“\(destination.name)”，请检查磁盘空间或权限后重试。"
             showError(title: "无法另存", message: message)
             return false
         }

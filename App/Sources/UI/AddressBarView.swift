@@ -318,7 +318,7 @@ private struct AddressCapsule: View {
 
             AutoSelectTextField(
                 text: $model.addressQuery,
-                placeholder: model.quickOpenMode == .text ? "在全部文稿中查找" : "搜索文件或输入路径",
+                placeholder: model.quickOpenMode == .text ? "在全部文稿中查找" : "搜索或输入路径",
                 isActive: isFieldActive,
                 onSubmit: {
                     _ = model.submitAddress(model.addressQuery, usesSidebar: usesSidebar)
@@ -745,7 +745,7 @@ struct QuickOpenOverlay: View {
                 }
 
             case .folder(let folder):
-                PathHitRow(title: "在文件树中定位：\(model.store.shown(folder).name)", folder: model.store.shown(folder).parentAddress, symbol: "folder.fill") {
+                PathHitRow(title: "在文件列表中定位：\(model.store.shown(folder).name)", folder: model.store.shown(folder).parentAddress, symbol: "folder.fill") {
                     model.endAddressEditing()
                     model.revealInFileTree(folder, usesSidebar: usesSidebar)
                 }
@@ -790,7 +790,7 @@ struct QuickOpenOverlay: View {
                             }
                         }
                     } header: {
-                        Text("最近打开")
+                        Text("最近项目")
                             .foregroundStyle(Color.primary)
                             .listRowInsets(.leading, StartPageView.headingIndent)
                     }
@@ -909,7 +909,7 @@ private struct PathHitRow: View {
                         }
                     }
                     Spacer()
-                    Text("回车")
+                    Text("前往")
                         .font(.caption2.weight(.medium))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)

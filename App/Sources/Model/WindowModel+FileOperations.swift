@@ -50,7 +50,7 @@ extension WindowModel {
         do {
             ask(.fileImporter(.importFiles(into: try store.importDestinationSnapshot(destination))))
         } catch {
-            showError(title: "导入失败", message: error.localizedDescription)
+            showError(title: "无法导入", message: error.localizedDescription)
         }
     }
 
@@ -60,7 +60,7 @@ extension WindowModel {
         do {
             ask(.fileImporter(.importFolder(into: try store.importDestinationSnapshot(destination))))
         } catch {
-            showError(title: "导入失败", message: error.localizedDescription)
+            showError(title: "无法导入", message: error.localizedDescription)
         }
     }
 
@@ -147,9 +147,9 @@ extension WindowModel {
                     if case .inPlace = ready { return }
                     let folder = store.shown(path).parentAddress
                     if case .reused = ready {
-                        showToast("已打开“\(folder)”中的现有副本，原文件未修改")
+                        showToast("已打开“\(folder)”中的现有副本，原文件未更改")
                     } else {
-                        showToast("已导入到“\(folder)”，打开的是副本，原文件未修改")
+                        showToast("已导入到“\(folder)”，打开的是副本，原文件未更改")
                     }
                 }
                 // 替换当前标签页时，这一页可能还有话要问、离不开：真的打开了才说。图片这类用快速查看，没有标签页可等
@@ -209,12 +209,12 @@ extension WindowModel {
     /// 从列表里移除。
     func removeWorkspace(_ request: RemoveWorkspaceRequest) {
         let path = request.path
-        run(.remove, on: [path], failing: "无法移除工作区") { [self] in
+        run(.remove, on: [path], failing: "无法移除文件夹") { [self] in
             // 先保存并关闭该工作区下全部打开会话，再释放安全作用域
             let isRemoved = try await sessions.withClosedDocuments(at: [path]) { store.unmountExternalWorkspace(at: path) }
             guard isRemoved else {
                 // 也许是已经不在列表里了，名字用提问时的
-                showError(title: "无法移除工作区", message: "“\(request.name)”当前不可移除。")
+                showError(title: "无法移除文件夹", message: "“\(request.name)”当前不可移除。")
                 return
             }
             store.requestRescan()
@@ -282,7 +282,7 @@ extension WindowModel {
     /// 用「文件」App打开这个文件夹（不调用已弃用的 canOpenURL，打不开再提示）。
     private func openInFilesApp(_ folder: URL?) {
         let fail = { [weak self] in
-            self?.showError(title: "无法在“文件”中显示", message: "“文件”App打不开这个位置。")
+            self?.showError(title: "无法在“文件”中显示", message: "“文件”App无法打开此位置。")
         }
         var components = folder.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         components?.scheme = "shareddocuments"
@@ -305,7 +305,7 @@ extension WindowModel {
                   store.canUseICloudImportGeneration(permit.generation)
             else {
                 showError(
-                    title: request.kind == .folder ? "新建文件夹失败" : "新建文稿失败",
+                    title: request.kind == .folder ? "无法新建文件夹" : "无法新建文稿",
                     message: FileImportIssue.iCloudUnavailable.localizedDescription
                 )
                 return
@@ -328,7 +328,7 @@ extension WindowModel {
 
     /// 导入：拷进 `destination`，原件不动。只导入了一篇文稿时直接打开它，其余情况在文件面板里展开并滚到第一项。
     private func importItems(from sourceURLs: [URL], into target: ImportDestinationSnapshot) {
-        run(.importing, on: [target.destination], failing: "导入失败") { [self] in
+        run(.importing, on: [target.destination], failing: "无法导入") { [self] in
             if let permit = target.cloud {
                 guard permit.isCurrent, store.canUseICloudImportGeneration(permit.generation) else {
                     throw FileImportIssue.iCloudUnavailable
@@ -359,7 +359,7 @@ extension WindowModel {
         cloudPermit: ICloudImportPermit? = nil
     ) {
         let capturedPermit = cloudPermit ?? (folder.isInICloud ? (try? store.iCloudImportPermit()) : nil)
-        run(.create, on: [folder], failing: "新建文稿失败") { [self] in
+        run(.create, on: [folder], failing: "无法新建文稿") { [self] in
             if folder.isInICloud {
                 guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
                     throw FileImportIssue.iCloudUnavailable
@@ -378,7 +378,7 @@ extension WindowModel {
     func createDocumentAtFullPath(_ fullPath: WorkspacePath, cloudPermit: ICloudImportPermit? = nil, inNewTab: Bool? = nil) {
         let cloud = fullPath.isInICloud
         let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
-        run(.create, on: [store.nearestFolderRow(of: fullPath)], failing: "新建文稿失败") { [self] in
+        run(.create, on: [store.nearestFolderRow(of: fullPath)], failing: "无法新建文稿") { [self] in
             if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
             let created = try await store.createDocumentAtFullLogicalPath(fullPath, cloudPermit: permit)
             guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
@@ -392,7 +392,7 @@ extension WindowModel {
         cloudPermit: ICloudImportPermit? = nil
     ) {
         let capturedPermit = cloudPermit ?? (folder.isInICloud ? (try? store.iCloudImportPermit()) : nil)
-        run(.create, on: [folder], failing: "新建文件夹失败") { [self] in
+        run(.create, on: [folder], failing: "无法新建文件夹") { [self] in
             if folder.isInICloud {
                 guard let capturedPermit, capturedPermit.isCurrent, store.canUseICloudImportGeneration(capturedPermit.generation) else {
                     throw FileImportIssue.iCloudUnavailable

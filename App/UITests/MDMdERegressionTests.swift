@@ -896,13 +896,13 @@ final class MDMdERegressionTests: XCTestCase {
         renameButton.tap()
         let renameField = app.alerts["重新命名"].textFields.firstMatch
         XCTAssertTrue(renameField.waitForExistence(timeout: 3))
-        // 和新建时一样：键盘弹起后再点「好」会被 XCTest 判成被提示框挡住而点「取消」。新名字连同回车一次输完，
-        // 没关掉再点「好」。名字是不是正好是新名字，由下面按完整名字找单元格核对。
+        // 和新建时一样：键盘弹起后再点「重新命名」会被 XCTest 判成被提示框挡住而点「取消」。新名字连同回车一次输完，
+        // 没关掉再点「重新命名」。名字是不是正好是新名字，由下面按完整名字找单元格核对。
         renameField.replaceText(with: "\(renamed).md\n")
         let renameAlert = app.alerts["重新命名"]
         if renameAlert.waitForExistence(timeout: 1.5) {
             sleep(1)
-            renameAlert.buttons["好"].tap()
+            renameAlert.buttons["重新命名"].tap()
         }
         sleep(3)
 

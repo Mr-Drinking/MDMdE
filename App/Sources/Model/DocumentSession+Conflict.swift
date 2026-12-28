@@ -56,7 +56,7 @@ extension DocumentSession {
     private func keepLocal() async {
         // 轮到时才查：排在前面的那次处理可能刚载入了只读的版本
         guard !encoding.isReadOnly else {
-            notifyShowToast("以只读方式打开的文稿无法覆盖原文件，请轻点“重新载入”或选择其他版本")
+            notifyShowToast("以只读方式打开的文稿无法覆盖原文件，请轻点“重新载入…”或选择其他版本")
             return
         }
         let localText = latestTextSnapshot()

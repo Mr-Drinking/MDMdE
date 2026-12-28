@@ -877,17 +877,9 @@ struct FileContextMenuItems: View {
             }
 
             Section {
-                if let parent = path.parent {
-                    if model.canPasteFileTreeItem(intoFolder: parent) {
-                        Button("在此处粘贴", systemImage: "doc.on.clipboard") {
-                            model.pasteFileTreeItem(intoFolder: parent)
-                        }
-                    }
-                } else if model.store.isRootLooseFile(path),
-                          model.canPasteFileTreeItem(intoRootICloud: path.isInICloud)
-                {
+                if let folder, model.canPasteFileTreeItem(intoFolder: folder) {
                     Button("在此处粘贴", systemImage: "doc.on.clipboard") {
-                        model.pasteFileTreeItem(intoRootICloud: path.isInICloud)
+                        model.pasteFileTreeItem(intoFolder: folder)
                     }
                 }
                 Button("移动到…", systemImage: "folder") {

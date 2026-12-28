@@ -965,7 +965,7 @@ extension ICloudFreezeIntegrationTests {
         let path = try await d.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "本地稿")
         let src = try XCTUnwrap(d.store.url(for: path))
         let dst = d.env.docsA.appending(path: src.lastPathComponent)
-        d.win.moveToICloudRoot(paths: [path])
+        d.win.move(paths: [path], toRootOf: .iCloud)
         // 与按钮同一轮主线程中投递换号消息，实际移动尚未启动。
         d.token.value = Data("account-B".utf8)
         d.prefs.handleExternalChange(reason: NSUbiquitousKeyValueStoreAccountChange, changedKeys: [])
@@ -974,6 +974,26 @@ extension ICloudFreezeIntegrationTests {
         try await Task.sleep(for: .milliseconds(400))
         XCTAssertTrue(FileManager.default.fileExists(atPath: src.path), "本地原件不应移走")
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path), "冻结后不应移入iCloud根目录")
+    }
+
+    /// iCloud已经能用、会话池还冻着（旧页没处理完）：不往iCloud根目录里移，也不从里面移出来，两边的原件都留在原处。
+    func testMovesToARootWaitWhileThePoolIsStillFrozen() async throws {
+        let d = try await auditDevice()
+        let local = try await d.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "本地稿")
+        let page = try await open("iCloud://甲.md", in: d.win)
+        d.shared.sessions.freezeICloudSessions(generation: 1, oldRoot: d.env.docsA, activeTabSessionIDs: [page.id])
+        XCTAssertTrue(d.shared.sessions.isICloudFrozen)
+        XCTAssertTrue(d.store.isICloudContainerAvailable)
+        for (path, section) in [(local, WorkspaceScope.iCloud), ("iCloud://甲.md", .local)] {
+            let original = try XCTUnwrap(d.store.url(for: path)), root = section == .iCloud ? d.env.docsA : d.env.localDocs
+            let before = try FileManager.default.contentsOfDirectory(atPath: root.path).sorted()
+            d.win.move(paths: [path], toRootOf: section)
+            try await waitUntil { d.win.pendingErrorAlert != nil }
+            XCTAssertEqual(d.win.pendingErrorAlert?.title, "移动失败")
+            d.win.pendingErrorAlert = nil
+            XCTAssertTrue(FileManager.default.fileExists(atPath: original.path), path.address)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path).sorted(), before, path.address)
+        }
     }
 
     func testR11AuditCreateInFlight() async throws {
@@ -1242,7 +1262,7 @@ extension ICloudFreezeIntegrationTests {
         let path = try await d.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "只给甲")
         let src = try XCTUnwrap(d.store.url(for: path))
         let dst = d.env.docsA.appending(path: src.lastPathComponent)
-        d.win.moveToICloudRoot(paths: [path])
+        d.win.move(paths: [path], toRootOf: .iCloud)
         d.token.value = Data("account-B".utf8)
         XCTAssertNil(d.sync.connectedAccount)
         try await Task.sleep(for: .milliseconds(600))
@@ -1847,8 +1867,8 @@ extension ICloudFreezeIntegrationTests {
             ("粘贴", { _ = try await $0.store.copy(paths: ["iCloud://甲.md"], toFolder: "iCloud://夹", conflictPolicy: .ask) }),
             ("拷贝", { _ = try await $0.store.copy(paths: ["iCloud://甲.md"], toFolder: "iCloud://夹", conflictPolicy: .keepBoth) }),
             ("移动", { _ = try await $0.store.move(paths: ["iCloud://甲.md"], toFolder: "iCloud://夹") }),
-            ("移到iCloud根目录", { _ = try await $0.store.moveToICloudDocumentsRoot(paths: ["iCloud://夹/乙.md"]) }),
-            ("移出iCloud", { _ = try await $0.store.moveToLocalDocumentsRoot(paths: ["iCloud://甲.md"]) }),
+            ("移到iCloud根目录", { _ = try await $0.store.move(paths: ["iCloud://夹/乙.md"], toRootOf: .iCloud) }),
+            ("移出iCloud", { _ = try await $0.store.move(paths: ["iCloud://甲.md"], toRootOf: .local) }),
             ("导入", { d in
                 let source = d.env.root.appending(path: "外来.md")
                 try Data("外来".utf8).write(to: source)

@@ -603,75 +603,35 @@ extension WorkspaceStore {
 
     // MARK: - 移到本地或 iCloud 的根目录
 
-    /// 将文稿或子文件夹移动到专属 iCloud 容器根目录（平铺模式：文稿直接放在根上，禁止移入含 `.git` 的文件夹）。
-    func moveToICloudDocumentsRoot(paths: [WorkspacePath], cloudPermit: ICloudImportPermit? = nil) async throws -> MoveResult {
-        let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)) + [.iCloud])
-        let permit = try cloudPermit ?? iCloudImportPermit()
-        guard permit.isCurrent, canUseICloudImportGeneration(permit.generation) else {
-            throw FileImportIssue.iCloudUnavailable
-        }
-        let destURL = permit.root
-        try await rejectGitRepositories(in: paths)
-        var mapping: [WorkspacePath: WorkspacePath] = [:]
-        var failure: Error?
-        let excludedDirNames = Self.reservedRootFolderNames
-        let permitsMove: @Sendable () -> Bool = { permit.isCurrent }
-
-        return try await withSuppressedDiff(prefixes: paths) {
-            for path in paths {
-                FileOperation.current?.beginItem()
-                guard !isRootWorkspace(path), urlByLogicalPath[path] != nil else { continue }
-                let isDir = isFolder(path)
-                do {
-                    guard permitsMove() else { throw FileImportIssue.iCloudUnavailable }
-                    try await ensureSubtreeDownloaded(under: path)
-                    guard permitsMove() else { throw FileImportIssue.iCloudUnavailable }
-                    guard let srcURL = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-                    let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
-                    let stem = isDir ? srcURL.lastPathComponent : srcURL.deletingPathExtension().lastPathComponent
-                    let targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext, excluding: excludedDirNames)
-                    let targetURL = destURL.appending(path: targetName)
-                    try await downloadingLateArrivals(in: path) {
-                        try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
-                    }
-                    mapping[path] = WorkspacePath(.iCloud, [targetName])
-                } catch {
-                    failure = error
-                    break
-                }
-            }
-
-            if !mapping.isEmpty { await rescan(touching: touched) }
-            let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
-            if let failure {
-                if !mapping.isEmpty {
-                    throw PartialFileOperationError(completed: result, underlying: failure)
-                }
-                throw failure
-            }
-            return result
-        }
-    }
-
-    /// 将文稿或子文件夹移动到本地工作区根目录（`Documents/`）。
-    func moveToLocalDocumentsRoot(paths: [WorkspacePath], cloudPermit: ICloudImportPermit? = nil) async throws -> MoveResult {
-        let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)) + [.local])
-        let sourceHasICloud = paths.contains { $0.isInICloud }
-        let activeCloudPermit: ICloudImportPermit?
-        if sourceHasICloud {
+    /// 将文稿或子文件夹移到 `section` 这一节的根目录，重名的取一个不重的。文稿直接放在根上，文件夹成了根文件夹；含 `.git` 的不能移进 iCloud。
+    func move(
+        paths: [WorkspacePath], toRootOf section: WorkspaceScope, cloudPermit: ICloudImportPermit? = nil
+    ) async throws -> MoveResult {
+        let touched: Set<IndexPart> = Set((paths + [WorkspacePath(section)]).map(indexPart(of:)))
+        let permit: ICloudImportPermit?
+        if section == .iCloud || paths.contains(where: \.isInICloud) {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
                 throw FileImportIssue.iCloudUnavailable
             }
-            activeCloudPermit = resolved
+            permit = resolved
         } else {
-            activeCloudPermit = nil
+            permit = nil
         }
-        let destURL = documentsDirectoryURL
+        let destURL: URL
+        switch section {
+        case .local: destURL = documentsDirectoryURL
+        case .iCloud:
+            guard let root = permit?.root else { throw FileImportIssue.iCloudUnavailable }
+            destURL = root
+            try await rejectGitRepositories(in: paths)
+        // 外部文件夹外面没有地方放
+        case .external: throw CocoaError(.fileNoSuchFile)
+        }
         var mapping: [WorkspacePath: WorkspacePath] = [:]
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
-        let permitsMove: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
+        let permitsMove: @Sendable () -> Bool = { permit?.isCurrent != false }
 
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
@@ -690,7 +650,7 @@ extension WorkspaceStore {
                     try await downloadingLateArrivals(in: path) {
                         try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
                     }
-                    mapping[path] = WorkspacePath(.local, [targetName])
+                    mapping[path] = WorkspacePath(section, [targetName])
                 } catch {
                     failure = error
                     break

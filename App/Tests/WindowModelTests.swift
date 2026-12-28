@@ -143,6 +143,52 @@ final class WindowModelTests: XCTestCase {
         XCTAssertFalse(app.store.isFile(doc))
     }
 
+    /// 在根目录的散文稿上「在此处粘贴」：拷贝的、剪切的都落在那一节的根目录，重名的取一个不重的，不问；另一节的根目录不动。
+    func testPastingIntoARootLandsInThatRoot() async throws {
+        let app = try launchWithICloud(try makeEnvironment())
+        for (section, other) in [(WorkspaceScope.local, WorkspaceScope.iCloud), (.iCloud, .local)] {
+            let root = WorkspacePath(section), before = app.store.rootLooseFiles(in: other)
+            let doc = try await app.store.createDocument(in: folder, named: "甲"), box = try await app.store.createFolder(in: folder, named: "夹")
+            _ = try await app.store.createDocument(in: box, named: "里面")
+
+            app.win.setFileClipboard(.copy, path: doc)
+            app.win.pasteFileTreeItem(intoFolder: root)
+            try await waitUntil { app.store.isFile(root.appending("甲.md")) }
+            XCTAssertTrue(app.store.isFile(doc), "拷贝的，原来的还在")
+
+            app.win.cutFileTreeItem(doc)
+            app.win.pasteFileTreeItem(intoFolder: root)
+            try await waitUntil { app.store.isFile(root.appending("甲 2.md")) }
+            XCTAssertFalse(app.store.isFile(doc), "剪切的，移过去了")
+
+            app.win.cutFileTreeItem(box)
+            app.win.pasteFileTreeItem(intoFolder: root)
+            try await waitUntil { app.store.isFile(root.appending("夹").appending("里面.md")) }
+            XCTAssertFalse(app.store.isFolder(box))
+
+            XCTAssertEqual(Set(app.store.rootLooseFiles(in: section)), [root.appending("甲.md"), root.appending("甲 2.md")])
+            XCTAssertEqual(app.store.rootLooseFiles(in: other), before, "另一节的根目录不动")
+            XCTAssertTrue(app.win.dialogs.all.isEmpty)
+        }
+
+        // 剪切的粘回原处没有意义；外部文件夹外面没有地方放
+        app.win.cutFileTreeItem("甲.md")
+        XCTAssertFalse(app.win.canPasteFileTreeItem(intoFolder: WorkspacePath(.local)))
+        XCTAssertTrue(app.win.canPasteFileTreeItem(intoFolder: WorkspacePath(.iCloud)))
+        XCTAssertFalse(app.win.canPasteFileTreeItem(intoFolder: WorkspacePath(.external)))
+        do {
+            _ = try await app.store.move(paths: ["甲.md"], toRootOf: .external)
+            XCTFail("外部文件夹外面没有地方放")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileNoSuchFile) }
+        XCTAssertTrue(app.store.isFile("甲.md"))
+
+        // iCloud 用不了，不能往它的根目录粘
+        let offline = launch(try makeEnvironment(), primary: false)
+        offline.win.setFileClipboard(.copy, path: try await offline.store.createDocument(in: folder, named: "甲"))
+        XCTAssertTrue(offline.win.canPasteFileTreeItem(intoFolder: WorkspacePath(.local)))
+        XCTAssertFalse(offline.win.canPasteFileTreeItem(intoFolder: WorkspacePath(.iCloud)))
+    }
+
     func testCopyRecordsClipboardAndPasteKeepsBoth() async throws {
         let app = launch(try makeEnvironment(), primary: false)
         let doc = try await app.store.createDocument(in: folder, named: "甲")
@@ -1316,7 +1362,7 @@ final class WindowModelTests: XCTestCase {
         app.win.setLocationSectionExpanded(.local, false)
         app.win.setLocationSectionExpanded(.iCloud, false)
 
-        app.win.moveToICloudRoot(paths: [doc])
+        app.win.move(paths: [doc], toRootOf: .iCloud)
         let docInICloud = WorkspacePath(.iCloud, ["甲.md"])
         try await waitUntil { app.win.currentDocument == docInICloud }
         XCTAssertTrue(app.store.isFile(docInICloud))
@@ -1324,20 +1370,20 @@ final class WindowModelTests: XCTestCase {
         XCTAssertFalse(app.win.isLocationSectionExpanded(.local))
         XCTAssertEqual(app.win.revealTarget, docInICloud)
 
-        app.win.moveToICloudRoot(paths: [toICloud])
+        app.win.move(paths: [toICloud], toRootOf: .iCloud)
         let folderInICloud = WorkspacePath(.iCloud, ["资料"])
         try await waitUntil { app.win.revealTarget == folderInICloud }
         XCTAssertTrue(app.store.isFolder(folderInICloud))
         XCTAssertTrue(app.win.expanded.contains(folderInICloud))
 
         app.win.setLocationSectionExpanded(.iCloud, false)
-        app.win.moveToLocalRoot(paths: [docInICloud])
+        app.win.move(paths: [docInICloud], toRootOf: .local)
         try await waitUntil { app.win.currentDocument == "甲.md" }
         XCTAssertTrue(app.win.isLocationSectionExpanded(.local))
         XCTAssertFalse(app.win.isLocationSectionExpanded(.iCloud))
         XCTAssertEqual(app.win.revealTarget, "甲.md")
 
-        app.win.moveToLocalRoot(paths: [toLocal])
+        app.win.move(paths: [toLocal], toRootOf: .local)
         try await waitUntil { app.win.revealTarget == "归档" }
         XCTAssertTrue(app.store.isFolder("归档"))
         XCTAssertTrue(app.win.expanded.contains("归档"))
@@ -1356,7 +1402,7 @@ final class WindowModelTests: XCTestCase {
         // 乙在磁盘上没了、文件列表还记着（还没重新扫描）：挪到它时出错，这时甲已经挪过去了
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: docB)))
 
-        app.win.moveToICloudRoot(paths: [docA, docB])
+        app.win.move(paths: [docA, docB], toRootOf: .iCloud)
         try await waitUntil { app.win.pendingErrorAlert != nil }
         let docInICloud = WorkspacePath(.iCloud, ["甲.md"])
         XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
@@ -1370,7 +1416,7 @@ final class WindowModelTests: XCTestCase {
         app.win.setLocationSectionExpanded(.iCloud, false)
         let docC = try await app.store.createDocument(in: WorkspacePath(.iCloud), named: "丙")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: docC)))
-        app.win.moveToLocalRoot(paths: [docInICloud, docC])
+        app.win.move(paths: [docInICloud, docC], toRootOf: .local)
         try await waitUntil { app.win.pendingErrorAlert != nil }
         XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
         XCTAssertEqual(app.win.currentDocument, "甲.md")

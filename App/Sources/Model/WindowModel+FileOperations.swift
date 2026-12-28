@@ -64,7 +64,7 @@ extension WindowModel {
         }
     }
 
-    /// 能不能在这个文件夹里，或者一节自己的根目录里新建、导入（长按菜单的「在此处…」「在此目录…」）。
+    /// 能不能在这个文件夹里，或者一节自己的根目录里新建、导入、粘贴（长按菜单的「在此处…」「在此目录…」）。
     func canAddItems(in folder: WorkspacePath) -> Bool {
         if folder.names.isEmpty { return folder.scope == .local || folder.isInICloud && store.isICloudContainerAvailable }
         return store.isFolder(folder) && store.url(for: folder) != nil && !store.workspaceNeedsReauth(forPath: folder)
@@ -429,68 +429,38 @@ extension WindowModel {
         setFileClipboard(.cut, path: path)
     }
 
-    /// 能不能把拷贝或剪切的项目粘贴到这个文件夹（不能粘进自己或自己的子文件夹；剪切的粘回原处没有意义）。
+    /// 能不能把拷贝或剪切的项目粘贴到这个文件夹，或者一节自己的根目录（不能粘进自己或自己的子文件夹；剪切的粘回原处没有意义）。
     func canPasteFileTreeItem(intoFolder destFolder: WorkspacePath) -> Bool {
-        guard let item = fileClipboard,
-              store.isFolder(destFolder), store.url(for: destFolder) != nil,
-              store.isFile(item.path) || store.isFolder(item.path)
+        guard let item = fileClipboard, canAddItems(in: destFolder),
+              store.isFile(item.path) || store.isFolder(item.path), !destFolder.isSameOrDescendant(of: item.path)
         else { return false }
-        if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
-        if store.isFolder(item.path), destFolder == item.path || destFolder.isDescendant(of: item.path) {
-            return false
-        }
-        if item.operation == .cut && item.path.parent == destFolder { return false }
-        return true
+        return item.operation == .copy || !store.isRootWorkspace(item.path) && item.path.container != destFolder
     }
 
-    /// 能不能把拷贝或剪切的项目粘贴到本机或 iCloud 工作区根目录（用于根目录散文稿的「在此处粘贴」）。
-    func canPasteFileTreeItem(intoRootICloud isICloud: Bool) -> Bool {
-        guard let item = fileClipboard,
-              store.isFile(item.path) || store.isFolder(item.path)
-        else { return false }
-        if isICloud && !store.isICloudContainerAvailable { return false }
-        if item.operation == .cut {
-            if store.isRootWorkspace(item.path) { return false }
-            if item.path.container == WorkspacePath(isICloud ? .iCloud : .local) { return false }
-        }
-        return true
-    }
-
-    func pasteFileTreeItem(intoRootICloud isICloud: Bool) {
-        guard let item = fileClipboard, canPasteFileTreeItem(intoRootICloud: isICloud) else { return }
-        switch item.operation {
-        case .cut:
-            clearFileClipboard()
-            if isICloud {
-                moveToICloudRoot(paths: [item.path])
-            } else {
-                moveToLocalRoot(paths: [item.path])
-            }
-        case .copy:
-            guard let url = store.url(for: item.path) else { return }
-            let destination = WorkspacePath(isICloud ? .iCloud : .local)
-            let target = Result { try store.importDestinationSnapshot(destination) }
-            run(.paste, on: [destination], failing: "粘贴失败") { [self] in
-                let target = try target.get()
-                try await prepareForTransfer(item.path, expectedURL: url)
-                let created = try await store.importItems(from: [url], into: target)
-                if let first = created.first {
-                    setLocationSectionExpanded(isICloud ? .iCloud : .local, true)
-                    revealTarget = first
-                }
-            }
-        }
-    }
-
-    /// 在此处粘贴：剪切的移过来，拷贝的拷过来；同名时都先问（替换、保留两者、跳过，作者定）。
+    /// 在此处粘贴：剪切的移过来，拷贝的拷过来。粘进文件夹，同名时都先问（替换、保留两者、跳过，作者定）；粘到根目录，重名的取一个不重的。
     func pasteFileTreeItem(intoFolder destFolder: WorkspacePath) {
         guard let item = fileClipboard, canPasteFileTreeItem(intoFolder: destFolder) else { return }
+        let isRoot = destFolder.names.isEmpty
         switch item.operation {
         case .cut:
             clearFileClipboard()
-            move(paths: [item.path], toFolder: destFolder)
+            if isRoot { move(paths: [item.path], toRootOf: destFolder.scope) } else { move(paths: [item.path], toFolder: destFolder) }
         case .copy:
-            copyItems([item.path], toFolder: destFolder, policy: .ask)
+            if isRoot { copyItem(item.path, toRootOf: destFolder.scope) } else { copyItems([item.path], toFolder: destFolder, policy: .ask) }
+        }
+    }
+
+    private func copyItem(_ path: WorkspacePath, toRootOf section: WorkspaceScope) {
+        guard let url = store.url(for: path) else { return }
+        let root = WorkspacePath(section), target = Result { try store.importDestinationSnapshot(root) }
+        run(.paste, on: [root], failing: "粘贴失败") { [self] in
+            let target = try target.get()
+            try await prepareForTransfer(path, expectedURL: url)
+            let created = try await store.importItems(from: [url], into: target)
+            if let first = created.first {
+                setLocationSectionExpanded(section, true)
+                revealTarget = first
+            }
         }
     }
 
@@ -596,55 +566,35 @@ extension WindowModel {
         presentSheet(.movePicker(MoveRequest(paths: paths)))
     }
 
-    func moveToICloudRoot(paths: [WorkspacePath]) {
+    /// 移到本地或 iCloud 工作区的根目录。
+    func move(paths: [WorkspacePath], toRootOf section: WorkspaceScope) {
+        let touchesICloud = section == .iCloud || paths.contains { $0.isInICloud }
         // 发起操作时同步绑定当前 iCloud 容器许可：即使任务还没启动前就收到换号或冻结通知，也要立即中止。
-        let cloudPermit = try? store.iCloudImportPermit()
-        run(.move, on: paths, failing: "移动失败") { [self] in
-            guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
-                  !store.isICloudFrozen, !sessions.isICloudFrozen
-            else {
-                throw FileImportIssue.iCloudUnavailable
-            }
-            do {
-                let result = try await sessions.withClosedDocuments(at: paths) {
-                    guard cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
-                          !store.isICloudFrozen, !sessions.isICloudFrozen
-                    else {
-                        throw FileImportIssue.iCloudUnavailable
-                    }
-                    return try await store.moveToICloudDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
-                }
-                applyMovedToRoot(result, in: .iCloud)
-            } catch let error as PartialFileOperationError<MoveResult> {
-                applyMovedToRoot(error.completed, in: .iCloud)
-                throw error
-            }
-        }
-    }
-
-    func moveToLocalRoot(paths: [WorkspacePath]) {
-        let touchesICloud = paths.contains { $0.isInICloud }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
+        func checkCloud() throws {
+            guard touchesICloud else { return }
+            guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation),
+                  // 会话池还冻着，不往里放。移出来的不用在这里查：`withClosedDocuments` 自己不放行
+                  section != .iCloud || !sessions.isICloudFrozen
+            else { throw FileImportIssue.iCloudUnavailable }
+        }
         run(.move, on: paths, failing: "移动失败") { [self] in
-            if touchesICloud {
-                guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
-                    throw FileImportIssue.iCloudUnavailable
-                }
-            }
+            try checkCloud()
             do {
                 let result = try await sessions.withClosedDocuments(at: paths) {
-                    try await store.moveToLocalDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
+                    try checkCloud()
+                    return try await store.move(paths: paths, toRootOf: section, cloudPermit: cloudPermit)
                 }
-                applyMovedToRoot(result, in: .local)
+                applyMovedToRoot(result, in: section)
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyMovedToRoot(error.completed, in: .local)
+                applyMovedToRoot(error.completed, in: section)
                 throw error
             }
         }
     }
 
     /// 挪到 iCloud 或本机根目录以后（挪了一半出错时是挪过去的那些）：标签页、收藏改到新路径，展开目标那一个分区，
-    /// 滚到挪过去的第一项，它是根文件夹就把它展开。两个方向只差展开哪个分区（修复重构计划 3E-5）。
+    /// 滚到挪过去的第一项，它是根文件夹就把它展开。
     private func applyMovedToRoot(_ result: MoveResult, in section: WorkspaceScope) {
         shared.publishInternalRewrites(result.mapping)
         if !result.mapping.isEmpty {

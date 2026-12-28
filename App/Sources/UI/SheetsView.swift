@@ -231,7 +231,7 @@ struct MovePickerSheet: View {
                         if canMoveToLocalRoot {
                             Button {
                                 dismiss()
-                                model.moveToLocalRoot(paths: request.paths)
+                                model.move(paths: request.paths, toRootOf: .local)
                             } label: {
                                 Label {
                                     VStack(alignment: .leading, spacing: 2) {
@@ -257,7 +257,7 @@ struct MovePickerSheet: View {
                         if canMoveToICloudRoot {
                             Button {
                                 dismiss()
-                                model.moveToICloudRoot(paths: request.paths)
+                                model.move(paths: request.paths, toRootOf: .iCloud)
                             } label: {
                                 Label {
                                     VStack(alignment: .leading, spacing: 2) {

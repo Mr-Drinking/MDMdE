@@ -287,13 +287,13 @@ final class ICloudSyncTests: XCTestCase {
 
         // 把本机文稿一键移动到 iCloud 根目录
         let localDoc = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "待上传")
-        let moved = try await store.moveToICloudDocumentsRoot(paths: [localDoc])
+        let moved = try await store.move(paths: [localDoc], toRootOf: .iCloud)
         XCTAssertEqual(moved.mapping[localDoc], "iCloud://待上传.md")
         XCTAssertTrue(store.isFile("iCloud://待上传.md"))
         XCTAssertFalse(store.isFile(localDoc))
 
         // 把 iCloud 根目录文稿移回本地根目录
-        let movedBack = try await store.moveToLocalDocumentsRoot(paths: ["iCloud://待上传.md"])
+        let movedBack = try await store.move(paths: ["iCloud://待上传.md"], toRootOf: .local)
         XCTAssertEqual(movedBack.mapping["iCloud://待上传.md"], "待上传.md")
         XCTAssertTrue(store.isRootLooseFile("待上传.md"))
         XCTAssertFalse(store.isFile("iCloud://待上传.md"))
@@ -1244,7 +1244,7 @@ final class ICloudSyncTests: XCTestCase {
         } catch is GitMoveIntoICloudNotAllowedError { }
 
         do {
-            _ = try await store.moveToICloudDocumentsRoot(paths: ["工作/我的仓库"])
+            _ = try await store.move(paths: ["工作/我的仓库"], toRootOf: .iCloud)
             XCTFail("包含 .git 的文件夹不能移入 iCloud 根目录")
         } catch is GitMoveIntoICloudNotAllowedError { }
 

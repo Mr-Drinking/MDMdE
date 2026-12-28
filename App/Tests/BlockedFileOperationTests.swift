@@ -119,9 +119,9 @@ final class BlockedFileOperationTests: XCTestCase {
             }),
             ("粘贴失败", {
                 win.setFileClipboard(.copy, path: doc)
-                win.pasteFileTreeItem(intoRootICloud: false)
+                win.pasteFileTreeItem(intoFolder: WorkspacePath(.local))
             }),
-            ("移动失败", { win.moveToLocalRoot(paths: [doc]) }),
+            ("移动失败", { win.move(paths: [doc], toRootOf: .local) }),
         ]
         for (index, entry) in entries.enumerated() {
             entry.run()

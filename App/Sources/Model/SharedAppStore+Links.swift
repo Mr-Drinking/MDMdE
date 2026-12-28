@@ -55,7 +55,7 @@ extension SharedAppStore {
         guard session.isLoaded, !session.isDetached, !session.isFrozen else { return nil }
         let path = session.logicalPath
         let report = await linkReport(on: session.currentText, at: path)
-        // 查的途中断开了、冻结了，或者它所在的文件夹换了名字、移除了：原来的名字可能已经归了别的文件夹，查到的不算
+        // 查的途中断开了、冻结了，或者它所在的文件夹换了地方、并到了别处：查到的不算
         let isInPlace = !session.isClosed && !session.isDetached && !session.isFrozen && session.logicalPath == path
         return Task.isCancelled || !isInPlace ? nil : report
     }
@@ -64,7 +64,7 @@ extension SharedAppStore {
     func linkReport(ofUnopened path: WorkspacePath) async -> LinkCheck.Report? {
         guard let url = store.url(for: path), let text = await store.loadText(at: path) else { return nil }
         let report = await linkReport(on: text, at: path)
-        // 同上：途中这个路径归了别的文件，查到的不算
+        // 同上：途中这个路径上换了一个文件，查到的不算
         return Task.isCancelled || store.url(for: path) != url ? nil : report
     }
 
@@ -97,20 +97,13 @@ extension SharedAppStore {
     /// 索引没齐的几处（`WorkspaceStore.unlistedStages`），还没扫到的文稿不在里面。
     func findBacklinks(to target: WorkspacePath, _ update: (Backlinks.Report) -> Void) async {
         let files = store.files
-        // 看的时候文件夹可能换了名字
-        let names = store.folderNames()
         let texts = documentTexts(of: Backlinks.candidates(for: target, in: files))
         let reports = Backlinks.reports(
             for: target, in: texts.sources, files: files, folders: store.folders, names: store.externalNames, patience: linkCheckLimit, reading: texts.read
         ) { [linkAnalyzer] text in await linkAnalyzer.analysis(of: text) }
         for await report in reports {
             guard !Task.isCancelled else { return }
-            update(.init(
-                links: report.links.compactMap { link in
-                    store.listedPath(link.path, since: names).map { .init(path: $0, link: link.link, excerpt: link.excerpt) }
-                },
-                unread: report.unread + texts.skipped
-            ))
+            update(.init(links: report.links, unread: report.unread + texts.skipped))
         }
     }
 

@@ -146,7 +146,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         env.defaults.markAsSyncing(with: kv)
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         // 「最近项目」照旧会清：拿它看容器接好以后的那一步跑完了没有
-        env.defaults.set(["iCloud://笔记/不在了.md"], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set(["iCloud://笔记/不在了.md"], forKey: "mdmde_recentDocuments_v2")
 
         let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.localDocs, initialICloudState: .loading)
         let iCloudSync = ICloudSyncService(
@@ -301,7 +301,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
 
     /// 重开 App：开关存着开，同一份偏好和容器再建一台设备，等容器接好以后的处理做完（「最近项目」里那一条不存在的被清掉）。
     private func relaunch(env: Env, container: ContainerBox) async throws -> DriveDevice {
-        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v2")
         let device = makeDriveDevice(env: env, container: container, initialState: .loading)
         XCTAssertEqual(device.shared.recent, [Self.missingRecent], "连接中留着，接好以后才清")
         try await waitUntil { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
@@ -451,7 +451,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
     func testAutoConnectedContainerIsNeitherAskedNorSeeded() async throws {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
-        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v2")
         let device = makeDriveDevice(
             env: env,
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
@@ -477,7 +477,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let env = try makeEnv()
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         let container = ContainerBox(env.iCloudDocs.deletingLastPathComponent())
-        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v2")
         let device = makeDriveDevice(env: env, container: container, initialState: .loading)
         try await waitUntil { device.shared.recent.isEmpty && device.store.isICloudContainerAvailable }
         XCTAssertFalse(device.shared.isAskingAboutICloudDefaultFolder)
@@ -591,7 +591,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v2")
         let device = makeDriveDevice(
             env: env,
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),
@@ -664,7 +664,7 @@ final class SharedAppStoreCloudStateTests: XCTestCase {
         let env = try makeEnv()
         try write("# 已有\n", to: "已有.md", in: env.iCloudDocs)
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([Self.missingRecent.address], forKey: "mdmde_recentDocuments_v2")
         let device = makeDriveDevice(
             env: env,
             container: ContainerBox(env.iCloudDocs.deletingLastPathComponent()),

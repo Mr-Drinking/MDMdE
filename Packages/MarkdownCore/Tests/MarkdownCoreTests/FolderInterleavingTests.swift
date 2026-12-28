@@ -6,14 +6,14 @@ import Foundation
 import XCTest
 @testable import MarkdownCore
 
-/// 外部文件夹换名字的时候，保存、关页、冲突处理、另存、贴图、移除（中途也可能取消）都可能还在途中，外面同时改名、改文件、拔插盘。
-/// `WorkspaceRenameTests.testRandomRenames` 每一步都等做完，这里不等。每组让进程没两次（途中一次、收尾一次），只凭磁盘和备份重开。
-/// 重放：`MDMDE_RENAME_INTERLEAVING_SEED`，加量：`MDMDE_RENAME_INTERLEAVING_SEQUENCES`。
+/// 外部文件夹换了地方、两行并成一行的时候，保存、关页、冲突处理、另存、贴图、移除（中途也可能取消）都可能还在途中，外面同时改名、改文件、拔插盘。
+/// `FolderRelocationTests.testRandomRelocations` 每一步都等做完，这里不等。每组让进程没两次（途中一次、收尾一次），只凭磁盘和备份重开。
+/// 重放：`MDMDE_FOLDER_INTERLEAVING_SEED`，加量：`MDMDE_FOLDER_INTERLEAVING_SEQUENCES`。
 @available(macOS 15, iOS 18, *)
 @MainActor
-final class RenameInterleavingTests: XCTestCase {
+final class FolderInterleavingTests: XCTestCase {
     func testRandomInterleavings() async throws {
-        for seed in SequenceRun.seeds("RENAME_INTERLEAVING") {
+        for seed in SequenceRun.seeds("FOLDER_INTERLEAVING") {
             let simulation = Simulation(seed: seed)
             if let violation = await simulation.run() { return XCTFail(simulation.log.failure(violation)) }
         }
@@ -39,7 +39,7 @@ private final class World {
     /// 一个标签页。
     final class Page {
         let session: Session
-        /// 属于哪个文件夹，那个文件夹移除以后为空。
+        /// 在哪个文件夹那一行里，并过去以后是留下的那一行，移除以后为空。
         var folder: Int?
         /// 打开的是谁的文件。
         var owner: String
@@ -62,9 +62,9 @@ private final class World {
         var address: String
         /// 列表记着的目录：外面改名以后还是旧的，重选、按书签接回来才跟上。
         var listed: String
-        /// 重名加序号以前的名字，只在重选的那一下取。
-        var base = "资料"
         var isMounted = true
+        /// 并进来过的文件夹：它们的稿看到哪儿，也跟到了这一行里。
+        var absorbed: Set<Int> = []
     }
 
     let clock = ManualSessionClock()
@@ -75,9 +75,11 @@ private final class World {
     private(set) var pool: SessionPool<Session>!
     private(set) var snapshots: [WorkspacePath: SavedViewportSnapshot] = [:]
     var folders = (0..<3).map { Folder(id: $0, address: "/外/\($0)/资料", listed: "/外/\($0)/资料") }
-    /// 列表里现在的名字，和会话、标签页跟到了哪一次的名字。中间隔着一段，和 App 里一样。
-    private(set) var names: [Int: WorkspacePath] = [:]
+    /// 列表里现在有哪几行，和会话、标签页跟到了哪一次的。中间隔着一段。
+    private(set) var rows: [Int: WorkspacePath] = [:]
     private(set) var followed: [Int: WorkspacePath] = [:]
+    /// 并掉了、会话还没跟上的：没有了的那一行 → 留下的。
+    private var merged: [WorkspacePath: WorkspacePath] = [:]
     /// 地址上现在是谁的文件。
     var owners: [String: String] = [:]
     private(set) var pages: [Page] = []
@@ -85,14 +87,15 @@ private final class World {
     private(set) var writers: [Int: Page] = [:]
     private let channel = FileChangeChannel()
 
-    init() {
+    init(using random: inout SeededGenerator) {
         files = MemoryFileSystem(clock: clock)
         list = MemoryFolders(files: files)
         for folder in folders {
             for name in ["稿.md", "注.md"] { install("\(folder.id):原文\n", at: folder.address + "/" + name, owner: "\(folder.id)") }
+            rows[folder.id] = WorkspacePath(externalFolder: UUID(using: &random))
         }
         relist(publishes: false)
-        followed = names
+        followed = rows
         makePool()
     }
 
@@ -122,15 +125,9 @@ private final class World {
 
     /// 列表换上新的一份，会话还没跟。
     func relist(publishes: Bool = true) {
-        var used: Set<String> = []
-        names = [:]
         list.roots = [:]
-        for folder in folders where folder.isMounted {
-            var name = folder.base, suffix = 2
-            while used.contains(name) { name = "\(folder.base) \(suffix)"; suffix += 1 }
-            used.insert(name)
-            names[folder.id] = "External://\(name)"
-            list.roots["External://\(name)"] = folder.listed
+        for folder in folders {
+            if folder.isMounted, let row = rows[folder.id] { list.roots[row] = folder.listed } else { rows[folder.id] = nil }
         }
         for page in pages {
             let folder = folders.first { $0.id == page.folder && $0.isMounted }
@@ -139,29 +136,45 @@ private final class World {
         if publishes { rescan() }
     }
 
-    /// 会话跟上列表：没有了的按删除处理，换了名的一次改完。
-    func followNames() {
-        let old = followed
-        followed = names
-        for name in old.filter({ names[$0.key] == nil }).values.sorted() {
-            let change = FileChange(path: name, kind: .deleted, isDirectory: true, operationID: UUID())
+    /// 会话跟上列表：移除了的按删除处理，并掉的跟到留下的那一行。
+    func follow() {
+        let removed = followed.filter { rows[$0.key] == nil && merged[$0.value] == nil }.values.sorted()
+        followed = rows
+        for row in removed {
+            let change = FileChange(path: row, kind: .deleted, isDirectory: true, operationID: UUID())
             channel.publish(FileChangeBatch(changes: [change]))
         }
-        let renamed = Dictionary(uniqueKeysWithValues: old.compactMap { id, name in
-            names[id].flatMap { $0 == name ? nil : (name, $0) }
-        })
-        pool.externalFoldersDidChange(renamed: renamed)
-        if !renamed.isEmpty { channel.publish(FileChangeBatch(internalRewrites: renamed)) }
+        pool.externalFoldersDidChange(merged: merged)
+        if !merged.isEmpty { channel.publish(FileChangeBatch(internalRewrites: merged, mergesIntoExisting: true)) }
+        merged = [:]
     }
 
-    func noteMounted(_ id: Int) { followed[id] = names[id] }
+    /// 再挂上的是新的一行，认不得以前的。
+    func mount(_ index: Int, as row: WorkspacePath) {
+        folders[index].isMounted = true
+        folders[index].listed = folders[index].address
+        folders[index].absorbed = []
+        rows[folders[index].id] = row
+        relist()
+        follow()
+    }
+
+    /// 替 `index` 那一行重新授权，选中了 `other`。
+    func merge(_ index: Int, into other: Int) {
+        guard let row = rows[folders[index].id], let target = rows[folders[other].id] else { return }
+        merged[row] = target
+        folders[index].isMounted = false
+        folders[other].absorbed.formUnion(folders[index].absorbed.union([folders[index].id]))
+        for page in pages where page.folder == folders[index].id { page.folder = folders[other].id }
+        relist()
+    }
 
     func rescan(removing paths: [WorkspacePath] = []) {
         channel.publish(FileChangeBatch(changes: paths.map { FileChange(path: $0, kind: .deleted) }, isRescan: true))
     }
 
     func open(_ name: String, in id: Int) {
-        guard let folder = names[id], followed[id] == folder, let url = list.url(for: folder.appending(name)) else { return }
+        guard let folder = rows[id], followed[id] == folder, let url = list.url(for: folder.appending(name)) else { return }
         let path = folder.appending(name)
         var created: MemoryDocument?
         let session = pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
@@ -201,13 +214,13 @@ private final class World {
 @MainActor
 private final class Simulation {
     private enum Action {
-        case renameOutside, pickAgain, foundAgain, remove, stopRemoving, mountAgain, newcomer, unplug, plugIn, editOutside, replaceOutside
+        case renameOutside, relocate, merge, remove, stopRemoving, mountAgain, newcomer, unplug, plugIn, editOutside, replaceOutside
         case open, type, attach, save, saveCopy, close, resolveConflict, hold, release, wait
     }
 
     let log: SequenceRun
     private var random: SeededGenerator
-    private let world = World()
+    private let world: World
     private let actions: [Action]
     private var tasks: [Task<Void, Never>] = []
     /// 每一次移除。用户点了「取消」、停住了的，不能又移除掉。
@@ -217,7 +230,7 @@ private final class Simulation {
         init(_ folder: Int) { self.folder = folder }
     }
     private var removals: [Removal] = []
-    /// 列表已经换上，会话还没跟着换名。
+    /// 列表已经换上，会话还没跟上。
     private var isRelisting = false
     private var checkedWrites = 0, checkedCopies = 0
     private var copied: Set<String> = []
@@ -225,14 +238,15 @@ private final class Simulation {
 
     init(seed: UInt64) {
         random = SeededGenerator(seed: seed)
-        log = SequenceRun(seed: seed, verbose: SequenceRun.seeds("RENAME_INTERLEAVING").count == 1)
+        log = SequenceRun(seed: seed, verbose: SequenceRun.seeds("FOLDER_INTERLEAVING").count == 1)
         var weights: [(Action, Int)] = [
-            (.renameOutside, 3), (.pickAgain, 3), (.foundAgain, 2), (.remove, 1), (.stopRemoving, 1), (.mountAgain, 1), (.newcomer, 1), (.editOutside, 1), (.replaceOutside, 1),
+            (.renameOutside, 3), (.relocate, 5), (.merge, 1), (.remove, 1), (.stopRemoving, 1), (.mountAgain, 2), (.newcomer, 1), (.editOutside, 1), (.replaceOutside, 1),
             (.open, 2), (.type, 4), (.attach, 1), (.save, 2), (.saveCopy, 1), (.close, 2), (.resolveConflict, 1),
             (.hold, 1), (.release, 1), (.wait, 1),
         ]
         // 一半的序列里，文件夹在随时会拔掉的盘上
         if Bool.random(using: &random) { weights += [(.unplug, 2), (.plugIn, 1)] }
+        world = World(using: &random)
         actions = weights.flatMap { Array(repeating: $0, count: $1) }
     }
 
@@ -268,7 +282,7 @@ private final class Simulation {
         switch action {
         case .renameOutside:
             // 有改名的，也有挪了地方、名字还一样的
-            let target = "/外/\(folder.id)/" + ["资料", "文集", "笔记", "资料\(number)", "挪\(number)/资料", "挪\(number)/\(folder.base)"].randomElement(using: &random)!
+            let target = "/外/\(folder.id)/" + ["资料", "文集", "资料\(number)", "挪\(number)/资料"].randomElement(using: &random)!
             guard target != folder.address, world.list.unplugged.isDisjoint(with: [folder.address, target]),
                   world.files.allURLs(under: URL(fileURLWithPath: target)).isEmpty else { return }
             // 移动通知有当场到的、晚到的、到两次的，也有不来的；还有系统根本不知道挪了的
@@ -277,17 +291,23 @@ private final class Simulation {
             world.files.deliveryDelays = delays
             world.moveFolder(index, to: target, isNoticed: isNoticed)
             world.files.deliveryDelays = []
-        case .pickAgain, .foundAgain:
-            guard folder.isMounted, !isRelisting, action == .pickAgain || folder.listed != folder.address else { return }
+        case .relocate, .merge:
+            guard folder.isMounted, !isRelisting else { return }
             let gap = [0, 0, 3, 12].randomElement(using: &random)!
-            log.record("\(action == .pickAgain ? "重选" : "按书签接回")\(folder.id)（\(folder.address)），隔\(gap)会话才跟上")
-            world.folders[index].listed = folder.address
-            if action == .pickAgain { world.folders[index].base = (folder.address as NSString).lastPathComponent }
-            world.relist()
+            if action == .merge {
+                let others = world.folders.indices.filter { $0 != index && world.folders[$0].isMounted }
+                guard let other = others.randomElement(using: &random) else { return }
+                log.record("\(folder.id)并进\(world.folders[other].id)，隔\(gap)会话才跟上")
+                world.merge(index, into: other)
+            } else {
+                log.record("重选\(folder.id)，或者按书签接回来（\(folder.address)），隔\(gap)会话才跟上")
+                world.folders[index].listed = folder.address
+                world.relist()
+            }
             isRelisting = true
             await breathe(gap)
             if gap > 4 { await world.clock.advance(by: gap * 10, waiting: false) }
-            world.followNames()
+            world.follow()
             isRelisting = false
         case .remove: remove(index)
         case .stopRemoving:
@@ -297,13 +317,7 @@ private final class Simulation {
         case .mountAgain:
             guard !folder.isMounted, !isRelisting else { return }
             log.record("再挂上\(folder.id)")
-            world.folders[index].isMounted = true
-            world.folders[index].listed = folder.address
-            world.folders[index].base = (folder.address as NSString).lastPathComponent
-            world.relist()
-            // 排回原来的位置会让后面的让出名字：一样要换名
-            world.noteMounted(folder.id)
-            world.followNames()
+            world.mount(index, as: WorkspacePath(externalFolder: UUID(using: &random)))
         case .newcomer:
             let path = folder.listed + "/稿.md"
             guard folder.address != folder.listed, !world.files.fileExists(at: URL(fileURLWithPath: path)) else { return }
@@ -314,10 +328,10 @@ private final class Simulation {
             for page in world.pages where !page.session.isDetached && !page.session.backing.isWriteLockedPermanently
                 && page.session.originalURL.path == path { page.owner = owner }
         case .unplug:
-            guard folder.isMounted, folder.address == folder.listed, let name = world.followed[folder.id], !isRelisting,
+            guard folder.isMounted, folder.address == folder.listed, let row = world.followed[folder.id], !isRelisting,
                   world.list.unplugged.insert(folder.listed).inserted else { return }
             log.record("拔掉\(folder.id)的盘")
-            world.rescan(removing: ["稿.md", "注.md"].map(name.appending))
+            world.rescan(removing: ["稿.md", "注.md"].map(row.appending))
         case .plugIn:
             guard let root = world.list.unplugged.sorted().randomElement(using: &random) else { return }
             log.record("插回\(root)")
@@ -393,15 +407,15 @@ private final class Simulation {
 
     private func remove(_ index: Int) {
         let folder = world.folders[index]
-        guard folder.isMounted, world.folders.filter(\.isMounted).count > 1, let name = world.followed[folder.id] else { return }
-        log.record("移除\(folder.id)（\(name)）")
+        guard folder.isMounted, world.folders.filter(\.isMounted).count > 1, let row = world.followed[folder.id] else { return }
+        log.record("移除\(folder.id)")
         let removal = Removal(folder.id)
         removals.append(removal)
         tasks.append(removal.operation.start { [self] in
             do {
-                try await world.pool.withClosedDocuments(at: [name]) {
-                    // 等着关稿的时候名字可能给了别的文件夹。App 按点「移除」那一刻的那一行认，这里就算没做成
-                    guard world.names[folder.id] == name, world.folders[index].isMounted else { throw CancellationError() }
+                try await world.pool.withClosedDocuments(at: [row]) {
+                    // 等着关稿的时候它可能并进了别处、移除了又挂上
+                    guard world.rows[folder.id] == row, world.folders[index].isMounted else { throw CancellationError() }
                     guard removal.operation.enter() else { throw CancellationError() }
                     defer { removal.operation.leave(changed: true) }
                     world.folders[index].isMounted = false
@@ -411,7 +425,7 @@ private final class Simulation {
                     isRelisting = true
                     await breathe(3)
                 }
-                world.followNames()
+                world.follow()
                 isRelisting = false
                 log.record("  移除\(folder.id)做完")
             } catch { log.record("  移除\(folder.id)没做成：\(error.localizedDescription)") }
@@ -498,16 +512,17 @@ private final class Simulation {
             }
             guard !session.isClosed else { continue }
             if session.isDetached, !page.isDisturbed { return "\(describe(page))的原件好好的，却断开了" }
-            if !isRelisting, let name = page.folder.flatMap({ world.followed[$0] }), path.root != name {
-                return "文件夹叫\(name)，它的会话还叫\(path)"
+            if !isRelisting, let row = page.folder.flatMap({ world.followed[$0] }), path.root != row {
+                return "\(describe(page))不在自己那一行\(row)里"
             }
             if world.pool.existingSession(for: path) === session,
                session.isDetached || session.isFrozen || session.isPendingExternalMoveDetach { return "断开的\(path)占着路径" }
         }
         guard !isRelisting else { return nil }
         for (path, snapshot) in world.snapshots where snapshot.caretOffset != 0 {
-            let folder = world.followed.first { $0.value == path.root }?.key
-            if let folder, snapshot.caretOffset / 100 != folder { return "\(path)记着文件夹\(snapshot.caretOffset / 100)的光标位置" }
+            guard let folder = world.folders.first(where: { world.followed[$0.id] == path.root }) else { continue }
+            let owner = snapshot.caretOffset / 100
+            if owner != folder.id, !folder.absorbed.contains(owner) { return "\(path)记着文件夹\(owner)的光标位置" }
         }
         return nil
     }
@@ -551,17 +566,17 @@ private final class Simulation {
             guard let draft = world.disk.drafts[session.id], draft.text == session.currentText else { return "\(describe(page))没存的字不在备份里" }
             if draft.detached != session.isDetached, !session.isCheckingExternalRemoval { return "\(path)断开\(session.isDetached)，备份记着\(draft.detached)" }
         }
-        if let name = world.names.values.sorted().first(where: { world.pool.isBusy($0, includingAncestors: true) }) { return "\(name)一直忙" }
+        if let row = world.rows.values.sorted().first(where: { world.pool.isBusy($0, includingAncestors: true) }) { return "\(row)一直忙" }
         let alive = Set(world.pages.filter { !$0.session.isClosed }.map(\.session.id))
         if let left = world.disk.drafts.first(where: { !alive.contains($0.key) })?.value { return "会话已经关了，备份还在：\(left.logicalPath)“\(left.text)”" }
         return nil
     }
 
-    /// 此刻进程没了，重开：每份备份都记着文件夹现在的名字，都原样回来，不占别人的路径，不往别处写。
+    /// 此刻进程没了，重开：每份备份都记着现在的那一行，都原样回来，不占别人的路径，不往别处写。
     private func relaunched() async -> String? {
         for page in world.pages where !page.session.isClosed && page.folder != nil && page.session.hasUnkeptChanges {
             let path = page.session.logicalPath
-            if let draft = world.disk.drafts[page.session.id], draft.logicalPath != path { return "备份记着\(draft.logicalPath)，会话叫\(path)" }
+            if let draft = world.disk.drafts[page.session.id], draft.logicalPath != path { return "备份记着\(draft.logicalPath)，会话在\(path)" }
         }
         let next = World(relaunching: world)
         var restored: [(draft: SessionBackup, session: World.Session, document: MemoryDocument)] = []

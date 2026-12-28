@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
+import MarkdownCore
 import XCTest
 @testable import MDMdE
 
@@ -189,6 +190,27 @@ struct FolderEnvironment {
     let documents: URL
     let defaults: MemoryDefaults
     let ledger = FolderAccessLedger()
+}
+
+extension WorkspaceStore {
+    /// 列表里各个外部文件夹叫什么，按先后。是哪一个看编号、路径。
+    var externalFolderNames: [String] { workspaces.filter(\.isExternalBookmark).map(\.displayName) }
+
+    /// 从现在起报给上层的：移除了哪些，哪些并到了哪里。只给没有接共享层的用。
+    func recordExternalFolderChanges() -> ExternalFolderChangeLog {
+        let log = ExternalFolderChangeLog()
+        onIndexApplied = { changes in
+            log.removed += changes.removed
+            log.merged.merge(changes.merged) { $1 }
+        }
+        return log
+    }
+}
+
+@MainActor
+final class ExternalFolderChangeLog {
+    fileprivate(set) var removed: [WorkspacePath] = []
+    fileprivate(set) var merged: [WorkspacePath: WorkspacePath] = [:]
 }
 
 extension XCTestCase {

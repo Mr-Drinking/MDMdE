@@ -31,17 +31,17 @@ open class DocumentSessionCore {
         backUpNow()
     }
 
-    /// 所在的外部文件夹在列表里换了名字，跟着换。
+    /// 所在的外部文件夹并到了别处，跟过去。
     public func updateLogicalPath(_ newPath: WorkspacePath) {
         logicalPath = newPath
         isMarkdown = newPath.isMarkdown
         backing.isMarkdown = newPath.isMarkdown
-        // 断开的旧页只换名字：原址上后来可能是别人的文件，备份记着的原件不能重取。
+        // 断开的旧页只换路径：原址上后来可能是别人的文件，备份记着的原件不能重取。
         if !isDetached { backupOrigin = currentOrigin?() }
         backUpNow()
     }
 
-    /// 已经核准关闭、系统文稿还没关完的：只换名字，不再写备份。
+    /// 已经核准关闭、系统文稿还没关完的：只换路径，不再写备份。
     func followClosedPath(_ newPath: WorkspacePath) { logicalPath = newPath }
 
     /// 这个会话打开的是不是 `url` 那个文件（会话池用：同一个逻辑路径后来指向了别的原件时，旧会话不能借出去）。
@@ -803,7 +803,7 @@ open class DocumentSessionCore {
         }
         loadEditors(activeText, snapshot: pendingSnapshot)
         textRevision += 1
-        // 恢复途中所在的外部文件夹换了名字，那时还不能写备份，这里补上
+        // 恢复途中所在的外部文件夹并到了别处，那时还不能写备份，这里补上
         if draft.logicalPath != logicalPath { backUpNow() }
     }
 
@@ -877,7 +877,7 @@ open class DocumentSessionCore {
         if backupImmediately { backUpNow() }
     }
 
-    /// 已收到真实外部移动、还没核对完的，当场落定为断开。冻结、所在的外部文件夹换名字时用：
+    /// 已收到真实外部移动、还没核对完的，当场落定为断开。冻结、所在的外部文件夹换了地方时用：
     /// 接着等核对的话，页面会一直锁着、没有横幅，要到下一次巡检才有结论。返回有没有断开。
     @discardableResult
     func detachIfMoved() -> Bool {

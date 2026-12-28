@@ -70,10 +70,14 @@ public struct ShownPath: Hashable, Sendable {
     func isListed(before other: ShownPath) -> Bool { ListingOrder(self).isBefore(ListingOrder(other)) }
 }
 
-/// 列着的外部文件夹各叫什么。路径的头一级认的是哪一个文件夹，名字另查，都查这一份。
+/// 列着的外部文件夹各叫什么。路径的头一级是编号，认的是哪一个文件夹；名字另查，都查这一份。
+/// 编号绝不能给人看，更不能写进用户的文稿：别的设备、以后重新挂上的都认不得它，写进去就救不回来。
 ///
 /// 是一个值，要用的时候从工作区取现在的（App 的 `WorkspaceStore.externalNames`）。收它的参数不给默认值：漏传了，外部文件夹会悄悄当成没有打开。
 public struct ExternalFolderNames: Hashable, Sendable {
+    /// 不在表里的叫什么：移除了的文件夹，还开着没存的旧页。
+    static let unlistedName = "未打开的文件夹"
+
     /// 路径的头一级 → 名字。
     private let names: [String: String]
     /// 反过来，另有一份不分大小写的。名字不分大小写也不重（`ExternalFolderNaming.unique`）。
@@ -86,10 +90,10 @@ public struct ExternalFolderNames: Hashable, Sendable {
         foldedRoots = Dictionary(names.map { (PathIdentity.canonicalKey(for: $0.value), $0.key) }) { first, _ in first }
     }
 
-    /// 写给人看是什么样。
+    /// 写给人看是什么样。没有列着的外部文件夹说「未打开的文件夹」。
     public func shown(_ path: WorkspacePath) -> ShownPath {
         guard path.isExternal, let root = path.names.first else { return ShownPath(path.scope, path.names) }
-        return ShownPath(.external, [names[root] ?? root] + path.names.dropFirst())
+        return ShownPath(.external, [names[root] ?? Self.unlistedName] + path.names.dropFirst())
     }
 
     /// 写着的这一条说的是哪个文件、文件夹。外部文件夹的名字要一字不差，没有列着这个名字的为空。里面的各级不管有没有。

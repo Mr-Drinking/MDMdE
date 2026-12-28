@@ -157,7 +157,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(store.isFile("iCloud://草稿.md"))
 
         // 写全的路径：本地工作区为 Local://，iCloud工作区为 iCloud://，外部文件夹为 External://
-        XCTAssertEqual([localDiary, iCloudDiary, mountedExternal].map(\.path.address), ["Local://日记", "iCloud://日记", "External://ExternalRepo"])
+        XCTAssertEqual([localDiary, iCloudDiary, mountedExternal].map { store.shown($0.path).address }, ["Local://日记", "iCloud://日记", "External://ExternalRepo"])
 
         // 地址栏的胶囊显示从根文件夹里面写起的，点进去编辑显示写全的
         let shared = SharedAppStore(store: store, defaults: env.defaults)
@@ -179,8 +179,8 @@ final class ICloudSyncTests: XCTestCase {
 
         // 界面上写的原样输入就是那一篇；写了开头的只搜那一处，不写的都搜；旧写法不认
         for path in ["iCloud://日记/今天.md", "iCloud://草稿.md", "代码/README.md", "\(mountedExternal.path)/GUIDE.md"] as [WorkspacePath] {
-            XCTAssertEqual(win.resolvePath(path.address), .document(path))
-            XCTAssertEqual(win.resolvePath(path.inner), .document(path))
+            XCTAssertEqual(win.resolvePath(store.shown(path).address), .document(path))
+            XCTAssertEqual(win.resolvePath(store.shown(path).inner), .document(path))
         }
         XCTAssertEqual(Set(win.searchFiles("iCloud://")), store.files.filter(\.isInICloud))
         XCTAssertEqual(win.searchFiles("External://guide"), ["\(mountedExternal.path)/GUIDE.md"])
@@ -605,7 +605,7 @@ final class ICloudSyncTests: XCTestCase {
     func testPendingICloudLoadKeepsFavoritesAndRecentDimmedWhenICloudUnavailable() async throws {
         let env = try makeIsolatedDirectories()
         env.defaults.saveFavorites(["iCloud://随笔/草稿.md"])
-        env.defaults.set(["iCloud://随笔/草稿.md"], forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set(["iCloud://随笔/草稿.md"], forKey: "mdmde_recentDocuments_v2")
         // 用过iCloud云盘的设备才会有这些记录；从没开过的不冻结（`testNeverUsedICloudIsNotFrozenAndStillAutoEnables`）
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
 

@@ -26,8 +26,6 @@ final class FileActivity: Identifiable {
     let kind: Kind
     /// 要改的项目。新建、导入、粘贴还没有自己的行，是目标文件夹。
     let rows: [Row]
-    /// 发起时各外部文件夹的名字：等的时候名字变了，转圈跟着那一行走。
-    let names: FolderNames
     /// 现在取消还来不来得及。正在改磁盘的那一步停不下来。
     private(set) var canCancel = true
 
@@ -36,10 +34,9 @@ final class FileActivity: Identifiable {
         Task { @MainActor in self?.update() }
     }
 
-    fileprivate init(_ kind: Kind, rows: [Row], names: FolderNames) {
+    fileprivate init(_ kind: Kind, rows: [Row]) {
         self.kind = kind
         self.rows = rows
-        self.names = names
     }
 
     private func update() {
@@ -58,10 +55,8 @@ final class FileActivities {
     init(delay: Duration = .milliseconds(500)) { self.delay = delay }
 
     @discardableResult
-    func start(
-        _ kind: FileActivity.Kind, on rows: [FileActivity.Row], names: FolderNames, _ work: @escaping @MainActor () async -> Void
-    ) -> FileActivity {
-        let activity = FileActivity(kind, rows: rows, names: names)
+    func start(_ kind: FileActivity.Kind, on rows: [FileActivity.Row], _ work: @escaping @MainActor () async -> Void) -> FileActivity {
+        let activity = FileActivity(kind, rows: rows)
         let appearing = Task { [weak self, delay] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, !activity.operation.isCancelled else { return }

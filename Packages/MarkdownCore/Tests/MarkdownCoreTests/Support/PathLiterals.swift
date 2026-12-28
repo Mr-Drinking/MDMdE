@@ -11,7 +11,10 @@ import Foundation
 /// 外部文件夹写的是名字，路径的头一级换成由名字算出来的编号：和名字一点不像，漏查了名字表当场就对不上。
 /// 同一个名字总是同一个编号，要测编号有没有被重用的，自己给真随机的。
 enum TestFolderID {
-    static func of(_ name: String) -> String { PathIdentity.nfc(name).utf8.map { String(format: "%02X", $0) }.joined() }
+    static func of(_ name: String) -> String {
+        // 接着写随机编号的路径，头一级已经是编号
+        UUID(uuidString: name) == nil ? PathIdentity.nfc(name).utf8.map { String(format: "%02X", $0) }.joined() : name
+    }
 
     /// 不是上面算出来的为 nil。
     static func name(of id: String) -> String? {

@@ -172,6 +172,18 @@ final class DocumentLineNumbersTests: XCTestCase {
         XCTAssertEqual(records.byPath, ["丙.md": 2])
     }
 
+    /// 两行外部文件夹并成一行：没有了的那一行里记着的跟过去，留下的那一行里自己记过的一条不动。移动不一样，目标那里剩下的是以前别的文稿的。
+    func testRecordsOfTheSurvivingFolderStayOnAMerge() {
+        let saved: [WorkspacePath: Int] = ["External://甲/稿.md": 1, "External://甲/只有甲.md": 2, "External://乙/稿.md": 3, "External://乙/只有乙.md": 4]
+        var records = PathRecords(saved)
+        XCTAssertTrue(records.follow(["External://甲": "External://乙"], mergesIntoExisting: true))
+        XCTAssertEqual(records.byPath, ["External://乙/稿.md": 3, "External://乙/只有甲.md": 2, "External://乙/只有乙.md": 4])
+        XCTAssertFalse(records.follow(["External://甲": "External://乙"], mergesIntoExisting: true), "再来一次什么都不动")
+        records = PathRecords(saved)
+        XCTAssertTrue(records.follow(["External://甲": "External://乙"]))
+        XCTAssertEqual(records.byPath, ["External://乙/稿.md": 1, "External://乙/只有甲.md": 2])
+    }
+
     /// NFC、NFD是同一篇，存的是最后一次的写法。
     func testRecordsTreatUnicodeSpellingsAsOneDocument() throws {
         let composed: WorkspacePath = "caf\u{E9}.md", decomposed: WorkspacePath = "cafe\u{301}.md"

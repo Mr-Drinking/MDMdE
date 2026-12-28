@@ -33,7 +33,7 @@ nonisolated struct ScannedPart: Equatable, Sendable {
     /// 一个根文件夹。
     struct Root: Equatable, Sendable {
         /// 在列表里是哪一个，里面的路径都从它往下接。
-        var path: WorkspacePath
+        let path: WorkspacePath
         let url: URL
         /// 用来认是不是和别的根文件夹指着同一处。
         let place: FolderPlace
@@ -54,14 +54,6 @@ nonisolated struct ScannedPart: Equatable, Sendable {
     /// 文件在实时元数据里的键（规范化的磁盘路径）。扫描时在后台算好，
     /// 免得文件树每一行渲染的时候在主线程调 `resolvingSymlinksInPath()`。
     var metadataKeys: [WorkspacePath: String] = [:]
-
-    /// 外部文件夹在列表里换了名字。
-    mutating func rename(to path: WorkspacePath) {
-        guard let root = roots.first, !root.path.isSpelledLike(path) else { return }
-        index = index.renamed(from: root.path, to: path)
-        unlisted = Set(unlisted.map { $0.rewritten(from: root.path, to: path) ?? $0 })
-        roots[0].path = path
-    }
 
     /// 这条路径在列不出来的地方里面。
     func isUnlisted(_ path: WorkspacePath) -> Bool {
@@ -107,7 +99,7 @@ extension WorkspaceStore {
         // 只和本机的比：别处有同名的不撞
         var used = reservedRootFolderNames.union(folders.first == builtIn ? [defaultWorkspaceName] : [])
         var part = scan(folders.map { url in
-            (url, url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used))
+            (url, WorkspacePath(.local, [url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used)]))
         }, in: .local, looseFilesAt: documents)
         if listed == nil { part.unlisted.insert(WorkspacePath(.local)) }
         return part
@@ -117,28 +109,28 @@ extension WorkspaceStore {
     nonisolated static func scanICloud(at documents: URL) -> ScannedPart {
         var used: Set<String> = []
         return scan(topLevelFolders(in: documents, options: [])?.map { url in
-            (url, ExternalFolderNaming.unique(url.lastPathComponent, among: &used))
+            (url, WorkspacePath(.iCloud, [ExternalFolderNaming.unique(url.lastPathComponent, among: &used)]))
         }, in: .iCloud, looseFilesAt: documents)
     }
 
     /// 一个外部文件夹。
-    nonisolated static func scanExternal(_ folder: OpenFolder, named name: String) -> ScannedPart {
+    nonisolated static func scanExternal(_ folder: OpenFolder, id: UUID) -> ScannedPart {
         withExtendedLifetime(folder.access) {
-            var part = scan([(folder.url, name)], in: .external, looseFilesAt: nil)
+            let path = WorkspacePath(externalFolder: id)
+            var part = scan([(folder.url, path)], in: .external, looseFilesAt: nil)
             // 地址上没有东西了：多半是盘拔了，不是里面空了
-            if !FileManager.default.fileExists(atPath: folder.url.path) { part.unlisted.insert(WorkspacePath(.external, [name])) }
+            if !FileManager.default.fileExists(atPath: folder.url.path) { part.unlisted.insert(path) }
             return part
         }
     }
 
     private nonisolated static func scan(
-        _ folders: [(url: URL, name: String)]?, in scope: WorkspaceScope, looseFilesAt root: URL?
+        _ folders: [(url: URL, path: WorkspacePath)]?, in scope: WorkspaceScope, looseFilesAt root: URL?
     ) -> ScannedPart {
         let section = WorkspacePath(scope)
         var part = ScannedPart()
         if folders == nil { part.unlisted.insert(section) }
-        for (url, name) in folders ?? [] {
-            let path = section.appending(name)
+        for (url, path) in folders ?? [] {
             part.roots.append(.init(path: path, url: url, place: FolderPlace(at: url), hasGit: hasGitDirectory(at: url)))
             part.index.folders.insert(path)
             part.index.urls[path] = url

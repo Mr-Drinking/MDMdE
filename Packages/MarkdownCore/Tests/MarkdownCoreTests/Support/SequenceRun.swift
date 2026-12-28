@@ -33,7 +33,7 @@ final class SequenceRun {
         case "FORMAT": (1200, 3000)
         case "RESTYLE": (100, 600)
         case "SCAN": (20, 100)
-        case "SYNC", "RENAME_INTERLEAVING", "WORKSPACE_RENAME", "EXTERNAL_MOVE",
+        case "SYNC", "FOLDER_INTERLEAVING", "FOLDER_RELOCATION", "EXTERNAL_MOVE",
              "INTERLEAVE", "QUEUE", "DAMAGE", "RETENTION", "FREEZE": (100, 1000)
         default: (1000, 1000)
         }
@@ -77,5 +77,13 @@ struct TypedText {
             if let url, !files.sameFile(event.url, url) { return false }
             return event.text.trimmingCharacters(in: .newlines) == text.trimmingCharacters(in: .newlines)
         }
+    }
+}
+
+extension UUID {
+    /// 随机序列里新挂上的文件夹的编号，种子一样就一样。由名字算的不行：移除了又挂上还是同一个，测不出有没有重用。
+    init(using random: inout some RandomNumberGenerator) {
+        let (a, b) = (random.next() as UInt64, random.next() as UInt64)
+        self = withUnsafeBytes(of: (a, b)) { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
     }
 }

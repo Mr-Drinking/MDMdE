@@ -10,9 +10,9 @@ extension WorkspaceStore: SessionWorkspace {}
 /// App提供会话工厂、窗口回调、工作区查询，存下每篇看到哪儿、显不显示行号。
 final class DocumentSessionPool: SessionPool<DocumentSession> {
     private let store: WorkspaceStore?
-    private static let snapshotsKey = "mdmde_viewportSnapshots_v1"
+    private static let snapshotsKey = "mdmde_viewportSnapshots_v2"
     /// 只记单独设过的，只存本机：设置里的那一项随iCloud同步，管没设过的。
-    private static let lineNumbersKey = "mdmde_documentLineNumbers_v1"
+    private static let lineNumbersKey = "mdmde_documentLineNumbers_v2"
 
     /// 认不出的写法跳过。
     private static func savedLineNumbers(in defaults: UserDefaults) -> [WorkspacePath: Bool] {
@@ -28,7 +28,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
         func save(_ snapshots: [WorkspacePath: SavedViewportSnapshot]) {
             if let data = try? JSONEncoder().encode(snapshots) { defaults.set(data, forKey: key) }
         }
-        let snapshots = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([WorkspacePath: SavedViewportSnapshot].self, from: $0) } ?? [:]
+        let snapshots = defaults.data(forKey: key).map(SavedViewportSnapshot.records(from:)) ?? [:]
         super.init(
             workspace: store,
             files: store?.sessionFiles ?? CoordinatedSessionFiles(),

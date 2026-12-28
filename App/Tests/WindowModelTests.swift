@@ -1163,10 +1163,10 @@ final class WindowModelTests: XCTestCase {
             historyEntries: [entry(.document(missing)), entry(.document(inside), .preview)], historyIndex: 1, pathForwardStack: [missing]
         )
         try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closed, BrowserTab(page: .document(missing))]), in: env)
-        env.defaults.set([inside, missing, loose].map(\.address), forKey: "mdmde_recentDocuments_v1")
-        env.defaults.set([named.address], forKey: "mdmde_expandedFolders_v2")
+        env.defaults.set([inside, missing, loose].map(\.stored), forKey: "mdmde_recentDocuments_v2")
+        env.defaults.set([named.stored], forKey: "mdmde_expandedFolders_v2")
         let snapshots = [inside: SavedViewportSnapshot(caretOffset: 2, topLine: 42)]
-        env.defaults.set(try JSONEncoder().encode(snapshots), forKey: "mdmde_viewportSnapshots_v1")
+        env.defaults.set(try JSONEncoder().encode(snapshots), forKey: "mdmde_viewportSnapshots_v2")
 
         let restored = launch(env, primary: true)
         let expected = replacing(tab, entries: [entry(.document(loose), .preview), entry(.startPage), entry(.document(inside), .split)])
@@ -1174,7 +1174,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(restored.win.recentlyClosed, [closed])
         XCTAssertEqual(restored.shared.recent, [inside, loose])
         XCTAssertEqual(restored.shared.expanded, [named])
-        let kept = try XCTUnwrap(env.defaults.data(forKey: "mdmde_viewportSnapshots_v1"))
+        let kept = try XCTUnwrap(env.defaults.data(forKey: "mdmde_viewportSnapshots_v2"))
         XCTAssertEqual(try JSONDecoder().decode([WorkspacePath: SavedViewportSnapshot].self, from: kept), snapshots)
         let toast = try XCTUnwrap(restored.win.toastMessage)
         XCTAssertTrue(toast.contains("不在了.md"), toast)

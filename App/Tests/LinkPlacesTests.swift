@@ -35,7 +35,7 @@ final class LinkPlacesTests: XCTestCase {
         let cloud = env.root.appending(path: "Cloud", directoryHint: .isDirectory)
         let store = WorkspaceStore(
             defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: state == nil ? cloud : nil, initialICloudState: state,
-            localDeviceName: "iPhone", securityScope: env.ledger.system
+            localDeviceName: "iPhone", securityScope: env.ledger.system, newFolderID: TestFolderID.maker(env.defaults)
         )
         let shared = SharedAppStore(store: store, defaults: env.defaults, backupDirectory: env.root.appending(path: "Backups", directoryHint: .isDirectory))
         let app = App(env: env, store: store, window: WindowModel(shared: shared, isPrimaryWindow: false))

@@ -770,9 +770,42 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertEqual(session.currentText, "没存的字")
     }
 
-    /// 两个文件夹同名，后一个列不出，里面有没存的字。前一个移除了，后一个顶上它的名字：备份跟着换名字，照旧等着；
-    /// 列得出了接着写，存进原来那个文件夹。
-    func testWaitingBackupFollowsItsFolderToANewName() async throws {
+    /// 文件夹列不出，里面没存的字还等着。用户替它重新选，选中了另一个已经打开的：两行并成一行，备份跟过去，没存的字接回来，
+    /// 不写进那边的同名文稿。没等到就退出的，下次启动也认得。
+    func testWaitingBackupFollowsAMerge() async throws {
+        let env = try makeEnvironment()
+        let one = try makeFolder(env, "外面/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "外面/文集", ["稿.md": "# 二\n"])
+        let path: WorkspacePath = "External://资料/稿.md", target: WorkspacePath = "External://文集/稿.md"
+        try await firstRun(env) { window in
+            for folder in [one, two] { try await self.pick(folder, in: window) }
+            window.openFile(path)
+            let session = try XCTUnwrap(window.documentSession(for: path))
+            try await self.waitUntil { session.isLoaded }
+            session.applyExternalBatchReplacement("没存的字")
+            _ = await session.backUpNow()?.value
+        }
+        try setListable(one, false)
+        let app = makeApp(env)
+        await app.store.rescanAllWorkspacesAsync()
+        try await waitUntil { !app.shared.scanningBackups }
+        XCTAssertEqual(app.shared.waitingBackups.map(\.logicalPath), [path])
+        app.window.mountFolder(url: two, replacingWorkspaceID: app.store.workspace(at: path.root)?.id)
+        try await waitUntil { app.store.externalFolderNames == ["文集"] && app.shared.waitingBackups.isEmpty }
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), [target])
+        let session = try XCTUnwrap(app.window.existingSession(for: app.window.currentTab))
+        try await waitUntil { session.isLoaded }
+        XCTAssertEqual(session.currentText, "没存的字")
+        let isSaved = await session.flushSaveIfNeeded()
+        XCTAssertFalse(isSaved)
+        await app.shared.sessions.backups?.drain()
+        let onDisk = await app.shared.sessions.backups?.list()
+        XCTAssertEqual(onDisk?.map(\.logicalPath), [target])
+        try setListable(one, true)
+        for (folder, text) in [(one, "# 一\n"), (two, "# 二\n")] { XCTAssertEqual(try String(contentsOf: folder.appending(path: "稿.md"), encoding: .utf8), text) }
+    }
+
+    /// 两个文件夹同名，后一个列不出，里面有没存的字。前一个移除了：备份照旧等着，列得出了接着写，存进原来那个文件夹。
+    func testWaitingBackupStaysWhenAnotherFolderIsRemoved() async throws {
         let env = try makeEnvironment()
         let one = try makeFolder(env, "一/资料", ["稿.md": "# 一\n"]), two = try makeFolder(env, "二/资料", ["稿.md": "# 二\n"])
         let path: WorkspacePath = "External://资料 2/稿.md"
@@ -789,14 +822,11 @@ final class LaunchStageTests: XCTestCase {
         await app.store.rescanAllWorkspacesAsync()
         try await waitUntil { !app.shared.scanningBackups }
         app.window.removeWorkspace(at: "External://资料")
-        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.path) == ["External://资料"] }
-        XCTAssertEqual(app.shared.waitingBackups.map(\.logicalPath), ["External://资料/稿.md"])
-        await app.shared.sessions.backups?.drain()
-        let onDisk = await app.shared.sessions.backups?.list()
-        XCTAssertEqual(onDisk?.map(\.logicalPath), ["External://资料/稿.md"], "没等到就退出的，下次启动还认得")
+        try await waitUntil { app.store.externalFolderNames == ["资料 2"] }
+        XCTAssertEqual(app.shared.waitingBackups.map(\.logicalPath), [path])
         try setListable(two, true)
         await app.store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), ["External://资料/稿.md"], "接回原来那一页，不另开")
+        XCTAssertEqual(app.window.tabs.compactMap(\.documentPath), [path], "接回原来那一页，不另开")
         let session = try XCTUnwrap(app.window.existingSession(for: app.window.currentTab))
         try await waitUntil { session.isLoaded && session.canEdit }
         XCTAssertEqual(session.currentText, "没存的字")
@@ -952,11 +982,12 @@ struct LaunchedApp {
     let shared: SharedAppStore
     let window: WindowModel
 
-    init(_ env: LaunchEnvironment, cloud: CloudGate? = nil, waitsForPresentation: Bool = false) {
+    init(_ env: LaunchEnvironment, cloud: CloudGate? = nil, waitsForPresentation: Bool = false, usesRandomIDs: Bool = false) {
         store = WorkspaceStore(
             defaults: env.defaults, documentsDirectoryURL: env.documents, initialICloudState: cloud == nil ? nil : .loading,
             localDeviceName: "iPhone", trashItem: { try FileManager.default.removeItem(at: $0) },
-            evictICloudDirectory: { _ in }, securityScope: env.ledger.system
+            evictICloudDirectory: { _ in }, securityScope: env.ledger.system,
+            newFolderID: usesRandomIDs ? { _ in UUID() } : TestFolderID.maker(env.defaults)
         )
         sync = cloud.map { cloud in
             ICloudSyncService(

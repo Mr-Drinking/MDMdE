@@ -36,9 +36,9 @@ final class WorkspaceStore {
     /// 存书签、附件设置和「建过默认文件夹」标记的偏好。各个键留在用它的代码旁边，都是私有的。
     let defaults: UserDefaults
     private(set) var workspaces: [WorkspaceRecord] = []
-    /// 列表和索引刚一起换上。共享层在这一刻把外部文件夹的名字变化套给会话、标签页和收藏，再给收藏补记类型，
+    /// 列表和索引刚一起换上。共享层在这一刻把移除了的、并进别处的外部文件夹套给会话、标签页和收藏，再给收藏补记类型，
     /// 不在视图求值时写偏好。
-    @ObservationIgnored var onIndexApplied: (() -> Void)?
+    @ObservationIgnored var onIndexApplied: ((ExternalFolderChanges) -> Void)?
     /// 列表和索引换过几次。什么都没变的扫描不换。照索引算出来的东西（「链接与引用」面板）盯着它重算。
     private(set) var indexRevision = 0
     /// 统一文件变化通道出口：每扫完一份，连同多了少了哪些文件上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
@@ -80,14 +80,8 @@ final class WorkspaceStore {
     @ObservationIgnored private var localPart = ScannedPart()
     @ObservationIgnored private var iCloudPart: ScannedPart?
     /// 外部文件夹各一份，按工作区 ID。刚挂上、刚打开 App 还没扫到的没有。
-    @ObservationIgnored private var externalParts: [UUID: ExternalPart] = [:]
+    @ObservationIgnored private var externalParts: [UUID: ScannedPart] = [:]
     @ObservationIgnored private var scans: ScanScheduler<IndexPart, ScanBasis, ScanOutput>!
-
-    private struct ExternalPart {
-        /// 去重以前的名字。
-        let displayName: String
-        var scan: ScannedPart
-    }
 
     /// 一次扫描按什么扫。扫着的时候变了，这一次就不作数。
     private nonisolated enum ScanBasis: Equatable {
@@ -100,7 +94,7 @@ final class WorkspaceStore {
     private nonisolated enum ScanOutput: Sendable {
         case local(PartScan)
         case iCloud(PartScan?, documents: URL?)
-        case external(PartScan, ExternalFolderMounts.Opened, displayName: String)
+        case external(PartScan, ExternalFolderMounts.Opened)
         /// 扫之前就没有这一份了。
         case gone
     }
@@ -110,20 +104,19 @@ final class WorkspaceStore {
     private let externalMounts: ExternalFolderMounts
     /// 外部文件夹的书签和安全作用域，后台打开时用。
     private let securityScope: SecurityScopeSystem
-    /// 标签页、会话、收藏已经跟上的外部文件夹名字，按工作区 ID 记（`consumeExternalNameChanges`）。存进偏好：
-    /// 重开 App 还没扫到的行，先照这个名字列出来；上次名字刚变、收藏还没跟上就被关掉的，这次扫到了再跟。
-    @ObservationIgnored private var followedExternalNames: [UUID: WorkspacePath]
-    /// 重新授权时并进了另一行、上层还不知道的：原来那一行 → 并到哪一行。
-    @ObservationIgnored private var mergedExternalRows: [UUID: UUID] = [:]
-    /// 和别的文件夹指到了同一处、没列出来的行 → 列出来的是哪一行。
+    /// 打开 App 时就挂着的：还没扫到也先列出来等着。这次运行里新挂的，扫完才列。
+    @ObservationIgnored private let externalRowsAtLaunch: Set<UUID>
+    /// 和别的文件夹指到了同一处、没列出来的行 → 列出来的是哪一行，可能是自己文稿目录里的。
     @ObservationIgnored private var hiddenExternalRows: [UUID: UUID] = [:]
+    /// 还没报给上层的：移除了哪几行，哪几行并到了哪一行（`announceIndex`）。
+    @ObservationIgnored private var removedExternalRows: [UUID] = []
+    @ObservationIgnored private var mergedExternalRows: [UUID: UUID] = [:]
     @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
     @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
     /// 各根文件夹与根目录散文件的附件设置，键见 `assetSettingsKey(for:)`。
     private var assetFolderSettings: [String: AssetFolderSetting] = [:]
 
     private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
-    private static let followedExternalNamesKey = "mdmde_followedExternalNames_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
     private static let localRootAssetKey = "root:local"
     private static let iCloudRootAssetKey = "root:iCloud"
@@ -173,7 +166,7 @@ final class WorkspaceStore {
     let downloadUbiquitousItem: @Sendable (URL, URL?, Bool) async throws -> URL
     let evictICloudDirectory: @Sendable (URL) -> Void
 
-    /// `securityScope` 是挂载外部文件夹用的安全作用域和书签的系统调用，测试里换掉。
+    /// `securityScope` 是挂载外部文件夹用的安全作用域和书签的系统调用，`newFolderID` 给新挂上的编号，测试里换掉。
     init(
         defaults: UserDefaults = .standard,
         documentsDirectoryURL: URL = .documentsDirectory,
@@ -188,7 +181,8 @@ final class WorkspaceStore {
             ICloudSyncService.evictDownloadedItems(in: directory)
         },
         sessionFiles: any SessionFileSystem = CoordinatedSessionFiles(),
-        securityScope: SecurityScopeSystem = .live
+        securityScope: SecurityScopeSystem = .live,
+        newFolderID: @escaping (_ folderName: String) -> UUID = { _ in UUID() }
     ) {
         let localDeviceName = localDeviceName ?? UIDevice.current.model
         self.localDeviceName = localDeviceName
@@ -210,9 +204,9 @@ final class WorkspaceStore {
         self.evictICloudDirectory = evictICloudDirectory
         self.defaults = defaults
         self.securityScope = securityScope
-        let mounts = ExternalFolderMounts(defaults: defaults, system: securityScope, localDeviceName: localDeviceName)
+        let mounts = ExternalFolderMounts(defaults: defaults, system: securityScope, localDeviceName: localDeviceName, newID: newFolderID)
         self.externalMounts = mounts
-        self.followedExternalNames = Self.savedExternalNames(in: defaults, of: mounts.rows)
+        self.externalRowsAtLaunch = Set(mounts.rows.map(\.id))
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
             self.iCloudState = initialICloudState
@@ -232,7 +226,7 @@ final class WorkspaceStore {
             },
             apply: { [weak self] in self?.apply($1, to: $0) }
         )
-        // 自己的文稿目录当场扫。外部文件夹只按存下来的名字列出来，打开、核对和扫描都在后台：提供器不回应，也不挡着启动。
+        // 自己的文稿目录当场扫。外部文件夹只照挂载表列出来，打开、核对和扫描都在后台：提供器不回应，也不挡着启动。
         // iCloud 容器正式启动时还没接上，这里没有它
         localPart = Self.scanDocuments(at: documentsDirectoryURL)
         if let iCloudDocuments = self.iCloudDocumentsDirectoryURL { applyICloudPart(Self.scanICloud(at: iCloudDocuments), documents: iCloudDocuments) }
@@ -343,10 +337,12 @@ final class WorkspaceStore {
     /// 这个名字的外部文件夹刚挂上，头一次还没扫完，列表里还没有（`composeIndex`）：不能说没有打开。
     func isMountingExternalFolder(named name: String) -> Bool {
         externalMounts.rows.contains {
-            externalParts[$0.id] == nil && followedExternalNames[$0.id] == nil
-                && PathIdentity.equals(ExternalFolderNaming.listedName(for: $0.displayName), name, caseSensitive: false)
+            externalParts[$0.id] == nil && !externalRowsAtLaunch.contains($0.id) && PathIdentity.equals($0.name, name, caseSensitive: false)
         }
     }
+
+    /// 挂过哪些外部文件夹全知道。不是的话，不在列表里的不能说是移除了。
+    var knowsEveryExternalFolder: Bool { externalMounts.knowsEveryFolder }
 
     func indexPart(of destination: CreateItemDestination) -> IndexPart {
         switch destination {
@@ -375,7 +371,7 @@ final class WorkspaceStore {
         return switch part {
         case .local: localPart.isUnlisted(path)
         case .iCloud: iCloudPart?.isUnlisted(path) == true
-        case .external(let id): externalParts[id]?.scan.isUnlisted(path) == true
+        case .external(let id): externalParts[id]?.isUnlisted(path) == true
         }
     }
 
@@ -414,16 +410,13 @@ final class WorkspaceStore {
             return { .iCloud(PartScan(Self.scanICloud(at: documents), since: old), documents: documents) }
         case .external(let id):
             guard let request = externalMounts.openRequest(for: id) else { return nil }
-            let old = externalParts[id]?.scan, system = securityScope
-            // 和上次用同一个名字扫，好比较；换上的时候再跟着列表改
-            let name = old?.roots.first?.path.names.first ?? ExternalFolderNaming.listedName(for: request.displayName)
+            let old = externalParts[id], system = securityScope
             return {
                 let opened = ExternalFolderMounts.open(request, system: system)
-                let part = opened.folder.map { Self.scanExternal($0, named: name) } ?? ScannedPart()
+                let part = opened.folder.map { Self.scanExternal($0, id: id) } ?? ScannedPart()
                 // 重新选了文件夹的、等过重新授权的，多了少了的都不算这个文件夹里的变化
                 let isSameFolder = !request.isPicked && old?.roots.isEmpty == false && !part.roots.isEmpty
-                let scan = PartScan(part, since: old, reportsChanges: isSameFolder)
-                return .external(scan, opened, displayName: request.displayName)
+                return .external(PartScan(part, since: old, reportsChanges: isSameFolder), opened)
             }
         }
     }
@@ -448,30 +441,23 @@ final class WorkspaceStore {
                 applyICloudPart(scan?.part, documents: documents)
                 composeIndex()
             }
-        case (.external(let id), .external(let scan, let opened, let displayName)):
-            let old = externalParts[id]
+        case (.external(let id), .external(let scan, let opened)):
             let absorbed = externalMounts.adopt(opened, for: id)
             for row in absorbed {
                 externalParts[row] = nil
                 mergedExternalRows[row] = id
                 scans.request(.external(row))
             }
-            var fresh = scan.part
-            // 扫的时候前面的同名文件夹移除了，名字已经顺移
-            if let path = old?.scan.roots.first?.path { fresh.rename(to: path) }
-            externalParts[id] = ExternalPart(displayName: displayName, scan: fresh)
-            // 名字、是不是等重新授权变了，列表也要换
-            if !scan.isUnchanged || old?.displayName != displayName || !absorbed.isEmpty { composeIndex() }
-            guard let path = workspaces.first(where: { $0.id == id })?.path else {
-                onIndexApplied?()
-                return
-            }
-            scope = .externalFolder(path)
-            changes = scan.diff?.renamed(from: scan.part.roots.first?.path ?? path, to: path)
+            externalParts[id] = scan.part
+            // 重新选过的，里面一样，名字也可能变了
+            let isRenamed = workspaces.contains { $0.id == id && $0.displayName != externalMounts.name(of: id) }
+            if !scan.isUnchanged || isRenamed || !absorbed.isEmpty { composeIndex() }
+            scope = .externalFolder(WorkspacePath(externalFolder: id))
+            changes = scan.diff
         default:
             return
         }
-        onIndexApplied?()
+        announceIndex()
         guard let onFileChanges else { return }
         let suppressed = suppressedDiffTokens.values.reduce(into: Set<WorkspacePath>()) { $0.formUnion($1) }
         let reported = (changes?.changes ?? []).filter { change in
@@ -481,6 +467,20 @@ final class WorkspaceStore {
         onFileChanges(FileChangeBatch(
             changes: reported, caseOrNFCRenames: changes?.caseOrNFCRenames ?? [:], isRescan: true, rescanScope: scope
         ))
+    }
+
+    /// 列表和索引换好了，告诉上层。外部文件夹移除了、并到了别处的，只报这一次；指着它们的记录都改好了，挂载表才存盘：
+    /// 中间被关掉的，那几行下次打开还在，记录一条不少，不会剩下些指着没有了的文件夹的。
+    private func announceIndex() {
+        var changes = ExternalFolderChanges(removed: removedExternalRows.map(WorkspacePath.init(externalFolder:)))
+        for (row, target) in mergedExternalRows {
+            // 并过去的那一行，自己也可能和别的指到了同一处
+            let listed = hiddenExternalRows[target] ?? target
+            changes.merged[WorkspacePath(externalFolder: row)] = workspaces.first { $0.id == listed }?.path
+        }
+        (removedExternalRows, mergedExternalRows) = ([], [:])
+        onIndexApplied?(changes)
+        externalMounts.save()
     }
 
     /// 应用内的操作自己会改会话、标签页和收藏，它动过的路径在这期间扫出来少了，不当成在外面删掉的。
@@ -527,37 +527,28 @@ final class WorkspaceStore {
         }
         var listed = zip(list.map(\.id), (localPart.roots + (iCloudPart?.roots ?? [])).map(\.place)).map { (id: $0, place: $1) }
 
+        let hidden = hiddenExternalRows
         hiddenExternalRows = [:]
         var unlistedParts: [IndexPart: Set<WorkspacePath>] = [.local: localPart.unlisted, .iCloud: iCloudPart?.unlisted ?? []].filter { !$0.value.isEmpty }
-        var rows: [ExternalFolderNaming.Row] = []
+        var names: [String: String] = [:]
         for row in externalMounts.rows {
-            guard let part = externalParts[row.id] else {
-                // 刚打开 App、还没扫到的，照上次的名字列出来；刚挂上的，扫完才列
-                if let kept = followedExternalNames[row.id] {
-                    rows.append(.init(id: row.id, displayName: row.displayName, keptName: kept.names.first))
-                }
-                continue
-            }
-            if let place = part.scan.roots.first?.place {
-                // 指着同一处的只列一个
+            let scan = externalParts[row.id]
+            guard scan != nil || externalRowsAtLaunch.contains(row.id) else { continue }
+            if let place = scan?.roots.first?.place {
+                // 指着同一处的只列一个，没列的那一行，记录跟到列着的那一行
                 if let twin = listed.first(where: { $0.place.isSame(as: place) }) {
                     hiddenExternalRows[row.id] = twin.id
+                    if hidden[row.id] != twin.id { mergedExternalRows[row.id] = twin.id }
                     continue
                 }
                 listed.append((row.id, place))
             }
-            rows.append(.init(id: row.id, displayName: part.displayName))
-        }
-        let names = ExternalFolderNaming.listedNames(for: rows)
-        for row in rows {
-            guard let name = names[row.id] else { continue }
-            let path = WorkspacePath(.external, [name])
-            externalParts[row.id]?.scan.rename(to: path)
-            let scan = externalParts[row.id]?.scan
+            let path = WorkspacePath(externalFolder: row.id)
+            names[path.names[0]] = row.name
             index.folders.insert(path)
             if let scan { index.merge(scan.index) }
             list.append(WorkspaceRecord(
-                id: row.id, path: path, displayName: name, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                id: row.id, path: path, displayName: row.name, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
                 isGitRepository: scan?.roots.first?.hasGit ?? false,
                 externalStage: .folder(
@@ -565,13 +556,11 @@ final class WorkspaceStore {
                 )
             ))
             if let unlisted = scan?.unlisted, !unlisted.isEmpty { unlistedParts[.external(row.id)] = unlisted }
-            // 新出现的外部文件夹从这个名字记起
-            if followedExternalNames[row.id] == nil { followedExternalNames[row.id] = path }
         }
 
         indexRevision += 1
         workspaces = list
-        externalNames = ExternalFolderNames(Dictionary(names.values.map { ($0, $0) }) { first, _ in first })
+        externalNames = ExternalFolderNames(names)
         unlistedFolders = unlistedParts
         folders = index.folders
         files = index.files
@@ -611,10 +600,10 @@ final class WorkspaceStore {
 
     // MARK: - 外部文件夹的挂载与卸载
     // 挂载表本身（存下来的书签、打开着的地址和占着的访问）在 `externalMounts` 里，由它保证一起变（ExternalFolderMounts.swift，
-    // 修复重构计划 3E-4）。这一节是用它的地方：这个地址能不能挂，表改完以后工作区列表和文件索引怎么跟上，列表里的名字变了怎么报给上层。
+    // 修复重构计划 3E-4）。这一节是用它的地方：这个地址能不能挂，表改完以后工作区列表和文件索引怎么跟上，移除了、并到了别处怎么报给上层。
     //   · 挂载、重新授权：表改完以后只扫描这一行，扫完列表、索引一起换上，新文件夹连同里面的文件一起出现；
-    //   · 卸载：访问在改表时已经放掉，列表里不该还留着一行读不了的文件夹。列表马上换，索引在内存里跟着改名、去掉它，不等扫描。
-    // 两种都是列表、索引、名字同一刻换好（`onIndexApplied`）：中间没有空档，几笔挂载、卸载怎么交错，收藏和标签页都不会跟错。
+    //   · 卸载：访问在改表时已经放掉，列表里不该还留着一行读不了的文件夹。列表马上换，索引在内存里去掉它，不等扫描。
+    // 两种都是列表、索引、名字表同一刻换好，再告诉上层（`announceIndex`）。
 
     @discardableResult
     func mountExternalFolder(url: URL, replacingWorkspaceID: UUID? = nil) async throws -> WorkspaceRecord {
@@ -671,65 +660,22 @@ final class WorkspaceStore {
     }
 
     /// 移除一个外部文件夹：忘掉书签，放掉访问，原件不动。调用方先把里面打开的文稿存好关掉，随后重新扫描核对磁盘。
-    /// 按 ID 认：等文稿关好的时候，别的同名文件夹可能先被移除，名字顺移了。
-    func unmountExternalWorkspace(_ id: UUID) -> Bool {
-        guard let ws = workspaces.first(where: { $0.id == id && $0.isExternalBookmark }) else { return false }
+    func unmountExternalWorkspace(at path: WorkspacePath) -> Bool {
+        guard let ws = workspace(at: path), ws.isExternalBookmark else { return false }
         // 指着同一处、没列出来的一起移除，不然这一行没了，它又冒出来
-        let rows = [id] + hiddenExternalRows.filter { $0.value == id }.map(\.key)
+        let id = ws.id, rows = [id] + hiddenExternalRows.filter { $0.value == id }.map(\.key)
         externalMounts.unmount(rows)
         for row in rows {
             externalParts[row] = nil
             scans.request(.external(row))
         }
+        removedExternalRows += rows
         if assetFolderSettings.removeValue(forKey: assetSettingsKey(for: ws)) != nil {
             persistAssetFolderSettings()
         }
         composeIndex()
-        onIndexApplied?()
+        announceIndex()
         return true
-    }
-
-    /// 上次取过以后，外部文件夹移除了哪些、换了哪些名字。共享层在列表和索引刚换上的那一刻取（`onIndexApplied`），
-    /// 先去掉移除的，再套改名（排在后面的同名文件夹会顶上移除的那个名字），都套好了再 `persistFollowedExternalNames`。
-    /// 拿现在的列表和上层已经跟上的名字按 ID 比，不由每一笔挂载各记各的：各记各的会把同一次改名报两遍，也会盖掉别人还没取走的。
-    func consumeExternalNameChanges() -> (removed: [WorkspacePath], renamed: [(old: WorkspacePath, new: WorkspacePath)]) {
-        let current = Dictionary(workspaces.map { ($0.id, $0.path) }) { first, _ in first }
-        var followed = Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.path) }) { first, _ in first }
-        var removed: [WorkspacePath] = [], renamed: [(old: WorkspacePath, new: WorkspacePath)] = []
-        for (id, old) in followedExternalNames {
-            var row = id
-            while let next = mergedExternalRows[row] { row = next }
-            // 还挂着，只是和别的文件夹指到了同一处，列表里只留了那一个：跟到那一个。留着旧名字，以后就会指到别人的文稿
-            if let new = current[hiddenExternalRows[row] ?? row] {
-                if new != old { renamed.append((old: old, new: new)) }
-            } else if externalMounts.contains(row) {
-                followed[id] = old
-            } else {
-                removed.append(old)
-            }
-        }
-        followedExternalNames = followed
-        mergedExternalRows = [:]
-        return (removed, renamed)
-    }
-
-    /// 收藏、标签页、最近项目都跟上了，记下来。先改完它们再记：中间被关掉的，下次打开再跟一遍。
-    func persistFollowedExternalNames() {
-        let names = Dictionary(uniqueKeysWithValues: followedExternalNames.map { ($0.key.uuidString, $0.value.stored) })
-        if names != defaults.dictionary(forKey: Self.followedExternalNamesKey) as? [String: String] {
-            defaults.set(names, forKey: Self.followedExternalNamesKey)
-        }
-    }
-
-    /// 上次各外部文件夹在列表里叫什么。记着、但认不出的，照挂载表里的名字列出来：提供器一直不回应，也看得到、移除得掉。
-    private static func savedExternalNames(in defaults: UserDefaults, of rows: [(id: UUID, displayName: String)]) -> [UUID: WorkspacePath] {
-        let saved = defaults.dictionary(forKey: followedExternalNamesKey) as? [String: String] ?? [:]
-        let paths = Dictionary(saved.compactMap { id, address in UUID(uuidString: id).map { ($0, WorkspacePath(stored: address)) } }) { first, _ in first }
-        let listed = rows.compactMap { row in
-            paths[row.id].map { ExternalFolderNaming.Row(id: row.id, displayName: row.displayName, keptName: $0?.names.first) }
-        }
-        let names = ExternalFolderNaming.listedNames(for: listed).mapValues { WorkspacePath(.external, [$0]) }
-        return paths.compactMapValues { $0 }.merging(names) { saved, _ in saved }
     }
 
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
@@ -924,7 +870,7 @@ final class WorkspaceStore {
             // 从实时索引里拿掉；正在扫的那一次不作数，等着它的人放行
             applyICloudPart(nil, documents: nil)
             composeIndex()
-            onIndexApplied?()
+            announceIndex()
             scans.request(.iCloud)
         } else {
             isICloudFrozen = false

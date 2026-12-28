@@ -128,8 +128,8 @@ open class SessionPool<Session: DocumentSessionCore> {
             }
         }
         if !batch.internalRewrites.isEmpty {
-            if snapshots.follow(batch.internalRewrites) { saveSnapshots() }
-            if lineNumbers.follow(batch.internalRewrites) { saveLineNumbers() }
+            if snapshots.follow(batch.internalRewrites, mergesIntoExisting: batch.mergesIntoExisting) { saveSnapshots() }
+            if lineNumbers.follow(batch.internalRewrites, mergesIntoExisting: batch.mergesIntoExisting) { saveLineNumbers() }
         }
         if !batch.caseOrNFCRenames.isEmpty {
             for (oldPath, newPath) in batch.caseOrNFCRenames.sorted(by: { $0.key < $1.key }) {
@@ -321,25 +321,25 @@ open class SessionPool<Session: DocumentSessionCore> {
         for session in sessions.values { session.backUpNow() }
     }
 
-    /// 外部文件夹的列表和索引刚换上。里面开着、还连着原件的，都拿现在的地址核对一次，和名字变没变无关：重新授权选了另一个同名的、
-    /// 挪了地方又按书签接回来的，名字都不变。不核对的话，旧会话接着往老地方写，又占着路径，从列表打开的说找不到。
+    /// 外部文件夹的列表和索引刚换上。里面开着、还连着原件的，都拿现在的地址核对一次：路径认的是列表里的哪一行，那一行重新选了别的
+    /// 文件夹、挪了地方又按书签接回来，路径都不变。不核对的话，旧会话接着往老地方写，又占着路径，从列表打开的说找不到。
     ///
-    /// `renamed`：换了名字的（改名后重选、重新授权、前面的移除后顺移），里面的会话跟着换。可能一批互相顶替：
-    /// 先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
-    /// 和原件断开的旧页也跟着换：留着旧名字，那个名字以后归了别的文件夹，旧页就会显示成别人的文稿。它们只换名字，不占槽。
-    public func externalFoldersDidChange(renamed mappings: [WorkspacePath: WorkspacePath] = [:]) {
+    /// `merged`：并进了别处、不再单独列着的（没有了的 → 留下的）：重新授权选中了另一个已经挂着的，或者几行指到了同一处。
+    /// 里面的会话跟过去。先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联；两边开着同一篇的，只留一个能写。
+    /// 和原件断开的旧页也跟过去：标签页都换了路径，旧页不换，那一页就取不到它、显示成另一篇了。它们只换路径，不占槽。
+    public func externalFoldersDidChange(merged mappings: [WorkspacePath: WorkspacePath] = [:]) {
         let next: (Session) -> WorkspacePath? = { $0.logicalPath.rewritten(using: mappings) }
-        // 移动通知可能已经到了还没处理。先处理，才分得清哪些已经移走、不能占新名字的槽
+        // 移动通知可能已经到了还没处理。先处理，才分得清哪些已经移走、不能占留下的那一行里的槽
         for session in Array(sessions.values) where session.logicalPath.isExternal && !session.isClosed { session.reconcilePresentation() }
         let moves = sessions.values.compactMap { session in next(session).map { (session, $0) } }
             .sorted { $0.0.logicalPath < $1.0.logicalPath }
-        // 已经放弃、系统文稿还没关完的也占着槽：一起让开，跟着自己的文件夹走，不然后面的同名文件夹顶上来时会被它挡住
+        // 已经放弃、系统文稿还没关完的也占着槽：一起让开，跟着自己的文件夹走
         let holding = Set(moves.map(\.0).filter { sessionIDByPath[$0.logicalPath] == $0.id }.map(\.id))
         for (session, _) in moves { unbind(session) }
-        // 没换名字的先核对，对不上的让出槽。已经锁了写盘的（原件移走了）照自己的核对走，结论里有它移去了哪
+        // 路径没变的先核对，对不上的让出槽
         for session in Array(sessions.values) where session.logicalPath.isExternal && next(session) == nil
-            && !session.isClosed && !session.isDetached && !session.isFrozen && !session.backing.isWriteLockedPermanently {
-            if isElsewhere(session) { letGo(session) }
+            && !session.isClosed && !session.isDetached && !session.isFrozen && isElsewhere(session) {
+            letGo(session)
         }
         for (session, path) in moves where !session.isClosed {
             session.detachIfMoved()
@@ -364,18 +364,22 @@ open class SessionPool<Session: DocumentSessionCore> {
     private func currentAddress(of path: WorkspacePath) -> URL? { store?.url(for: path) ?? store?.candidateFileAddress(for: path) }
 
     /// 会话连着的不是这条路径现在的地方。没有地址的不算，页面照旧留着核对，不当成删了。
+    /// 锁了写盘的是原件移走了，拿原来的地址比：文件夹还在原处的是它自己挪的，不算，照自己的核对走；文件夹也换了地方的才算。
     private func isElsewhere(_ session: Session) -> Bool {
-        currentAddress(of: session.logicalPath).map { !session.matchesFile(at: $0) } ?? false
+        guard let address = currentAddress(of: session.logicalPath) else { return false }
+        return session.backing.isWriteLockedPermanently
+            ? !PathIdentity.equalsDiskURL(address, session.originalURL) : !session.matchesFile(at: address)
     }
 
     /// 不再占着路径。没打开成功过的页放掉会话，按新地址重新打开；留着的话，它认着旧地址，点「重试」也没有反应。
+    /// 已经知道移去了哪的，断开时一起说。
     private func letGo(_ session: Session) {
-        if session.closeIfNeverOpened() { removeClosedSession(session) } else {
+        if session.closeIfNeverOpened() { removeClosedSession(session) } else if !session.detachIfMoved() {
             session.detachFromOldAddress(expecting: currentAddress(of: session.logicalPath))
         }
     }
 
-    /// 核对原件时文件夹不可访问，会停在那里等。外部文件夹接回来了、换好名字了，马上接着核对：
+    /// 核对原件时文件夹不可访问，会停在那里等。外部文件夹接回来了，马上接着核对：
     /// 不然没移动过的一直不能保存，移走的一直锁着没有横幅，都要等到下一次巡检。
     public func retryRemovalChecks() {
         for session in sessions.values { session.retryRemovalCheck() }
@@ -786,7 +790,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
         try await closeSessions(affected)
         try Task.checkCancellation()
-        // 等的时候外部文件夹可能换了名字，同一个名字已经是别的文件夹的：不能做到它头上
+        // 等的时候外部文件夹那一行可能重新选了别的、换了地方，路径不变：不能做到它头上
         for (path, address) in requested where !Self.isSameAddress(address, store?.candidateFileAddress(for: path)) {
             throw FileOperationBlocked.changed(shownName(of: path))
         }

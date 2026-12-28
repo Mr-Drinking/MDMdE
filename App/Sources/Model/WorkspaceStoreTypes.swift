@@ -134,7 +134,7 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
     var hasGitInsideICloudWarning: Bool = false
     /// 这个外部文件夹齐不齐，和列表一起换上，经 `WorkspaceStore.stage(of:)` 问。刚打开 App、还没扫到的是「等着」：
-    /// 先照上次的名字列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
+    /// 先照挂载表列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
     var externalStage: DataStage = .complete
 
     var isICloud: Bool { section == .iCloud }
@@ -145,6 +145,13 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     var isICloudContainerWorkspace: Bool { origin == .iCloudDocumentsFolder }
     /// 本机或专属 iCloud 容器里的顶级文件夹（均可重命名与删除）。
     var isManagedRootFolder: Bool { origin == .appDocumentsFolder || origin == .iCloudDocumentsFolder }
+}
+
+/// 列表和索引刚换上时，外部文件夹里移除了哪些、哪些并到了别处（没有了的 → 列着的，可能是自己文稿目录里的）。
+/// 指着它们的标签页、会话、收藏、备份都要跟着改。别的变化都不改路径：换了名字、换了地方，还是原来那一行。
+struct ExternalFolderChanges {
+    var removed: [WorkspacePath] = []
+    var merged: [WorkspacePath: WorkspacePath] = [:]
 }
 
 enum MoveConflictPolicy: Equatable, Sendable {
@@ -167,19 +174,6 @@ struct MoveResult: Sendable {
     var mapping: [WorkspacePath: WorkspacePath]
     var conflicts: [MoveConflict]
     var replacedPaths: [WorkspacePath]
-
-    func mapPaths(_ transform: (WorkspacePath) -> WorkspacePath) -> MoveResult {
-        MoveResult(
-            mapping: Dictionary(mapping.map { (transform($0.key), transform($0.value)) }) { first, _ in first },
-            conflicts: conflicts.map {
-                MoveConflict(
-                    sourcePath: transform($0.sourcePath), destinationFolder: transform($0.destinationFolder),
-                    existingPath: transform($0.existingPath), existingIdentity: $0.existingIdentity
-                )
-            },
-            replacedPaths: replacedPaths.map(transform)
-        )
-    }
 }
 
 /// 一批文件操作做到一半出错：已经做完的部分照常交回界面（改标签页路径、关掉被替换或删除的），再报这个错。
@@ -193,15 +187,6 @@ nonisolated struct PartialFileOperationError<Completed: Sendable>: LocalizedErro
 struct DeleteResult: Sendable {
     var deletedPaths: [WorkspacePath]
     var needsPermanentConfirmation: [WorkspacePath]
-
-    func mapPaths(_ transform: (WorkspacePath) -> WorkspacePath) -> DeleteResult {
-        DeleteResult(deletedPaths: deletedPaths.map(transform), needsPermanentConfirmation: needsPermanentConfirmation.map(transform))
-    }
-}
-
-/// 某一刻各外部文件夹在列表里叫什么（`WorkspaceStore.folderNames`）。
-nonisolated struct FolderNames: Equatable, Sendable {
-    var ids: [WorkspacePath: UUID] = [:]
 }
 
 /// 安全作用域和书签的四个系统调用。正式运行用 `live`；测试里换成记账的：系统的开始、结束访问从外面数不出来，
@@ -368,8 +353,6 @@ nonisolated struct ImportDestinationSnapshot: Equatable, Sendable {
     let folderIdentity: ImportDiskIdentity?
     let cloud: ICloudImportPermit?
     let excludedNames: Set<String>
-    /// 定下目标时各外部文件夹的名字。等导入的时候目标可能换了名字。
-    var names = FolderNames()
 
     func permitsWrite(at coordinatedFolder: URL) -> Bool {
         guard cloud?.isCurrent != false else { return false }

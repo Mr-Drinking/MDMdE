@@ -113,9 +113,9 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(store.readTextFromDisk(at: existing), "新稿\n", "刚移进来的那一篇不能被这个确认框删掉")
     }
 
-    /// 两个外部文件夹同名，列表里是「笔记」和「笔记 2」。「移除笔记？」的确认框开着的时候，另一个窗口先把「笔记」移除了，
-    /// 「笔记 2」顶上来改叫「笔记」。确认框再点「移除」，移掉的就是另一个文件夹。
-    func testRemoveWorkspaceConfirmationDoesNotFallOnTheWorkspaceThatTookItsName() async throws {
+    /// 两个外部文件夹同名，列表里是「笔记」和「笔记 2」。「移除笔记？」的确认框开着的时候，另一个窗口先把「笔记」移除了：
+    /// 这一个收起，「移除笔记 2？」的留着；迟到的「移除」也移不到「笔记 2」头上。问的那个自己换了名字的，标题对不上了，也收起。
+    func testRemoveWorkspaceConfirmationStaysWithItsFolder() async throws {
         let app = try makeTwoWindowApp()
         let (store, first, second) = (app.store, app.first, app.second)
         let base = URL.temporaryDirectory.appending(path: "mdmde.dupext.\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -128,45 +128,50 @@ final class WindowPendingRequestTests: XCTestCase {
         try Data("# 2\n".utf8).write(to: dir2.appending(path: "b.md"))
         let ws1 = try await store.mountExternalFolder(url: dir1)
         let ws2 = try await store.mountExternalFolder(url: dir2)
-        _ = store.consumeExternalNameChanges().renamed
-        XCTAssertNotEqual(ws1.path, ws2.path)
+        XCTAssertEqual(store.externalFolderNames, ["笔记", "笔记 2"])
 
         first.requestRemoveWorkspace(at: ws1.path)
         let stale = try XCTUnwrap(first.pendingRemoveWorkspace)
         let third = WindowModel(shared: app.shared, isPrimaryWindow: false)
         third.requestRemoveWorkspace(at: ws2.path)
-        XCTAssertEqual(third.pendingRemoveWorkspace?.workspaceID, ws2.id)
+        XCTAssertEqual(third.dialogs.all.first?.title(in: third), "从列表中移除“笔记 2”？")
         second.removeWorkspace(at: ws1.path)
-        try await waitUntil { store.isFile("\(ws1.path)/b.md") }
-        // 问的那个还在，只是顶上来换了名字：标题里写的是旧名字，也收起
-        try await waitUntil { third.pendingRemoveWorkspace == nil }
-        XCTAssertTrue(store.workspaces.contains { $0.id == ws2.id })
-        XCTAssertNil(store.workspace(at: ws2.path), "剩下的那个文件夹顶上来，用了被移除的那个的名字")
+        try await waitUntil { first.pendingRemoveWorkspace == nil }
+        XCTAssertEqual(store.externalFolderNames, ["笔记 2"])
+        XCTAssertEqual(third.pendingRemoveWorkspace?.path, ws2.path, "问的那个没变，留着")
 
-        XCTAssertNil(first.pendingRemoveWorkspace, "它问的那个文件夹已经移除了，确认框要收起")
-        // 点「移除」和收起撞在一起，后到的不算；就算先到，按ID也移除不到另一个文件夹
+        // 点「移除」和收起撞在一起，后到的不算；就算先到，也移除不到另一个文件夹
         first.confirmRemoveWorkspace(stale)
         first.ask(.removeWorkspace(stale))
         first.confirmRemoveWorkspace(stale)
         try await waitUntil { first.pendingErrorAlert != nil }
         XCTAssertEqual(first.pendingErrorAlert?.title, "无法移除工作区")
-        XCTAssertTrue(store.isFile("\(ws1.path)/b.md"), "另一个文件夹不能被这个确认框移除")
-
-        // 列表里多了别的文件夹，问的这个没变，留着
-        first.requestRemoveWorkspace(at: ws1.path)
-        XCTAssertEqual(first.pendingRemoveWorkspace?.workspaceID, ws2.id)
-        second.mountFolder(url: dir1, replacingWorkspaceID: nil)
-        try await waitUntil { store.workspaces.filter(\.isExternalBookmark).count == 2 }
-        XCTAssertNotNil(first.pendingRemoveWorkspace)
-        // 没变的，按下去正好移除它
+        XCTAssertEqual(first.pendingErrorAlert?.message, "“笔记”当前不可移除。")
+        XCTAssertTrue(store.isFile("\(ws2.path)/b.md"), "另一个文件夹不能被这个确认框移除")
         first.dismissFirstDialog()
+
+        // 列表里多了别的文件夹，问的这个没变，留着。改了名再选一次的，标题里是旧名字，收起
+        first.requestRemoveWorkspace(at: ws2.path)
+        second.mountFolder(url: dir1, replacingWorkspaceID: nil)
+        try await waitUntil { store.externalFolderNames == ["笔记 2", "笔记"] }
+        XCTAssertNotNil(first.pendingRemoveWorkspace)
+        let renamed = dir2.deletingLastPathComponent().appending(path: "日记", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: dir2, to: renamed)
+        second.mountFolder(url: renamed, replacingWorkspaceID: nil)
+        try await waitUntil { store.externalFolderNames == ["日记", "笔记"] }
+        XCTAssertNil(first.pendingRemoveWorkspace)
+        XCTAssertNil(third.pendingRemoveWorkspace)
+        // 没变的，按下去正好移除它
+        first.requestRemoveWorkspace(at: ws2.path)
+        XCTAssertEqual(first.dialogs.all.first?.title(in: first), "从列表中移除“日记”？")
         XCTAssertTrue(first.press("移除"))
-        try await waitUntil { !store.workspaces.contains { $0.id == ws2.id } }
-        XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).count, 1)
+        try await waitUntil { store.externalFolderNames == ["笔记"] }
+        XCTAssertNil(store.workspace(at: ws2.path))
         XCTAssertTrue(first.dialogs.all.isEmpty)
     }
 
-    func testReauthorizingAnEarlierWorkspaceShiftsDuplicateNamesInOneBatch() async throws {
+    /// 列表里是「Other」「Notes」「Notes 2」，替第一个重新选了一个也叫「Notes」的：只有它自己换名字，后两个的页、收藏都不动。
+    func testReauthorizingAnEarlierWorkspaceLeavesItsNamesakesAlone() async throws {
         let app = try makeTwoWindowApp()
         let (store, shared, first, second) = (app.store, app.shared, app.first, app.second)
         let root = URL.temporaryDirectory.appending(path: "mdmde.shift.\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -189,16 +194,13 @@ final class WindowPendingRequestTests: XCTestCase {
         let replacement = root.appending(path: "A/Notes")
         try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
         first.mountFolder(url: replacement, replacingWorkspaceID: sources[0].id)
-        let bNew = c
-        let cNew: WorkspacePath = "\(WorkspacePath(.external, ["Notes 3"]))/共同文件名.md"
-        try await waitUntil { store.isFile(cNew) }
-        try await waitUntil { cSession.logicalPath == cNew || bSession.isDetached }
+        try await waitUntil { store.externalFolderNames == ["Notes 3", "Notes", "Notes 2"] }
         XCTAssertFalse(bSession.isDetached || cSession.isDetached)
-        XCTAssertEqual(first.currentDocument, bNew)
-        XCTAssertEqual(second.currentDocument, cNew)
-        XCTAssertTrue(first.documentSession(for: bNew) === bSession)
-        XCTAssertTrue(second.documentSession(for: cNew) === cSession)
-        XCTAssertEqual(shared.favorites, [bNew, cNew], "不能把已改过一次的路径接着改第二次")
+        XCTAssertEqual(first.currentDocument, b)
+        XCTAssertEqual(second.currentDocument, c)
+        XCTAssertTrue(first.documentSession(for: b) === bSession)
+        XCTAssertTrue(second.documentSession(for: c) === cSession)
+        XCTAssertEqual(shared.favorites, [b, c])
         XCTAssertEqual(bSession.currentText, "# 1\n")
         XCTAssertEqual(cSession.currentText, "# 2\n")
     }

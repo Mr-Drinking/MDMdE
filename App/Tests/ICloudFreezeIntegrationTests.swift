@@ -118,7 +118,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: d.env.docsB.appending(path: "笔记/没有.md").path))
     }
 
-    /// 本机的文件夹叫「iCloud:笔记」，和 iCloud 没有关系：冻结、关掉 iCloud 云盘，里面开着的照常写、照常存，不灰显、不收走。
+    /// 本机的文件夹叫「iCloud:笔记」，和 iCloud 没有关系：冻结、换号、关掉 iCloud 云盘，里面开着的照常写、照常存，不灰显、不收走。
     func testLocalFolderNamedLikeICloudIsNotFrozen() async throws {
         let d = try await auditDevice(), path = WorkspacePath(.local, ["iCloud:笔记", "甲.md"])
         let file = d.env.localDocs.appending(path: path.inner)
@@ -139,6 +139,8 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         try await auditFreeze(d)
         XCTAssertTrue(cloud.isFrozen)
         try await write("冻结着")
+        try await secondSwitchToB(d)
+        try await write("换号了")
         let error = await d.shared.disableICloudDrive()
         XCTAssertNil(error)
         try await write("关掉了")

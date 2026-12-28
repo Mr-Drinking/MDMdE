@@ -23,6 +23,16 @@ public struct SavedViewportSnapshot: Codable, Equatable, Sendable {
     }
 }
 
+extension SavedViewportSnapshot {
+    /// 存下的各篇看到哪儿，逐条读：认不出的那一条不连累别的。
+    public static func records(from data: Data) -> [WorkspacePath: SavedViewportSnapshot] {
+        let saved = (try? JSONDecoder().decode([String: Lossy<SavedViewportSnapshot>].self, from: data)) ?? [:]
+        return saved.reduce(into: [:]) { records, entry in
+            if let path = WorkspacePath(stored: entry.key), let snapshot = entry.value.value { records[path] = snapshot }
+        }
+    }
+}
+
 public enum UnsavedCloseReason: Equatable, Sendable {
     /// 改动存不进原件（原件暂时用不了、没有权限、磁盘满）。
     case saveFailed

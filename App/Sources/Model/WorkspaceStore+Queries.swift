@@ -51,20 +51,6 @@ extension WorkspaceStore {
         workspaces.first { $0.path == root }
     }
 
-    /// 外部文件夹在列表里的名字会变：重新选了，或者前面的同名文件夹移除了。改磁盘的操作要等扫描，动手以前记下各叫什么，
-    /// 做完交回去的路径换成现在的名字（`currentPath`）。不然标签页、收藏会改到顶了旧名字的另一个文件夹头上。
-    func folderNames() -> FolderNames {
-        FolderNames(ids: Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.path, $0.id) }) { first, _ in first })
-    }
-
-    func currentPath(_ path: WorkspacePath, since names: FolderNames) -> WorkspacePath { listedPath(path, since: names) ?? path }
-
-    /// 同上，那个文件夹已经移除了为 nil：旧名字可能已经归了别的文件夹，不能照着去找。
-    func listedPath(_ path: WorkspacePath, since names: FolderNames) -> WorkspacePath? {
-        guard let id = names.ids[path.root] else { return path }
-        return workspaces.first { $0.id == id }.flatMap { path.rewritten(from: path.root, to: $0.path) }
-    }
-
     func workspaceRootURL(forDocumentPath path: WorkspacePath) -> URL? {
         if path.parent == nil {
             return path.isInICloud ? iCloudDocumentsDirectoryURL : documentsDirectoryURL
@@ -102,14 +88,15 @@ extension WorkspaceStore {
 
     /// 这条路径查不到的时候，是没有，还是不知道。只有一部分列不出的，列得出的那部分照常。
     func stage(ofPath path: WorkspacePath) -> DataStage {
-        guard let part = listedPart(of: path) else { return .absent }
+        // 不在列表里的外部文件夹，是移除了，还是挂载表没读全、不知道
+        guard let part = listedPart(of: path) else { return knowsEveryExternalFolder ? .absent : .unavailable }
         let stage = stage(of: part)
         return stage == .incomplete && !isUnlisted(path, in: part) ? .complete : stage
     }
 
     /// 查不到也可能还在：它那一份没齐。清理找不到的最近项目、标签页以前先问它，要整份齐了才清。
     func mayStillExist(_ path: WorkspacePath) -> Bool {
-        listedPart(of: path).map { !stage(of: $0).isConclusive } ?? false
+        listedPart(of: path).map { !stage(of: $0).isConclusive } ?? !knowsEveryExternalFolder
     }
 
     /// 所在的外部文件夹还没扫到（刚打开 App）：可以先到那一页等着，扫到了接着打开。

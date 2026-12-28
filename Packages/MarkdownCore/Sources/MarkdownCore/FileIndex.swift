@@ -20,16 +20,4 @@ public struct FileIndex: Equatable, Sendable {
         childPaths.merge(other.childPaths) { _, new in new }
         urls.merge(other.urls) { _, new in new }
     }
-
-    /// 根文件夹在列表里换了名字（前面的同名文件夹移除了，后面的顶上来）：里面的路径跟着改，不用重新扫描。
-    public func renamed(from old: WorkspacePath, to new: WorkspacePath) -> FileIndex {
-        guard !old.isSpelledLike(new) else { return self }
-        func next(_ path: WorkspacePath) -> WorkspacePath { path.rewritten(from: old, to: new) ?? path }
-        var result = FileIndex()
-        result.folders = Set(folders.map(next))
-        result.files = Set(files.map(next))
-        result.childPaths = Dictionary(childPaths.map { (next($0.key), $0.value.map(next)) }) { first, _ in first }
-        result.urls = Dictionary(urls.map { (next($0.key), $0.value) }) { first, _ in first }
-        return result
-    }
 }

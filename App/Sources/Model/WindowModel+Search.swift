@@ -91,13 +91,11 @@ extension WindowModel {
 
     private func searchText(_ needle: String) async {
         let texts = shared.documentTexts(of: store.files.lazy.filter { [store] in store.isEditableTextFile($0) })
-        // 查的时候文件夹可能换了名字
-        let names = store.folderNames()
         for await report in TextSearch.reports(for: needle, in: texts.sources, names: store.externalNames, patience: shared.linkCheckLimit, reading: texts.read) {
             guard !Task.isCancelled else { return }
             if searchedText != needle { expandedHits = [] }
             searchedText = needle
-            searchHits = report.hits.map { $0.moved(to: store.currentPath($0.path, since: names)) }
+            searchHits = report.hits
             searchUnread = report.unread + texts.skipped
             didSearchStopEarly = report.hits.count >= TextSearch.limit
         }

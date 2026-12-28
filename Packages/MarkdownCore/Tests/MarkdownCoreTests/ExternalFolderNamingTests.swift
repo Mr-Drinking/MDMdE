@@ -69,12 +69,11 @@ final class ExternalFolderNamingTests: XCTestCase {
         XCTAssertEqual(name(nil, "我的iPhone"), "我的iPhone")
     }
 
-    /// 系统的显示名把磁盘上的冒号写成斜杠：换回来，不然路径断成两截。早先存下的还写着斜杠，列出来时也换，换了再去重。
+    /// 系统的显示名把磁盘上的冒号写成斜杠：换回来，不然写进链接就断成两截。
     func testColonsAreKeptAsOnDisk() {
         XCTAssertEqual(name("10/30 资料", "10:30 资料"), "10:30 资料")
+        XCTAssertEqual(name("a/b/c", "a:b:c"), "a:b:c")
         XCTAssertEqual(name(nil, "10:30 资料"), "10:30 资料")
-        XCTAssertEqual(ExternalFolderNaming.listedName(for: "10/30 资料"), "10:30 资料")
-        XCTAssertEqual(listed([("10:30 资料", nil), ("10/30 资料", nil), ("a/b/c", nil)]), ["10:30 资料", "10:30 资料 2", "a:b:c"])
     }
 
     // MARK: 地址栏：根文件夹也叫「我的iPhone」
@@ -115,32 +114,5 @@ final class ExternalFolderNamingTests: XCTestCase {
                 "\(root)/新稿.md"
             )
         }
-    }
-
-    // MARK: 列表里的名字
-
-    private func listed(_ rows: [(String, String?)]) -> [String] {
-        let rows = rows.map { ExternalFolderNaming.Row(id: UUID(), displayName: $0.0, keptName: $0.1) }
-        let names = ExternalFolderNaming.listedNames(for: rows)
-        return rows.map { names[$0.id] ?? "没有名字" }
-    }
-
-    func testSameNamedFoldersAreNumberedInOrder() {
-        XCTAssertEqual(listed([("资料", nil), ("笔记", nil), ("资料", nil), ("资料", nil)]), ["资料", "笔记", "资料 2", "资料 3"])
-        XCTAssertEqual(listed([("Notes", nil), ("notes", nil), ("notes 2", nil)]), ["Notes", "notes 2", "notes 2 2"], "不区分大小写")
-        XCTAssertEqual(listed([("", nil), ("", nil)]), ["外部文件夹", "外部文件夹 2"])
-    }
-
-    /// 还没扫到的行占着上次的名字，先扫完的同名行绕开；都扫完了照先后排。
-    func testRowsNotScannedYetKeepTheirNames() {
-        // 上次「资料」「资料 2」，后一个先扫完
-        XCTAssertEqual(listed([("资料", "资料"), ("资料", nil)]), ["资料", "资料 2"])
-        // 上次关掉以前，前一个刚重选成「资料新」，后一个还没来得及顶上来
-        XCTAssertEqual(listed([("资料新", nil), ("资料", "资料 2")]), ["资料新", "资料 2"])
-        XCTAssertEqual(listed([("资料新", "资料"), ("资料", nil)]), ["资料", "资料 2"], "收藏还指着前一个，后一个不能先叫「资料」")
-        XCTAssertEqual(listed([("资料新", nil), ("资料", nil)]), ["资料新", "资料"])
-        // 前一个改成了后一个正占着的名字
-        XCTAssertEqual(listed([("笔记", nil), ("笔记", "笔记")]), ["笔记 2", "笔记"])
-        XCTAssertEqual(listed([("笔记", nil), ("笔记", nil)]), ["笔记", "笔记 2"])
     }
 }

@@ -170,7 +170,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   文件变化走`FileChangeChannel`，路径身份用`MarkdownCore.PathIdentity`。应用内移动先关稿，不能凭近期用过的路径跳过呈现者通知（ADR-007）。
 - 后台协调着读写磁盘用`MarkdownCore.FileCoordination`，不直接调`NSFileCoordinator`的同步写法；会话的写入标`cancellable: false`。往用户的文件夹里放新项目用`MarkdownCore.UnfinishedItem`，放齐了才有正式名字。用户发起的文件操作经`WindowModel.run`登记，列表里看得到进度、能取消（ADR-007「进度和取消」）。
   文件索引按本机、iCloud、每个外部文件夹分份，各扫各的，改完磁盘只等改到的那几份（`rescan(touching:)`）；启动不等外部文件夹。索引里查不到不等于没有了：要等的、要清理的先问那一份的阶段（`WorkspaceStore.stage(of:)`），不自己拿标志去拼（ADR-007「各份数据齐不齐」）。
-  挂载、卸载外部文件夹只动目标那一行，能用的行访问不能停下又重新开始；列表、索引、名字同一刻换（ADR-007「文件索引与外部文件夹的挂载」）。
+  挂载、卸载外部文件夹只动目标那一行，能用的行访问不能停下又重新开始；列表、索引、名字表同一刻换。编号变了只有两行并成一行（`ExternalFolderChanges`），记录都改好了，挂载表才存盘（ADR-007「文件索引与外部文件夹的挂载」）。
 - 关页和注销窗口只释放引用。有改动的会话只有保存成功、同版本另存成功或用户明确放弃才能离池。备份成功也要保留原会话。
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
 - 提示框、文件选择器、快速查看一律经`WindowModel.ask`排队，由`DialogPresenter`在自己的窗口里弹，不用SwiftUI的`.alert`、`.confirmationDialog`、`.fileImporter`、`.quickLookPreview`；
@@ -189,7 +189,7 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，
   不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。
-- 工作区里的路径一律是 `MarkdownCore.WorkspacePath`（在哪一处，加一级一级的名字），不写成 `String`，也不拼成文字再切：名字里可以有冒号。给人看、排先后、拷贝、写进链接的先经名字表换成 `ShownPath`（`WorkspaceStore.shown(_:)`），存盘用 `stored`，两样不能混；`name` 只用在文件和里面的文件夹上，外部文件夹自己的名字也查名字表。
+- 工作区里的路径一律是 `MarkdownCore.WorkspacePath`（在哪一处，加一级一级的名字；外部文件夹的头一级是它在挂载表里的编号，一直不变），不写成 `String`，也不拼成文字再切：名字里可以有冒号。给人看、排先后、拷贝、写进链接的先经名字表换成 `ShownPath`（`WorkspaceStore.shown(_:)`），存盘用 `stored`，两样不能混；`name` 只用在文件和里面的文件夹上，外部文件夹自己的名字也查名字表。编号绝不能显示、写进文稿。
   链接、磁盘地址这类本来就是文字的，切用 `WorkspacePath.components(of:)`，比用 `PathIdentity.isSameOrDescendant`，不用 `split(separator: "/")`、`hasPrefix(文件夹 + "/")`（[Swift 与系统接口](docs/pitfalls/swift-and-system-apis.md)）。
 - 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
   iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。

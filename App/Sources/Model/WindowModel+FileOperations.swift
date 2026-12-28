@@ -17,20 +17,16 @@ extension WindowModel {
     private func run(
         _ kind: FileActivity.Kind, on rows: [FileActivity.Row], failing title: String, _ work: @escaping @MainActor () async throws -> Void
     ) {
-        shared.fileActivities.start(kind, on: rows, names: store.folderNames()) { [self] in
+        shared.fileActivities.start(kind, on: rows) { [self] in
             do { try await work() } catch {
                 if !Task.isCancelled { showFileOperationError(title: title, error) }
             }
         }
     }
 
-    /// 这一行上还没做完的文件操作（等了半秒以上的）。外部文件夹等的时候换了名字，转圈跟着那一行走。
+    /// 这一行上还没做完的文件操作（等了半秒以上的）。
     func fileActivities(on path: WorkspacePath) -> [FileActivity] {
-        shared.fileActivities.slow.filter { activity in
-            activity.rows.contains {
-                if case .item(let started) = $0 { store.listedPath(started, since: activity.names) == path } else { false }
-            }
-        }
+        shared.fileActivities.slow.filter { $0.rows.contains(.item(path)) }
     }
 
     func requestOpenExternalFolder(reauthWorkspaceID: UUID? = nil) {
@@ -201,31 +197,24 @@ extension WindowModel {
     }
 
     func requestRemoveWorkspace(at path: WorkspacePath) {
-        guard let id = store.workspace(at: path)?.id else { return }
-        ask(.removeWorkspace(RemoveWorkspaceRequest(workspaceID: id, path: path)))
+        guard let workspace = store.workspace(at: path) else { return }
+        ask(.removeWorkspace(RemoveWorkspaceRequest(path: path, name: workspace.displayName)))
     }
 
     func confirmRemoveWorkspace(_ request: RemoveWorkspaceRequest) {
         guard finishDialog(request.id) else { return }
-        removeWorkspace(request.workspaceID, at: request.path)
+        removeWorkspace(request)
     }
 
-    /// 从列表里移除。关稿要等，等的时候名字可能顺移，按ID认。
-    func removeWorkspace(_ id: UUID?, at path: WorkspacePath) {
+    /// 从列表里移除。
+    func removeWorkspace(_ request: RemoveWorkspaceRequest) {
+        let path = request.path
         run(.remove, on: [.item(path)], failing: "无法移除工作区") { [self] in
-            // 先保存并关闭该工作区下全部打开会话，再释放安全作用域。关稿要等，等的时候前面的同名文件夹可能先被移除、名字顺移：
-            // 按点「移除」那一刻的那一行认，名字变了就按新名字再关一遍，不移除错
-            var unmounted = false
-            while let id, let current = store.workspaces.first(where: { $0.id == id })?.path {
-                do {
-                    unmounted = try await sessions.withClosedDocuments(at: [current]) { store.unmountExternalWorkspace(id) }
-                    break
-                } catch FileOperationBlocked.changed where store.workspace(at: current)?.id != id {
-                    continue
-                }
-            }
-            guard unmounted else {
-                showError(title: "无法移除工作区", message: "“\(store.shown(path).name)”当前不可移除。")
+            // 先保存并关闭该工作区下全部打开会话，再释放安全作用域
+            let isRemoved = try await sessions.withClosedDocuments(at: [path]) { store.unmountExternalWorkspace(at: path) }
+            guard isRemoved else {
+                // 也许是已经不在列表里了，名字用提问时的
+                showError(title: "无法移除工作区", message: "“\(request.name)”当前不可移除。")
                 return
             }
             store.requestRescan()
@@ -272,8 +261,7 @@ extension WindowModel {
             destination: destination,
             defaultName: suggestion,
             showsLongPressHint: showsLongPressHint,
-            cloudPermit: permit,
-            names: store.folderNames()
+            cloudPermit: permit
         )))
     }
 
@@ -338,17 +326,17 @@ extension WindowModel {
             }
             switch request.kind {
             case .file:
-                createDocument(at: request.destination, named: effectiveName, cloudPermit: permit, asked: request.names)
+                createDocument(at: request.destination, named: effectiveName, cloudPermit: permit)
             case .folder:
-                createFolder(at: request.destination, named: effectiveName, cloudPermit: permit, asked: request.names)
+                createFolder(at: request.destination, named: effectiveName, cloudPermit: permit)
             }
             return
         }
         switch request.kind {
         case .file:
-            createDocument(at: request.destination, named: effectiveName, asked: request.names)
+            createDocument(at: request.destination, named: effectiveName)
         case .folder:
-            createFolder(at: request.destination, named: effectiveName, asked: request.names)
+            createFolder(at: request.destination, named: effectiveName)
         }
     }
 
@@ -371,7 +359,7 @@ extension WindowModel {
             guard let first = imported.first else { return }
             switch target.destination {
             case .folder(let folder):
-                setExpanded(store.currentPath(folder, since: target.names), true)
+                setExpanded(folder, true)
             case .builtIn(let name):
                 setLocationSectionExpanded(.workspace, true)
                 setExpanded(WorkspacePath(.local, [name]), true)
@@ -394,8 +382,7 @@ extension WindowModel {
     func createDocument(
         at destination: CreateItemDestination,
         named customName: String? = nil,
-        cloudPermit: ICloudImportPermit? = nil,
-        asked: FolderNames? = nil
+        cloudPermit: ICloudImportPermit? = nil
     ) {
         let capturedPermit = cloudPermit ?? (store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil)
         run(.create, on: [destination.activityRow], failing: "新建文稿失败") { [self] in
@@ -404,7 +391,7 @@ extension WindowModel {
                     throw FileImportIssue.iCloudUnavailable
                 }
             }
-            let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
+            let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit)
             if store.workspace(at: created.root) != nil || store.isRootLooseFile(created) {
                 setLocationSectionExpanded(WorkspaceSection(created.scope), true)
             }
@@ -428,8 +415,7 @@ extension WindowModel {
     func createFolder(
         at destination: CreateItemDestination,
         named customName: String? = nil,
-        cloudPermit: ICloudImportPermit? = nil,
-        asked: FolderNames? = nil
+        cloudPermit: ICloudImportPermit? = nil
     ) {
         let capturedPermit = cloudPermit ?? (store.isICloudDestination(destination) ? (try? store.iCloudImportPermit()) : nil)
         run(.create, on: [destination.activityRow], failing: "新建文件夹失败") { [self] in
@@ -438,7 +424,7 @@ extension WindowModel {
                     throw FileImportIssue.iCloudUnavailable
                 }
             }
-            let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
+            let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit)
             if store.workspace(at: created.root) != nil { setLocationSectionExpanded(WorkspaceSection(created.scope), true) }
             if let parent = created.parent { setExpanded(parent, true) }
             setExpanded(created, true)
@@ -540,7 +526,6 @@ extension WindowModel {
     ) {
         let touchesICloud = dest.isInICloud || paths.contains { $0.isInICloud }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
-        let names = store.folderNames()
         run(.paste, on: [.item(dest)], failing: "粘贴失败") { [self] in
             let targets = await store.replacementTargets(paths, in: dest, policy: policy)
             if touchesICloud {
@@ -566,9 +551,9 @@ extension WindowModel {
                         confirmedTargets: confirmed(), cloudPermit: cloudPermit
                     )
                 }
-                applyCopied(result, into: store.currentPath(dest, since: names))
+                applyCopied(result, into: dest)
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyCopied(error.completed, into: store.currentPath(dest, since: names))
+                applyCopied(error.completed, into: dest)
                 throw error
             }
         }
@@ -603,7 +588,6 @@ extension WindowModel {
     func rename(path: WorkspacePath, to newName: String) {
         let touchesICloud = path.isInICloud
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
-        let names = store.folderNames()
         run(.rename, on: [.item(path)], failing: "重新命名失败") { [self] in
             if touchesICloud {
                 guard let cloudPermit, cloudPermit.isCurrent, store.canUseICloudImportGeneration(cloudPermit.generation) else {
@@ -614,7 +598,7 @@ extension WindowModel {
             let updated = try await sessions.withClosedDocuments(at: [path]) {
                 try await store.rename(path: path, to: newName, cloudPermit: cloudPermit)
             }
-            shared.publishInternalRewrites([store.currentPath(path, since: names): updated])
+            shared.publishInternalRewrites([path: updated])
         }
     }
 
@@ -705,7 +689,6 @@ extension WindowModel {
     ) {
         let touchesICloud = dest.isInICloud || paths.contains { $0.isInICloud }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
-        let names = store.folderNames()
         run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
             let targets = await store.replacementTargets(paths, in: dest, policy: policy)
             if touchesICloud {
@@ -726,9 +709,9 @@ extension WindowModel {
                         confirmedTargets: confirmed(), cloudPermit: cloudPermit
                     )
                 }
-                applyMoved(result, into: store.currentPath(dest, since: names))
+                applyMoved(result, into: dest)
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyMoved(error.completed, into: store.currentPath(dest, since: names))
+                applyMoved(error.completed, into: dest)
                 throw error
             }
         }

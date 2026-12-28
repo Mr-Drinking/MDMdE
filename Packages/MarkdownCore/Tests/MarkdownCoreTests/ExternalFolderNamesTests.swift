@@ -37,6 +37,8 @@ final class ExternalFolderNamesTests: XCTestCase {
             XCTAssertNil(names.path(of: unlisted))
             XCTAssertNil(names.path(closestTo: unlisted))
         }
+        // 反过来，编号不在表里的（移除了，旧页还开着）不写出编号
+        XCTAssertEqual(names.shown(WorkspacePath(externalFolder: UUID()).appending("甲.md")), "External://未打开的文件夹/甲.md")
         XCTAssertNil(names.path(of: "External://docs/甲.md"))
         XCTAssertEqual(names.path(closestTo: "External://docs/甲.md"), docs.appending("甲.md"))
         // 本机、iCloud 里的没有名字要查，同名的也不相干

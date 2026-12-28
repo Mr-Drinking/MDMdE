@@ -117,11 +117,12 @@ struct RenameRequest: Identifiable {
     var target: DeleteTarget?
 }
 
-/// 从列表中移除外部文件夹。认ID，不认名字：前面的同名文件夹移除以后，后面的会顶上来用它的名字。
+/// 从列表中移除外部文件夹。
 struct RemoveWorkspaceRequest: Identifiable {
     let id = UUID()
-    let workspaceID: UUID
     let path: WorkspacePath
+    /// 提问时它叫什么，写在标题里。
+    let name: String
 }
 
 struct MoveRequest: Identifiable, Equatable {
@@ -186,8 +187,6 @@ struct CreateItemRequest: Identifiable, Equatable {
     var showsLongPressHint: Bool = false
     /// 指向 iCloud 目录时在发起命名框时绑定的云端许可，冻结或换号后作废，不能重签给新账号。
     var cloudPermit: ICloudImportPermit? = nil
-    /// 发起命名框时各外部文件夹的名字。回答的时候目标可能换了名字。
-    var names = FolderNames()
 
     var targetsICloud: Bool {
         destination.container.isInICloud
@@ -207,8 +206,6 @@ struct PendingMissingLink: Identifiable, Equatable {
     /// 链接自己说了怎么打开。没说的照设置
     var openInNewTab: Bool?
     var cloudPermit: ICloudImportPermit? = nil
-    /// 提问时各外部文件夹的名字。回答的时候可能变了。
-    var names = FolderNames()
 
     var targetsICloud: Bool {
         (suggestedPath ?? caseMismatchPath)?.isInICloud == true

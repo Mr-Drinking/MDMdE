@@ -276,7 +276,7 @@ extension WindowModel {
         case .deleteSection(let request): request.target(in: sessions) == nil
         // 标题里写着名字，换了名字也作废
         case .removeWorkspace(let request):
-            store.workspaces.first { $0.id == request.workspaceID }?.path != request.path
+            store.workspace(at: request.path)?.displayName != request.name
         case .question(let question): !shared.openQuestions.contains(question)
         case .turnOffICloudDrive: !isICloudDriveEnabled
         case .create, .rename, .delete, .moveConflict, .externalURL, .missingLink, .error, .fileImporter, .quickLook: false

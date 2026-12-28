@@ -17,14 +17,6 @@ final class FileIndexTests: XCTestCase {
         return index
     }
 
-    /// 改了名和重新扫一遍一样；名字是它开头的别的文件夹不受影响。
-    func testRenamingARootMatchesAFreshScan() {
-        XCTAssertEqual(index("External://资料 2", at: "/二").renamed(from: "External://资料 2", to: "External://资料"), index("External://资料", at: "/二"))
-        let other = index("External://资料 2", at: "/二")
-        XCTAssertEqual(other.renamed(from: "External://资料", to: "External://新"), other)
-        XCTAssertEqual(other.renamed(from: "External://资料 2", to: "External://资料 2"), other)
-    }
-
     func testMergingKeepsEveryPart() {
         var merged = index("斟酌笔记", at: "/本机")
         merged.merge(index("External://资料", at: "/外面"))

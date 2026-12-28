@@ -296,7 +296,7 @@ final class SharedAppStore {
 
     private static let expandedKey = "mdmde_expandedFolders_v2"
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
-    private static let recentKey = "mdmde_recentDocuments_v1"
+    private static let recentKey = "mdmde_recentDocuments_v2"
     /// 收藏条目（R1）。
     private static let favoriteEntriesKey = "mdmde_favoriteEntries_v2"
     /// 读不出的本机数据另存在这里（每次读不出追加一份，不删）。
@@ -425,7 +425,7 @@ final class SharedAppStore {
         persistFavoriteEntries()
         refreshFavoriteList()
         for part in resolvedStore.indexParts where !resolvedStore.stage(of: part).isConclusive { uncheckedParts[part] = .leftFromLastRun }
-        resolvedStore.onIndexApplied = { [weak self] in self?.indexDidApply() }
+        resolvedStore.onIndexApplied = { [weak self] in self?.indexDidApply($0) }
         resolvedStore.onFileChanges = { [weak self] batch in self?.fileChanges.publish(batch) }
         resolvedStore.unsavedDocumentPaths = { [weak self] in
             var paths: Set<WorkspacePath> = []
@@ -1359,9 +1359,9 @@ final class SharedAppStore {
         }
     }
 
-    /// 列表和索引刚换上：名字变了的先跟上，再看收藏、等着的备份、启动时留着的标签页。
-    private func indexDidApply() {
-        applyExternalNameChanges()
+    /// 列表和索引刚换上：外部文件夹移除了、并到别处的先跟上，再看收藏、等着的备份、启动时留着的标签页。
+    private func indexDidApply(_ changes: ExternalFolderChanges) {
+        followExternalFolders(changes)
         if iCloudSync == nil, isICloudColdStartConnecting, !store.iCloudState.isLoading {
             _ = applyICloudFreezeSignal(freezeSignal(for: store.iCloudState))
         }
@@ -1588,23 +1588,20 @@ final class SharedAppStore {
         }
     }
 
-    /// 外部文件夹移除了、换了名字：列表和索引换上的同一刻，会话、标签页、收藏一起跟着改，中间没有两边对不上的时候。
-    /// 名字都没变也再核对一次停在核对里的页：它所在的文件夹可能刚接回来。
-    private func applyExternalNameChanges() {
-        let changes = store.consumeExternalNameChanges()
-        for name in changes.removed { publishInternalDelete(name) }
-        let mappings = Dictionary(changes.renamed.map { ($0.old, $0.new) }, uniquingKeysWith: { first, _ in first })
-        renameWaitingBackups(using: mappings)
-        sessions.externalFoldersDidChange(renamed: mappings)
-        publishInternalRewrites(mappings)
-        store.persistFollowedExternalNames()
+    /// 外部文件夹移除了、并到了别处：列表和索引换上的同一刻，会话、备份、标签页、收藏一起跟着改，中间没有两边对不上的时候。
+    /// 都没有也核对一遍开着的页：它所在的那一行可能换了文件夹、换了地方，也可能刚接回来。
+    private func followExternalFolders(_ changes: ExternalFolderChanges) {
+        for folder in changes.removed { publishInternalDelete(folder) }
+        moveWaitingBackups(using: changes.merged)
+        sessions.externalFoldersDidChange(merged: changes.merged)
+        publishInternalRewrites(changes.merged, mergesIntoExisting: true)
         sessions.retryRemovalChecks()
     }
 
-    func publishInternalRewrites(_ mappings: [WorkspacePath: WorkspacePath]) {
+    func publishInternalRewrites(_ mappings: [WorkspacePath: WorkspacePath], mergesIntoExisting: Bool = false) {
         guard !mappings.isEmpty else { return }
-        // 映射已经完整描述迁移。把来源再广播成删除会误删大小写等价的云端收藏和重编号后的新条目。
-        fileChanges.publish(FileChangeBatch(internalRewrites: mappings))
+        // 映射已经完整描述迁移。把来源再广播成删除，会误删大小写等价的云端收藏。
+        fileChanges.publish(FileChangeBatch(internalRewrites: mappings, mergesIntoExisting: mergesIntoExisting))
     }
 
     func publishInternalDelete(_ prefix: WorkspacePath) {

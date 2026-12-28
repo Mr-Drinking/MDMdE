@@ -7,8 +7,8 @@ import MarkdownCore
 
 extension WorkspaceStore {
     /// 测试里按列表里的那一行移除外部文件夹，并等随后的重新扫描做完。App 里这两步由 `WindowModel.removeWorkspace` 做。
-    func unmountExternalWorkspace(at path: WorkspacePath) async -> Bool {
-        guard let id = workspace(at: path)?.id, unmountExternalWorkspace(id) else { return false }
+    func unmountAndRescan(_ path: WorkspacePath) async -> Bool {
+        guard unmountExternalWorkspace(at: path) else { return false }
         await rescanAllWorkspacesAsync()
         return true
     }

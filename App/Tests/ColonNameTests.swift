@@ -26,7 +26,8 @@ final class ColonNameTests: XCTestCase {
         try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
         let store = WorkspaceStore(
             defaults: env.defaults, documentsDirectoryURL: env.documents, iCloudDocumentsDirectoryURL: cloud, localDeviceName: "iPhone",
-            trashItem: { try FileManager.default.removeItem(at: $0) }, securityScope: env.ledger.system
+            trashItem: { try FileManager.default.removeItem(at: $0) }, securityScope: env.ledger.system,
+            newFolderID: TestFolderID.maker(env.defaults)
         )
         let shared = SharedAppStore(store: store, defaults: env.defaults, backupDirectory: env.root.appending(path: "Backups", directoryHint: .isDirectory))
         return App(env: env, store: store, shared: shared, window: WindowModel(shared: shared, isPrimaryWindow: true))
@@ -70,12 +71,19 @@ final class ColonNameTests: XCTestCase {
         win.toggleFavorite(folder)
         XCTAssertEqual(win.favorites, [folder, renamed])
         win.openFile(renamed)
+        let unsaved = try await loadedSession(renamed, in: win)
+        unsaved.applyExternalBatchReplacement("[去](12%3A30.md)没存\n")
+        _ = await unsaved.backUpNow()?.value
         app = try launch(env)
         win = app.window
         XCTAssertEqual(win.favorites, [folder, renamed])
         XCTAssertEqual(win.favorites.map(win.favoriteStatus), [.available, .available])
         XCTAssertEqual(win.recent.first, renamed)
         XCTAssertEqual(win.currentDocument, renamed, "标签页接得回来")
+        try await waitUntil { app.shared.sessions.existingSession(for: renamed)?.isLoaded == true }
+        let resumed = try XCTUnwrap(app.shared.sessions.existingSession(for: renamed))
+        XCTAssertEqual(resumed.currentText, "[去](12%3A30.md)没存\n", "没存的字接回原件")
+        XCTAssertTrue(resumed.canEdit)
         for text in ["Local://10:30 会议/a:b.md", "10:30 会议/a:b", "a:b.md"] { XCTAssertEqual(win.resolvePath(text), .document(renamed), text) }
         XCTAssertEqual(win.searchFiles("a:b"), [renamed])
         win.toggleFavorite(folder)
@@ -84,10 +92,12 @@ final class ColonNameTests: XCTestCase {
         // 移动、复制、删除
         let box = try await app.store.createFolder(at: .iCloudDocumentsRoot, named: "箱:子")
         XCTAssertEqual(box, WorkspacePath(.iCloud, ["箱:子"]))
+        resumed.applyExternalBatchReplacement("[去](12%3A30.md)移动前刚写\n")
+        XCTAssertNotEqual(app.text("Documents/10:30 会议/a:b.md"), resumed.currentText + "\n", "还没存")
         win.move(paths: [renamed], toFolder: box)
         let moved = box.appending("a:b.md")
         try await waitUntil { win.currentDocument == moved }
-        XCTAssertEqual(app.text("Cloud/箱:子/a:b.md"), "[去](12%3A30.md)\n")
+        XCTAssertEqual(app.text("Cloud/箱:子/a:b.md"), "[去](12%3A30.md)移动前刚写\n", "先存好再移")
         XCTAssertEqual(win.favorites, [moved], "收藏跟着走")
         win.duplicate(path: moved)
         try await waitUntil { app.store.isFile(box.appending("a:b副本.md")) }
@@ -112,7 +122,7 @@ final class ColonNameTests: XCTestCase {
         let places: [(path: WorkspacePath, file: String)] = [
             (WorkspacePath(.local, ["iCloud:笔记", "甲.md"]), "Documents/iCloud:笔记/甲.md"), (WorkspacePath(.local, ["笔记", "甲.md"]), "Documents/笔记/甲.md"),
             (WorkspacePath(.local, ["External:资料", "甲.md"]), "Documents/External:资料/甲.md"), (WorkspacePath(.iCloud, ["笔记", "甲.md"]), "Cloud/笔记/甲.md"),
-            (WorkspacePath(.iCloud, ["Local:笔记", "甲.md"]), "Cloud/Local:笔记/甲.md"), (WorkspacePath(.external, ["资料", "甲.md"]), "外面/资料/甲.md"),
+            (WorkspacePath(.iCloud, ["Local:笔记", "甲.md"]), "Cloud/Local:笔记/甲.md"), ("External://资料/甲.md", "外面/资料/甲.md"),
         ]
         for (_, file) in places { try makeFolder(env, (file as NSString).deletingLastPathComponent, ["甲.md": "\(file)\n"]) }
         var app = try launch(env), win = app.window

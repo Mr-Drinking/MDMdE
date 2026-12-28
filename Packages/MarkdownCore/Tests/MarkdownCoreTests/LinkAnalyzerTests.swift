@@ -212,7 +212,7 @@ final class LinkAnalyzerTests: XCTestCase {
             "笔记", "a", "Z9", "é", "が", "_", "-", " ", ":", "(", ")", "&", "'", "#", "%", "[", "]", "！", "·", "🚀", ".",
             "\u{FA19}社", "k\u{2126}", "\u{212B}", "\u{1EC5}", "\u{EA}\u{303}", "e\u{301}",
         ]
-        var found = 0
+        var found = 0, foundOutside = 0
         for round in 0..<300 {
             let name = (0..<Int.random(in: 1...6, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined()
             let stem = name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
@@ -240,9 +240,11 @@ final class LinkAnalyzerTests: XCTestCase {
             let links = Backlinks.links(to: target, in: try XCTUnwrap(result), at: source, text: text, files: [target, source], folders: [folder])
             guard !links.isEmpty else { continue }
             found += 1
+            foundOutside += target.isExternal ? 1 : 0
             XCTAssertTrue(Backlinks.mightLink(text, to: target, from: source), "种子\(seed)，第\(round)轮：\(source)里的\(text) → \(target)")
         }
         XCTAssertGreaterThan(found, 200, "种子\(seed)：多数写法应当认得出来，不然这条等于没测")
+        XCTAssertGreaterThan(foundOutside, 20, "种子\(seed)：外部文件夹里的也要认得出来")
     }
 }
 #endif

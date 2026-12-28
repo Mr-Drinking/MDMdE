@@ -66,8 +66,10 @@ public enum RescanScope: Equatable, Sendable {
 
 public struct FileChangeBatch: Equatable, Sendable {
     public let changes: [FileChange]
-    /// 仅应用内操作（改名、移动、外挂工作区重编号）填充；外部移动永远为空。
+    /// 仅应用内操作（改名、移动，外部文件夹并到了别处）填充；外部移动永远为空。
     public let internalRewrites: [WorkspacePath: WorkspacePath]
+    /// `internalRewrites` 是并进本来就在的文件夹里：那边按路径记着的（看到哪儿、行号）是它自己的，不能当成旧文稿剩下的清掉。
+    public let mergesIntoExisting: Bool
     /// 仅大小写或 NFC/NFD 写法变化（旧路径→新路径），不断开、不重建预览。
     public let caseOrNFCRenames: [WorkspacePath: WorkspacePath]
     public let isRescan: Bool
@@ -76,12 +78,14 @@ public struct FileChangeBatch: Equatable, Sendable {
     public init(
         changes: [FileChange] = [],
         internalRewrites: [WorkspacePath: WorkspacePath] = [:],
+        mergesIntoExisting: Bool = false,
         caseOrNFCRenames: [WorkspacePath: WorkspacePath] = [:],
         isRescan: Bool = false,
         rescanScope: RescanScope = .everything
     ) {
         self.changes = changes
         self.internalRewrites = internalRewrites
+        self.mergesIntoExisting = mergesIntoExisting
         self.caseOrNFCRenames = caseOrNFCRenames
         self.isRescan = isRescan
         self.rescanScope = rescanScope
@@ -210,17 +214,6 @@ public enum FileChangeCoalescer {
     public struct DiffResult: Equatable, Sendable {
         public let changes: [FileChange]
         public let caseOrNFCRenames: [WorkspacePath: WorkspacePath]
-
-        /// 比较的时候根文件夹叫 `old`，现在列表里叫 `new`。
-        public func renamed(from old: WorkspacePath, to new: WorkspacePath) -> DiffResult {
-            func next(_ path: WorkspacePath) -> WorkspacePath { path.rewritten(from: old, to: new) ?? path }
-            return DiffResult(
-                changes: changes.map {
-                    FileChange(path: next($0.path), kind: $0.kind, isDirectory: $0.isDirectory, forceDiskCheck: $0.forceDiskCheck)
-                },
-                caseOrNFCRenames: Dictionary(caseOrNFCRenames.map { (next($0.key), next($0.value)) }) { first, _ in first }
-            )
-        }
     }
 
     /// 比较扫描前后的文件与文件夹集合，生成已合并的增量事件；唯一对应的仅大小写/NFC 变化归入 `caseOrNFCRenames`。
@@ -319,6 +312,7 @@ public final class FileChangeChannel {
         let normalized = FileChangeBatch(
             changes: coalesced,
             internalRewrites: batch.internalRewrites,
+            mergesIntoExisting: batch.mergesIntoExisting,
             caseOrNFCRenames: batch.caseOrNFCRenames,
             isRescan: batch.isRescan,
             rescanScope: batch.rescanScope

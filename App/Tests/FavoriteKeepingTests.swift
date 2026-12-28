@@ -18,7 +18,7 @@ final class FavoriteKeepingTests: XCTestCase {
 
     private typealias Env = (root: URL, localDocs: URL, container: URL, containerDocs: URL, defaults: UserDefaults)
 
-    private static let savedRecentKey = "mdmde_recentDocuments_v1"
+    private static let savedRecentKey = "mdmde_recentDocuments_v2"
 
     /// 测试中途换掉容器解析结果用（解析在后台线程上跑）。
     private final class ContainerBox: @unchecked Sendable {
@@ -950,10 +950,11 @@ extension FavoriteKeepingTests {
         """#.utf8)
         env.defaults.set(favorites, forKey: "mdmde_favoriteEntries_v2")
         env.defaults.set(tabs, forKey: "mdmde_openTabs_v1")
-        env.defaults.set(["笔记/甲.md", "iCloud:笔记/甲.md"], forKey: Self.savedRecentKey)
-        env.defaults.set(["笔记", "iCloud:笔记"], forKey: "mdmde_expandedFolders_v1")
-        env.defaults.set(Data(#"{"笔记/甲.md":{"caretOffset":2,"topLine":42}}"#.utf8), forKey: "mdmde_viewportSnapshots_v1")
-        env.defaults.set(["笔记/甲.md": true], forKey: "mdmde_documentLineNumbers_v1")
+        let earlier: [String: Any] = [
+            "mdmde_recentDocuments_v1": ["笔记/甲.md", "iCloud:笔记/甲.md"], "mdmde_expandedFolders_v1": ["笔记", "iCloud:笔记"],
+            "mdmde_viewportSnapshots_v1": Data(#"{"笔记/甲.md":{"caretOffset":2,"topLine":42}}"#.utf8), "mdmde_documentLineNumbers_v1": ["笔记/甲.md": true],
+        ]
+        for (key, value) in earlier { env.defaults.set(value, forKey: key) }
 
         for round in ["头一次打开", "再打开"] {
             let device = makeDevice(env: env, kv: kv), window = WindowModel(shared: device.shared, isPrimaryWindow: true)
@@ -972,6 +973,19 @@ extension FavoriteKeepingTests {
             XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md", "笔记/乙.md"], round)
             XCTAssertEqual(env.defaults.array(forKey: "mdmde_unreadableFavoriteEntries_v1") as? [Data], [favorites], "\(round)：另存一份，不重复")
             XCTAssertEqual(env.defaults.data(forKey: "mdmde_openTabs_v1"), tabs, round)
+            // 用过一阵，各样都重新存过，旧的照样原样留着
+            let other = WindowModel(shared: device.shared, isPrimaryWindow: false)
+            other.openFile("笔记/甲.md")
+            let session = try XCTUnwrap(other.documentSession(for: "笔记/甲.md"))
+            XCTAssertNil(session.pendingSnapshot, "\(round)：看到哪儿从头来")
+            await session.waitForOpening()
+            device.shared.sessions.setShowsLineNumbers(false, for: session)
+            device.shared.setExpanded("笔记", true)
+            device.shared.sessions.snapshotAllAndPersist()
+            for (key, value) in earlier { XCTAssertEqual(env.defaults.object(forKey: key) as? NSObject, value as? NSObject, "\(round)：\(key)") }
+            device.shared.sessions.forgetRecords { $0 == "笔记/甲.md" }
+            device.shared.setExpanded("笔记", false)
+            device.shared.recent = ["斟酌笔记/欢迎使用斟酌.md"]
         }
     }
 }

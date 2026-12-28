@@ -498,7 +498,7 @@ final class LinkCompletionTests: XCTestCase {
                 guard let gate else { throw CancellationError() }
                 return try await gate.download(logicalURL: url, placeholderURL: placeholder)
             },
-            securityScope: env.ledger.system
+            securityScope: env.ledger.system, newFolderID: TestFolderID.maker(env.defaults)
         )
         let shared = SharedAppStore(store: store, defaults: env.defaults, backupDirectory: env.root.appending(path: "Backups", directoryHint: .isDirectory))
         return (shared, WindowModel(shared: shared, isPrimaryWindow: false))

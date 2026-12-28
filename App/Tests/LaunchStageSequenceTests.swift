@@ -30,7 +30,7 @@ final class LaunchStageSequenceTests: XCTestCase {
 @MainActor
 private final class LaunchRun {
     private enum Part: CaseIterable { case local, cloud, papers, drive }
-    private struct Item { let path: WorkspacePath; let part: Part; let url: URL; var isGone = false; var draft: String? }
+    private struct Item { var path: WorkspacePath; let part: Part; let url: URL; var isGone = false; var draft: String? }
 
     private(set) var log: [String] = []
     private var random: SplitMix
@@ -90,7 +90,7 @@ private final class LaunchRun {
         unpluggedAtLaunch = Set(faults.filter { $0.value == "拔了" }.keys)
         let isLate = chance(40)
         log.append("重开App\(isLate ? "，窗口晚一点才显示" : "")")
-        app = LaunchedApp(env, cloud: gate, waitsForPresentation: isLate)
+        app = LaunchedApp(env, cloud: gate, waitsForPresentation: isLate, usesRandomIDs: true)
         app.shared.iCloudResultLimit = .milliseconds(200)
         if let problem = check() { return "刚启动：\(problem)" }
         for _ in 0..<steps {
@@ -108,12 +108,17 @@ private final class LaunchRun {
     /// 上一次运行：随便开几篇、关一篇，收藏几篇，有的留着没存的字；退出以后有几篇在外面被删了。
     private func firstRun() async throws -> String? {
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
-        var app: LaunchedApp! = LaunchedApp(env, cloud: gate)
+        var app: LaunchedApp! = LaunchedApp(env, cloud: gate, usesRandomIDs: true)
         guard await wait({ app.store.isFile("iCloud://甲.md") }) else { return "第一次运行接不上iCloud" }
         for part in [Part.papers, .drive] {
             app.window.revealTarget = nil
             app.window.mountFolder(url: folders[part]!, replacingWorkspaceID: nil)
             guard await wait({ app.window.revealTarget != nil }) else { return "第一次运行挂不上文件夹" }
+            // 编号是随机的，挂上了才知道
+            for index in items.indices where items[index].part == part {
+                guard let path = app.store.externalNames.path(of: items[index].path.shown) else { return "名字表里没有 \(items[index].path.address)" }
+                items[index].path = path
+            }
         }
         for index in items.indices.shuffled(using: &random) where chance(80) {
             let path = items[index].path

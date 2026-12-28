@@ -39,6 +39,26 @@ final class AttachmentPasteTests: XCTestCase {
         }
     }
 
+    /// 附件文件夹名里有冒号：存进这个文件夹，插进去的链接点得开，断链检查也认得。
+    func testAttachmentFolderNameWithAColon() async throws {
+        let app = try await open(), store = app.shared.store
+        store.setAssetFolderSetting(AssetFolderSetting(folderName: "附件:图"), for: try XCTUnwrap(store.workspace(at: app.path.root)))
+        app.reset(select: NSRange(location: 8, length: 0))
+        app.paste()
+        try await waitUntil { app.session.currentText.contains("](") && !app.session.hasPendingAttachments }
+        let names = try FileManager.default.contentsOfDirectory(atPath: app.folder.appending(path: "附件:图").path), name = try XCTUnwrap(names.first)
+        XCTAssertEqual(names.count, 1)
+        let link = "附件%3A图/\(name)"
+        XCTAssertTrue(app.session.currentText.contains("![](\(link))"), app.session.currentText)
+        await store.rescanAllWorkspacesAsync()
+        let report = await app.shared.linkReport(for: app.session)
+        XCTAssertEqual(report?.broken.count, 0)
+        app.win.openMarkdownLink(link, fromDocument: app.path)
+        try await waitUntil { !app.win.dialogs.all.isEmpty }
+        guard case .quickLook(let request) = app.win.dialogs.all.first else { return XCTFail("该打开图片") }
+        XCTAssertEqual(request.url.lastPathComponent, name)
+    }
+
     /// 选区的位置和长度碰巧又和粘贴时一样，选中的却已经是新写的字：不能换掉。
     func testNewTextInTheSameRangeIsKept() async throws {
         let app = try await open()

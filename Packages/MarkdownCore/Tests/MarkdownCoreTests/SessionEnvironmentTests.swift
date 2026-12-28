@@ -112,7 +112,7 @@ final class SessionEnvironmentTests: XCTestCase {
         // 完整档按原来各用例的范围核对，不从快速档反推。
         for (suite, count) in [
             ("BLOCKS", 20_000), ("EMPHASIS", 10_000), ("FORMAT", 3000), ("RESTYLE", 600),
-            ("SCAN", 100), ("RENAME_INTERLEAVING", 1000), ("SYNC", 1000), ("EXTERNAL_MOVE", 1000)
+            ("SCAN", 100), ("FOLDER_INTERLEAVING", 1000), ("SYNC", 1000), ("EXTERNAL_MOVE", 1000)
         ] {
             let full: ClosedRange<UInt64> = 1...UInt64(count)
             XCTAssertEqual(SequenceRun.seeds(suite, environment: [:]), full, suite)
@@ -137,7 +137,7 @@ final class SessionEnvironmentTests: XCTestCase {
         XCTAssertEqual(SequenceRun.seeds("SYNC", environment: environment), 1...5000)
         environment["MDMDE_SYNC_SEED"] = "823"
         XCTAssertEqual(SequenceRun.seeds("SYNC", environment: environment), 823...823)
-        XCTAssertEqual(SequenceRun.seeds("RENAME_INTERLEAVING", environment: environment), 1...100)
+        XCTAssertEqual(SequenceRun.seeds("FOLDER_INTERLEAVING", environment: environment), 1...100)
     }
 }
 

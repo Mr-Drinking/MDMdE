@@ -149,7 +149,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `EXTERNAL_MOVE` | 外部移动、删除 | 包：`testRandomExternalMoveAndDeleteSequences`、`testRandomMoveDuringHeldSave` |
 | `FREEZE` | iCloud整块冻结与恢复 | 包：`testRandomICloudFreezeSequences` |
 | `SYNC` | 设置与收藏同步 | 包：`testRandomSequencesKeepTheInvariants` |
-| `RENAME_INTERLEAVING`、`WORKSPACE_RENAME` | 外部文件夹换名、换地方时的在途操作 | 包：`RenameInterleavingTests`、`WorkspaceRenameTests` |
+| `FOLDER_INTERLEAVING`、`FOLDER_RELOCATION` | 外部文件夹换了地方、移除、两行并成一行时的会话和在途操作 | 包：`FolderInterleavingTests`、`FolderRelocationTests` |
 | `SCAN` | 各份文件扫描的先后 | 包：`ScanSchedulerTests.testRandomInterleavings` |
 | `COORDINATION`、`FILE_OPERATION` | 文件协调、文件操作随机停 | 包：`FileCoordinationTests`、`FileOperationTests` |
 | `DIALOG`、`NOTICE` | 弹窗、横幅的先后 | 包：`DialogSequenceTests`、`NoticeBoardTests` |
@@ -159,4 +159,4 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`LongTextComparisonTests` |
 | `TARGET`、`DIALOG_UI` | 回答落在谁身上、真的弹出来 | 模拟器：`WindowDialogTests`、`WindowDialogPresentationTests` |
 | `LAUNCH` | 启动时各份数据的先后 | 模拟器：`LaunchStageSequenceTests` |
-| `MOUNT`、`FOLDER` | 外部文件夹挂载、换名 | 模拟器：`ExternalFolderMountTests`、`ExternalFolderSequenceTests` |
+| `MOUNT`、`FOLDER` | 外部文件夹挂载；几个窗口同时打开、重选、移除，外面同时改名 | 模拟器：`ExternalFolderMountTests`、`ExternalFolderSequenceTests` |

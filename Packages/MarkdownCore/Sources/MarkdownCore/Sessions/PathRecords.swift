@@ -40,7 +40,8 @@ struct PathRecords<Value> {
     }
 
     /// 改名、移动以后跟过去，文件夹里面的也跟着。返回有没有动过。
-    mutating func follow(_ mappings: [WorkspacePath: WorkspacePath]) -> Bool {
+    /// - Parameter mergesIntoExisting: 是并进本来就在的文件夹里，那边已经记着的不动，没有记过的才跟过去。
+    mutating func follow(_ mappings: [WorkspacePath: WorkspacePath], mergesIntoExisting: Bool = false) -> Bool {
         let count = entries.count
         let moved = entries.values
             .compactMap { entry in entry.path.rewritten(using: mappings).map { (entry, $0) } }
@@ -48,9 +49,11 @@ struct PathRecords<Value> {
         // 先全部腾出来再放：一批里可能互相顶替
         for (entry, _) in moved { entries.removeValue(forKey: entry.path) }
         // 真的替换掉一篇时，那一篇的先清过了。还留在新路径上的，是以前在别处删掉、移走的同名文稿的，不能算到搬来的这一篇头上
-        let targets = Set(mappings.values)
-        entries = entries.filter { path, _ in !([path] + path.ancestors).contains(where: targets.contains) }
-        for (entry, target) in moved { entries[target] = (target, entry.value) }
+        if !mergesIntoExisting {
+            let targets = Set(mappings.values)
+            entries = entries.filter { path, _ in !([path] + path.ancestors).contains(where: targets.contains) }
+        }
+        for (entry, target) in moved where entries[target] == nil { entries[target] = (target, entry.value) }
         return !moved.isEmpty || entries.count != count
     }
 }

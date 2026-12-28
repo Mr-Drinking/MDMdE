@@ -5,7 +5,7 @@
 import Foundation
 @testable import MarkdownCore
 
-/// 列表里的外部文件夹：名字 → 所在目录。名字和地址分开记，哪个变、什么时候变由用例定。
+/// 列表里的外部文件夹：哪一行 → 所在目录。哪个变、什么时候变由用例定。
 @available(macOS 14, iOS 17, *)
 @MainActor
 final class MemoryFolders: SessionWorkspace {

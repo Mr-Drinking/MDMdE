@@ -334,7 +334,7 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertEqual(free.unread, 0)
     }
 
-    /// 找的途中前面的同名文件夹移除了：它的拿掉，顶上来的换成新名字。
+    /// 找的途中前面的同名文件夹移除了：后面这个里找到的不受影响。
     func testBacklinksFollowTheirFolder() async throws {
         let env = try makeFolderEnvironment()
         let files = ["甲.md": "", "乙.md": "[甲](甲.md)\n"]
@@ -346,10 +346,10 @@ final class LinkCheckTests: XCTestCase {
         let search = Task { await app.shared.findBacklinks(to: "External://资料 2/甲.md") { latest = $0 } }
         try await Task.sleep(for: .milliseconds(200))
         app.window.removeWorkspace(at: "External://资料")
-        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.path) == ["External://资料"] }
+        try await waitUntil { app.store.externalFolderNames == ["资料 2"] }
         release.signal()
         await search.value
-        XCTAssertEqual(latest.links.map(\.path), ["External://资料/乙.md"])
+        XCTAssertEqual(latest.links.map(\.path), ["External://资料 2/乙.md"])
     }
 
     /// 几千篇的文件夹：找得完，主线程不停。
@@ -544,7 +544,7 @@ final class LinkCheckTests: XCTestCase {
                 guard let gate else { throw CancellationError() }
                 return try await gate.download(logicalURL: url, placeholderURL: placeholder)
             },
-            securityScope: env.ledger.system
+            securityScope: env.ledger.system, newFolderID: TestFolderID.maker(env.defaults)
         )
         let shared = SharedAppStore(store: store, defaults: env.defaults, backupDirectory: env.root.appending(path: "Backups", directoryHint: .isDirectory))
         return App(store: store, shared: shared, window: WindowModel(shared: shared, isPrimaryWindow: false))

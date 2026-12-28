@@ -215,8 +215,8 @@ final class FileActivityTests: XCTestCase {
         XCTAssertFalse(env.has("甲夹/稿副本.md") || env.has("散稿.md"))
     }
 
-    /// 等的时候前面的同名外部文件夹移除了、名字顺移：转圈跟着它自己那一行走。
-    func testProgressFollowsTheFolderWhenItsNameChanges() async throws {
+    /// 等的时候前面的同名外部文件夹移除了：转圈还在它自己那一行上。
+    func testProgressStaysWithItsFolderWhenAnotherIsRemoved() async throws {
         let env = try makeEnv()
         var folders: [URL] = []
         for place in ["一", "二"] {
@@ -230,8 +230,8 @@ final class FileActivityTests: XCTestCase {
         env.window.rename(path: "External://资料 2/稿.md", to: "改了.md")
         try await waitUntil { !env.window.fileActivities(on: "External://资料 2/稿.md").isEmpty }
         env.window.removeWorkspace(at: "External://资料")
-        try await waitUntil { env.store.workspace(at: "External://资料 2") == nil }
-        XCTAssertEqual(env.window.fileActivities(on: "External://资料/稿.md").map(\.kind), [.rename])
+        try await waitUntil { env.store.workspace(at: "External://资料") == nil }
+        XCTAssertEqual(env.window.fileActivities(on: "External://资料 2/稿.md").map(\.kind), [.rename])
         lock.signal()
         try await waitUntil { FileManager.default.fileExists(atPath: folders[1].appending(path: "改了.md").path) }
         try await waitUntil { env.window.shared.fileActivities.slow.isEmpty }
@@ -268,7 +268,8 @@ final class FileActivityTests: XCTestCase {
             trashItem: { url in
                 whileTrashing?()
                 try FileManager.default.removeItem(at: url)
-            }
+            },
+            newFolderID: TestFolderID.maker(defaults)
         )
         return Env(
             root: root, documents: documents, cloud: cloud, store: store,

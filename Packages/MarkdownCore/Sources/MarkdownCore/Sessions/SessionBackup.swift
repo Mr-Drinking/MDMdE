@@ -80,8 +80,8 @@ public struct SessionBackup: Codable, Sendable {
         return copy
     }
 
-    /// 所在的外部文件夹在列表里换了名字。原件的地址不变。
-    public func renamed(to path: WorkspacePath) -> SessionBackup {
+    /// 所在的外部文件夹并到了别处。原件的地址不变。
+    public func rewritten(to path: WorkspacePath) -> SessionBackup {
         var copy = self
         copy.logicalPath = path
         return copy

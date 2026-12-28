@@ -19,6 +19,15 @@ final class ReadingPlaceTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: JSONEncoder().encode(read)), read)
     }
 
+    /// 混进认不出的（路径是别的写法，位置写坏了），只丢那一条；整份读不出的当成没有。
+    func testUnknownPlacesOnlyDropThemselves() {
+        let saved = Data(#"{"Local://甲.md":{"caretOffset":3},"乙.md":{"caretOffset":7},"Local://丙.md":{"caretOffset":"多"},"Local://丁.md":null,"iCloud://戊.md":{"caretOffset":9,"topLine":2}}"#.utf8)
+        XCTAssertEqual(SavedViewportSnapshot.records(from: saved), [
+            "甲.md": SavedViewportSnapshot(caretOffset: 3), "iCloud://戊.md": SavedViewportSnapshot(caretOffset: 9, topLine: 2),
+        ])
+        for broken in ["", "[]", "甲"] { XCTAssertEqual(SavedViewportSnapshot.records(from: Data(broken.utf8)), [:]) }
+    }
+
     /// JSON 存不了无穷和非数，有一条就整张表都写不出去。
     func testUnusableLinesAreNotStored() throws {
         let place = SavedViewportSnapshot(caretOffset: 0, topLine: .infinity, previewLine: .nan)

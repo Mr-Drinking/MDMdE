@@ -45,7 +45,7 @@ public enum WorkspaceScope: String, CaseIterable, Hashable, Sendable {
 public struct WorkspacePath: Hashable, Sendable {
     public let scope: WorkspaceScope
     /// 从根文件夹起各级的名字，散文件只有一级。空的是放着根文件夹、散文件的那一节自己（`iCloud://`）。
-    /// 外部文件夹的第一级是它在列表里的名字（`ExternalFolderNaming`）。
+    /// 外部文件夹自己那一级不是名字，是它在挂载表里的编号（`init(externalFolder:)`），一直不变；叫什么查名字表（`ExternalFolderNames`）。
     public let names: [String]
 
     /// 每个都是磁盘上的一级名字，不能是空的，也不能带斜杠。
@@ -53,6 +53,9 @@ public struct WorkspacePath: Hashable, Sendable {
         assert(names.allSatisfy { !$0.isEmpty && !$0.hasScalar("/") }, "不是一级一级的名字：\(names)")
         self.init(scope, known: names[...])
     }
+
+    /// 挂着的一个外部文件夹，`id` 是它在挂载表里的编号（`ExternalFolderTable`）。
+    public init(externalFolder id: UUID) { self.init(.external, [id.uuidString]) }
 
     /// 从已有的路径上取来的，不用再看一遍。
     private init(_ scope: WorkspaceScope, known names: ArraySlice<String>) {
@@ -65,10 +68,12 @@ public struct WorkspacePath: Hashable, Sendable {
 
     // MARK: 往上、往下
 
-    /// 最后一级的名字。那一节自己没有名字，是空的。外部文件夹自己的名字不在路径上，要查名字表（`ExternalFolderNames.shown`）。
+    /// 最后一级的名字。那一节自己没有名字，是空的。外部文件夹自己的名字不在路径上，要查名字表（`ExternalFolderNames.shown`）；
+    /// 编译拦不住的这一处，正式版里也不把编号交出去。
     public var name: String {
-        assert(!isExternal || names.count != 1, "外部文件夹自己的名字要查名字表")
-        return names.last ?? ""
+        guard isExternal, names.count == 1 else { return names.last ?? "" }
+        assertionFailure("外部文件夹自己的名字要查名字表")
+        return ExternalFolderNames.unlistedName
     }
     /// 名字的扩展名，不带点。
     public var pathExtension: String { ((names.last ?? "") as NSString).pathExtension }

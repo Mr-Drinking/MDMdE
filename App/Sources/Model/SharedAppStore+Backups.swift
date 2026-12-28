@@ -110,11 +110,11 @@ extension SharedAppStore {
         }
     }
 
-    /// 所在的外部文件夹换了名字，还等着的备份跟着换，不然按旧名字就找不到了。磁盘上的也当场换：没等到就退出的，下次启动还认得。
-    func renameWaitingBackups(using mappings: [WorkspacePath: WorkspacePath]) {
+    /// 所在的外部文件夹并到了别处，还等着的备份跟过去，不然就找不到原件了。磁盘上的也当场换：没等到就退出的，下次启动还认得。
+    func moveWaitingBackups(using mappings: [WorkspacePath: WorkspacePath]) {
         for index in waitingBackups.indices {
             guard let path = waitingBackups[index].logicalPath.rewritten(using: mappings) else { continue }
-            waitingBackups[index] = waitingBackups[index].renamed(to: path)
+            waitingBackups[index] = waitingBackups[index].rewritten(to: path)
             sessions.backups?.write(waitingBackups[index])
         }
     }

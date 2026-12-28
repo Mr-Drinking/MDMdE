@@ -109,17 +109,15 @@ extension WindowModel {
         first { if case .quickLook(let request) = $0 { request.url } else { nil } }
     }
 
-    /// 不经确认框，直接从列表里移除。
-    func removeWorkspace(at path: WorkspacePath) {
-        removeWorkspace(store.workspace(at: path)?.id, at: path)
-    }
-
     /// 按队列里第一个上面的按钮，和系统提示框按下去时做的一样。没有这个按钮返回 false。
     func press(_ title: String, input: String = "") -> Bool {
         guard let button = dialogs.all.first?.buttons(in: self).first(where: { $0.title == title }) else { return false }
         button.action(self, input)
         return true
     }
+
+    /// 不问，直接从列表里移除。
+    func removeWorkspace(at path: WorkspacePath) { removeWorkspace(RemoveWorkspaceRequest(path: path, name: store.shown(path).name)) }
 
     /// 队列里第一个答完、收起。
     func dismissFirstDialog() {

@@ -208,7 +208,8 @@ final class WorkspaceStoreTests: XCTestCase {
         let original = external.appending(path: "笔记.md")
         try Data("外部原件\n".utf8).write(to: original)
         let mounted = try await store.mountExternalFolder(url: external)
-        XCTAssertEqual(mounted.path, WorkspacePath(.external, ["项目"]))
+        XCTAssertTrue(mounted.path.isExternal)
+        XCTAssertEqual(mounted.displayName, "项目")
         let path = mounted.path.appending("笔记.md")
         let session = try await loadedSession(path, in: model)
 
@@ -239,7 +240,8 @@ final class WorkspaceStoreTests: XCTestCase {
         let external = store.documentsDirectoryURL.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: local, to: external)
         let mounted = try await store.mountExternalFolder(url: external)
-        XCTAssertEqual(mounted.path, WorkspacePath(.external, [name]))
+        XCTAssertTrue(mounted.path.isExternal)
+        XCTAssertEqual(mounted.displayName, name)
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
         model.requestCreateFromFileTreeToolbar(.file)
         let destination = try XCTUnwrap(model.createItemRequest?.destination)
@@ -802,31 +804,6 @@ final class WorkspaceStoreTests: XCTestCase {
                 XCTAssertEqual(err.code, .fileWriteInvalidFileName)
             }
         }
-    }
-
-    func testUnmountingDuplicateExternalWorkspaceReportsShiftedWorkspaceName() async throws {
-        let store = try makeWindow().store
-        let base = URL.temporaryDirectory.appending(path: "mdmde.dupext.\(UUID().uuidString)", directoryHint: .isDirectory)
-        let dir1 = base.appending(path: "A/Notes", directoryHint: .isDirectory)
-        let dir2 = base.appending(path: "B/Notes", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: dir1, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: dir2, withIntermediateDirectories: true)
-        try Data("# 1\n".utf8).write(to: dir1.appending(path: "a.md"))
-        try Data("# 2\n".utf8).write(to: dir2.appending(path: "b.md"))
-        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
-
-        let ws1 = try await store.mountExternalFolder(url: dir1)
-        let ws2 = try await store.mountExternalFolder(url: dir2)
-        XCTAssertNotEqual(ws1.path, ws2.path)
-        _ = store.consumeExternalNameChanges().renamed
-
-        let unmounted = await store.unmountExternalWorkspace(at: ws1.path)
-        XCTAssertTrue(unmounted)
-        let shifted = store.consumeExternalNameChanges().renamed
-        XCTAssertEqual(shifted.count, 1)
-        XCTAssertEqual(shifted.first?.old, ws2.path)
-        XCTAssertEqual(shifted.first?.new, ws1.path)
-        XCTAssertTrue(store.isFile("\(ws1.path)/b.md"))
     }
 
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {

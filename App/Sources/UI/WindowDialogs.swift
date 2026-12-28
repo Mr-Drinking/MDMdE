@@ -49,7 +49,7 @@ extension WindowDialog {
             let subject = request.heading.isEmpty ? "此章节" : "“\(request.heading)”"
             return request.includesSubsections ? "删除\(subject)及其子章节？" : "删除\(subject)？"
         case .moveConflict(let request): return "“\(request.conflict.existingPath.name)”已存在"
-        case .removeWorkspace(let request): return "从列表中移除“\(model.store.shown(request.path).name)”？"
+        case .removeWorkspace(let request): return "从列表中移除“\(request.name)”？"
         case .externalURL: return "打开外部链接？"
         case .missingLink(let request):
             if request.correction != nil { return "链接写法有误" }

@@ -58,7 +58,7 @@ extension WindowModel {
             let id = sessionIDByTab[tab.id]
             let current: WorkspacePath?
             if let id, let session = sessions.session(id: id), Self.holdsOldPage(session) {
-                // 旧页的名字以会话为准：应用内改名不动它，所在的外部文件夹换了名字时会话池已经换好
+                // 旧页的路径以会话为准：应用内改名不动它，所在的外部文件夹并到了别处时会话池已经换好
                 current = session.logicalPath
             } else {
                 current = nil
@@ -74,7 +74,7 @@ extension WindowModel {
             }
         }
         tabs = updated
-        // 旧页跟着外部文件夹换了名字，页面换了路径就按路径重新绑定。旧会话不占路径，要按原来的绑定接回去，
+        // 旧页跟着外部文件夹并到了别处，页面换了路径就按路径重新绑定。旧会话不占路径，要按原来的绑定接回去，
         // 不然这一页会换成同名的另一篇，没存的字也没了入口。
         for tab in tabs {
             guard let id = bindings[tab.id], let session = sessions.session(id: id), Self.holdsOldPage(session) else { continue }
@@ -129,7 +129,7 @@ extension WindowModel {
         let matches: (WorkspacePath) -> Bool = { $0.isSameOrDescendant(of: prefix) }
         dismissDialogs(about: matches)
         dismissDocumentDialogs(where: matches)
-        // 整个外部文件夹移除了：没有要存的字的旧页也不留，它的名字马上可能归了后面的同名文件夹，留着就会变成那边的文稿
+        // 整个外部文件夹移除了：没有要存的字的旧页也不留，它在哪个文件夹里都说不出来了
         let isWholeExternalFolder = prefix.isExternal && prefix.root == prefix
         removeDocumentsFromTabs(keepingCleanOldPages: !isWholeExternalFolder, where: matches)
         recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: matches)

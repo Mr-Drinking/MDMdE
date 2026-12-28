@@ -22,7 +22,8 @@ final class BackupRecoveryTests: XCTestCase {
         @MainActor
         func launch(securityScope: SecurityScopeSystem = .live) -> SharedAppStore {
             let store = WorkspaceStore(
-                defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents"), securityScope: securityScope
+                defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents"), securityScope: securityScope,
+                newFolderID: TestFolderID.maker(defaults)
             )
             return SharedAppStore(store: store, defaults: defaults, backupDirectory: folder)
         }

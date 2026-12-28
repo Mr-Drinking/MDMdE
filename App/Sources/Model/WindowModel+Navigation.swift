@@ -535,7 +535,6 @@ extension WindowModel {
             }
             request.cloudPermit = permit
         }
-        request.names = store.folderNames()
         ask(.missingLink(request))
     }
 
@@ -604,10 +603,7 @@ extension WindowModel {
                 return
             }
         }
-        guard let path = (request.caseMismatchPath ?? request.suggestedPath).flatMap({ store.listedPath($0, since: request.names) }) else {
-            showToast("找不到“\(request.shownLink)”，可能已被移动或删除")
-            return
-        }
+        guard let path = request.caseMismatchPath ?? request.suggestedPath else { return }
         if request.caseMismatchPath != nil {
             if store.isFolder(path) { return revealInFileTree(path, usesSidebar: usesSidebarLayout) }
             openFile(path, display: currentDisplay, inNewTab: request.openInNewTab) { [weak self] tabID in
@@ -1005,7 +1001,7 @@ extension WindowModel {
             guard let expected = expectedPages[tab.id] else { return false }
             // 发起时还没有会话的恢复页，等待中可能从另一窗口借到一篇。新会话不在原关闭范围。
             let currentID = sessionIDByTab[tab.id] ?? existingSession(for: tab)?.id
-            // 有会话的只认会话：等待中外部文件夹可能换了名字，页面的路径跟着变，还是原来那一篇
+            // 有会话的只认会话：等待中外部文件夹可能并到了别处，页面的路径跟着变，还是原来那一篇
             return expected.sessionID == currentID && (currentID != nil || expected.page == tab.currentPage)
         }
         // 一次收集整批要放掉和仍被引用的会话。只有真正移除标签页时，才需要分清最后一个引用。

@@ -25,6 +25,8 @@
         "EditorPlaceTests",
         "EditorRestyleTests",
         "FileTreeHighlightTests",
+        "FolderNamesShownTests/testCopiedPathsUseTheName()",
+        "FolderNamesShownTests/testScreensShowTheName()",
         "LinkCompletionTests",
         "LinkJumpTests",
         "PageChromeTests",

@@ -258,16 +258,7 @@ extension WorkspaceStore {
 
     // MARK: - 名字
 
-    /// 重命名输入框的默认展示名：托管根文件夹（含因与本机同名自动加序号的 iCloud 目录）返回磁盘真实文件夹名，
-    /// 避免用户未改名直接确认时把云端文件夹真实改名成带序号的名称。
-    func editableNameForRename(of logicalPath: WorkspacePath) -> String {
-        if let ws = workspace(at: logicalPath), ws.isManagedRootFolder, let rootURL = ws.rootURL {
-            return rootURL.lastPathComponent
-        }
-        return shown(logicalPath).name
-    }
-
-    /// 磁盘真实文件名（用于拷贝替换时按磁盘名准确关闭目标目录会话，避免外部去重目录 `笔记 2` 与磁盘名 `笔记` 错位）。
+    /// 磁盘上叫什么。外部文件夹自己在列表里的名字是另取的，重名的还带着序号，不能当成磁盘上的。
     func diskName(for logicalPath: WorkspacePath) -> String {
         urlByLogicalPath[logicalPath]?.lastPathComponent ?? shown(logicalPath).name
     }

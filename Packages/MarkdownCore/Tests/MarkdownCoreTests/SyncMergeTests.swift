@@ -195,13 +195,13 @@ final class FavoriteSyncTests: XCTestCase {
     /// 列表按收藏时间从新到旧，时间一样的保持原来的先后；重新收藏置顶。
     func testListIsNewestFirstAndRefavoritingMovesToTop() {
         var entries = [entry(.workspace("旧.md"), 1), entry(.workspace("同时甲.md"), 5), entry(.workspace("同时乙.md"), 5), entry(.workspace("新.md"), 9)]
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: [], showsICloud: true).map(\.path), ["新.md", "同时甲.md", "同时乙.md", "旧.md"])
+        XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true).map(\.path), ["新.md", "同时甲.md", "同时乙.md", "旧.md"])
 
         let at = FavoriteEntries.nextAddedAt(now: 3, entries: entries)
         XCTAssertGreaterThan(at, 9, "本机时钟慢了，新收藏也排在最前面")
         entries = FavoriteEntries.adding(entry(.workspace("旧.md"), at), to: entries)
         XCTAssertEqual(entries.count, 4)
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: [], showsICloud: true).map(\.path), ["旧.md", "新.md", "同时甲.md", "同时乙.md"])
+        XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true).map(\.path), ["旧.md", "新.md", "同时甲.md", "同时乙.md"])
         XCTAssertEqual(FavoriteEntries.nextAddedAt(now: 100, entries: entries), 100)
     }
 
@@ -218,7 +218,7 @@ final class FavoriteSyncTests: XCTestCase {
     /// 关了「使用iCloud云盘」：iCloud 条目不显示，记录不动；同步记录只有 iCloud 条目。
     func testICloudEntriesAreHiddenWithoutTouchingTheRecords() {
         let entries = [entry(.iCloud("笔记/甲.md"), 2), entry(.workspace("本地/草稿.md"), 1)]
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: [], showsICloud: false).map(\.path), ["本地/草稿.md"])
+        XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: false).map(\.path), ["本地/草稿.md"])
         XCTAssertEqual(
             FavoriteEntries.syncRecords(entries),
             [FavoriteSyncKey.key(forCanonicalPath: "笔记/甲.md"): FavoriteSyncRecord(path: "笔记/甲.md", isFolder: false, addedAt: 2)]
@@ -249,7 +249,7 @@ final class FavoriteSyncTests: XCTestCase {
         ]
         let folders: Set<WorkspacePath> = ["目录.md", "未收藏"]
         let files: Set<WorkspacePath> = ["已变成文件"]
-        let items = FavoriteEntries.displayList(entries, roots: [], showsICloud: true)
+        let items = FavoriteEntries.displayList(entries, showsICloud: true)
         let updated = FavoriteEntries.updatingFolderFlags(entries, listed: items) { path in
             folders.contains(path) ? true : files.contains(path) ? false : nil
         }

@@ -32,7 +32,7 @@ extension WindowDialog {
     }
 
     func initialInput(in model: WindowModel) -> String {
-        if case .rename(let request) = self { model.store.editableNameForRename(of: request.path) } else { "" }
+        if case .rename(let request) = self { model.store.shown(request.path).name } else { "" }
     }
 
     func title(in model: WindowModel) -> String {

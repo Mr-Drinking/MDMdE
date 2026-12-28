@@ -572,13 +572,14 @@ final class ICloudSyncTests: XCTestCase {
                 try FileManager.default.moveItem(at: url, to: trashedDir.appending(path: url.lastPathComponent))
             }
         )
-        // iCloud 的「日记」路径是 `iCloud://日记`，重命名输入框默认应填真实磁盘名「日记」
-        XCTAssertEqual(store.editableNameForRename(of: "iCloud://日记"), "日记")
-        XCTAssertEqual(store.editableNameForRename(of: "iCloud://目标/笔记.md"), "笔记.md")
-
-        // 全文搜索跳过未下载的云端占位符文件
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let window = WindowModel(shared: shared)
+        // 改名框里填着现在的名字：本机也有「日记」，照样是「日记」
+        for (path, name) in [("iCloud://日记", "日记"), ("iCloud://目标/笔记.md", "笔记.md")] as [(WorkspacePath, String)] {
+            XCTAssertEqual(WindowDialog.rename(RenameRequest(path: path)).initialInput(in: window), name)
+        }
+
+        // 全文搜索跳过未下载的云端占位符文件
         window.updateTextSearchQuery("cloud-placeholder-secret-token")
         try await Task.sleep(for: .milliseconds(320))
         XCTAssertTrue(window.searchHits.isEmpty, "未下载的云端文件不应被全文搜索读取")

@@ -91,7 +91,7 @@ final class PathIdentityTests: XCTestCase {
                     ), .document(path)
                 )
             }
-            XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "\(folder)/\(name)", roots: []), "iCloud://\(folder)/\(name)")
+            XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "\(folder)/\(name)"), "iCloud://\(folder)/\(name)")
             // 冒号后面粘着附标，照样是冒号：没编码的是网址的协议，编过码的只是名字，绕不到另一处去
             XCTAssertNil(WorkspacePath.resolveLink("iCloud:\(folder)/甲.md", from: "库/稿.md"))
             XCTAssertEqual(WorkspacePath.resolveLink("iCloud%3A\(folder)/甲.md", from: "库/稿.md"), WorkspacePath(.local, ["库", "iCloud:\(folder)", "甲.md"]))

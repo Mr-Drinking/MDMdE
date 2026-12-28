@@ -354,11 +354,11 @@ extension BackupRecoveryTests {
 // MARK: - App更新以后数据容器换了地址
 
 extension BackupRecoveryTests {
-    /// 原件还是那一个：没存的字回到原来的页，接着写，存进现在的容器。放在根目录、子文件夹、逻辑名字和磁盘上不一样的
-    /// 文件夹（磁盘上叫inbox，列表里避开保留名）都一样；窗口先到、备份先列好也都一样。
+    /// 原件还是那一个：没存的字回到原来的页，接着写，存进现在的容器。放在根目录、子文件夹、和系统保留名只差大小写的
+    /// 文件夹（`inbox`，路径里就用磁盘上的名字）都一样；窗口先到、备份先列好也都一样。
     func testDraftStaysEditableAfterTheContainerMoves() async throws {
         for (path, location) in [
-            ("手稿.md", "手稿.md"), ("斟酌笔记/日记/手稿.md", "斟酌笔记/日记/手稿.md"), ("inbox 2/手稿.md", "inbox/手稿.md"),
+            ("手稿.md", "手稿.md"), ("斟酌笔记/日记/手稿.md", "斟酌笔记/日记/手稿.md"), ("inbox/手稿.md", "inbox/手稿.md"),
         ] as [(WorkspacePath, String)] {
             for windowComesFirst in [true, false] {
                 let what = "\(path.address)，\(windowComesFirst ? "窗口先到" : "备份先列好")"

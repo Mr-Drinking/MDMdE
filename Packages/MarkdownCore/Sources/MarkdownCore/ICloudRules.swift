@@ -234,42 +234,23 @@ public enum ICloudPollingErrorFilter {
     }
 }
 
-/// 专属 iCloud 容器里的一个根文件夹，在本机的列表里叫什么，在容器里叫什么。
-public struct ICloudRootMapping: Equatable, Hashable, Sendable {
-    /// 本机列表里的根文件夹（只差大小写的几个，后面的带序号，如 `iCloud://笔记 2`）。
-    public let root: WorkspacePath
-    /// 容器 `Documents/` 下的真实顶级目录名（如 `笔记`）。
-    public let folderName: String
-
-    public init(root: WorkspacePath, folderName: String) {
-        self.root = root
-        self.folderName = folderName
-    }
-}
-
-/// 平铺 iCloud 容器工作区下，收藏在本机的路径与容器规范相对路径之间的换算。
+/// 收藏在本机的路径与 iCloud 容器规范相对路径之间的换算。
 ///
-/// 容器里的顶级文件夹 `Documents/笔记`，在这台设备的列表里也许带着序号（`iCloud://笔记 2`），在别的设备上没有。收藏的 iCloud 条目
-/// 存容器 `Documents/` 下的规范相对路径（如 `笔记/日记.md`、顶级散文件 `草稿.md`），显示时再按这台设备的列表换成本机的路径（`FavoriteEntries`）。
+/// 收藏的 iCloud 条目存容器 `Documents/` 下的规范相对路径（`笔记/日记.md`、散在根上的 `草稿.md`），各台设备都一样，就是本机路径去掉开头。
 ///
 /// 收藏不因为找不到目标而去掉（修复重构计划 3E-6 第 4 件）：这台设备上还没有那个文件（还没同步下来，或者已经在别处删掉）
-/// 的条目也换成本机的路径放进列表，起始页上显示成灰色，由用户自己移除。所以两个方向的换算都不看这台设备上有没有那个顶级文件夹。
+/// 的条目也换成本机的路径放进列表，起始页上显示成灰色，由用户自己移除。所以换算不看这台设备上有没有它。
 public enum ICloudFavoriteCodec {
-    /// 本机的路径换成 iCloud 容器规范相对路径；不在专属容器里的（本机、外部文件夹）返回 nil。
-    /// 顶级文件夹在列表里就按列表换（本机的名字可能带序号）；散文件，和列表里没有的（文件夹还没同步下来、iCloud 用不了），照它自己的名字。
-    public static func canonicalPath(for path: WorkspacePath, roots: [ICloudRootMapping]) -> String? {
-        guard path.isInICloud, let first = path.names.first else { return nil }
-        let folderName = roots.first { $0.root == path.root }?.folderName ?? first
-        return ([folderName] + path.names.dropFirst()).joined(separator: "/")
+    /// 本机的路径换成规范相对路径。不在专属容器里的（本机、外部文件夹）为 nil。
+    public static func canonicalPath(for path: WorkspacePath) -> String? {
+        path.isInICloud && !path.names.isEmpty ? path.names.joined(separator: "/") : nil
     }
 
-    /// 云端规范相对路径换成本机的路径。顶级文件夹在列表里就按列表换（不区分大小写地认文件夹名，用本机的写法）；
-    /// 散文件，和这台设备上还没有的，照它同步下来以后会叫的名字。空的、带 `.`、`..` 的返回 nil。
-    public static func path(forCanonicalPath canonicalPath: String, roots: [ICloudRootMapping]) -> WorkspacePath? {
+    /// 规范相对路径换成本机的路径，各级名字照云端的写法。空的、带 `.`、`..` 的为 nil。
+    public static func path(forCanonicalPath canonicalPath: String) -> WorkspacePath? {
         let names = WorkspacePath.components(of: canonicalPath).map(String.init)
-        guard let first = names.first, !names.contains("."), !names.contains("..") else { return nil }
-        let root = roots.first { FileNameCollisionRules.equalsCaseInsensitively($0.folderName, first) }?.root ?? WorkspacePath(.iCloud, [first])
-        return root.appending(contentsOf: names.dropFirst())
+        guard !names.isEmpty, !names.contains("."), !names.contains("..") else { return nil }
+        return WorkspacePath(.iCloud, names)
     }
 }
 

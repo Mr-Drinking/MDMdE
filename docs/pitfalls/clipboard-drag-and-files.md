@@ -21,7 +21,7 @@
   模拟器上直接改文本存储后立刻换号，备份完成时编辑版本已变。换号确认备份前要同时比版本和全文，必要时补写（`testAccountChangeAfterSaveCopyBacksUpOnlyRetypedDocument`）。
 - 等实际显示的窗口接收备份。原文件不在时，历史页会先换成起始页，需要按原标签页ID绑回只读稿。用`testRestoreWaitsForPresentedWindow`检查未显示的窗口不能消费恢复清单。
 - iCloud 发出连接通知后，主线程的工作区状态可能还是上一次的。收藏存规范路径、三方合并，不看文件索引，
-  所以不用再等连接落定；显示路径（大小写、带序号的顶级文件夹名）由条目现算。
+  所以不用再等连接落定；显示路径（大小写照这台设备上的文件）由条目现算。
   `testChangesAfterReconnectNotificationWaitForConfirmation` 在通知后立即取消收藏，验证只删这一条、其他设备的新增条目仍在。
 - 拷贝、共享先存盘，系统的保存失败回调可能先到。它进横幅，操作没做成另弹提示框，互不顶替，提示框上的「打开文稿」认原会话。
 

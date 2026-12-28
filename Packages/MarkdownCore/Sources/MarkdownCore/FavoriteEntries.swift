@@ -68,7 +68,7 @@ public struct FavoriteSyncRecord: Equatable, Codable, Sendable {
               let addedAt = Self.double(dict["addedAt"]), addedAt.isFinite
         else { return nil }
         let path = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard ICloudFavoriteCodec.path(forCanonicalPath: path, roots: []) != nil else { return nil }
+        guard ICloudFavoriteCodec.path(forCanonicalPath: path) != nil else { return nil }
         self.init(path: path, isFolder: isFolder, addedAt: addedAt)
     }
 
@@ -101,8 +101,8 @@ public enum FavoriteLocation: Hashable, Sendable {
     }
 
     /// 列表里的这个文件、文件夹，收藏时怎么记：专属 iCloud 容器里的换成规范路径，其余原样。
-    public init(_ path: WorkspacePath, roots: [ICloudRootMapping]) {
-        self = ICloudFavoriteCodec.canonicalPath(for: path, roots: roots).map(FavoriteLocation.iCloud) ?? .workspace(path)
+    public init(_ path: WorkspacePath) {
+        self = ICloudFavoriteCodec.canonicalPath(for: path).map(FavoriteLocation.iCloud) ?? .workspace(path)
     }
 }
 
@@ -240,12 +240,11 @@ public enum FavoriteEntries {
     }
 
     /// 界面列表：按收藏时间从新到旧，换成本机列表里的路径。
-    /// - iCloud 条目按 `roots` 换算（顶级文件夹不在里面就按同步下来以后的名字），这台设备上已经有、只是大小写不同的，
-    ///   用本机的写法（`resolveExistingLocalPath`）；`showsICloud` 为假（关了「使用iCloud云盘」）时不显示，记录不动。
+    /// - iCloud 条目这台设备上已经有、只是大小写不同的，用本机的写法（`resolveExistingLocalPath`），还没有的照云端的写法；
+    ///   `showsICloud` 为假（关了「使用iCloud云盘」）时不显示，记录不动。
     /// - 换算出同一个路径的只留最新的一条。
     public static func displayList(
         _ entries: [FavoriteEntry],
-        roots: [ICloudRootMapping],
         showsICloud: Bool,
         resolveExistingLocalPath: (WorkspacePath) -> WorkspacePath? = { _ in nil }
     ) -> [FavoriteListItem] {
@@ -257,7 +256,7 @@ public enum FavoriteEntries {
             case .workspace(let local):
                 path = local
             case .iCloud(let canonical):
-                guard showsICloud, let listed = ICloudFavoriteCodec.path(forCanonicalPath: canonical, roots: roots) else { continue }
+                guard showsICloud, let listed = ICloudFavoriteCodec.path(forCanonicalPath: canonical) else { continue }
                 path = resolveExistingLocalPath(listed) ?? listed
             }
             if seen.insert(path).inserted {
@@ -371,12 +370,12 @@ public enum FavoriteEntries {
     /// 云端记的写法和磁盘的大小写不同也对得上；别的条目按路径原样比。收藏时间、类型不变；搬进 iCloud 的条目记在 `account` 名下。
     /// - Parameter mappings: 原来的路径 → 现在的路径（文件或文件夹，文件夹下面的跟着改）。
     public static func rewriting(
-        _ entries: [FavoriteEntry], mappings: [WorkspacePath: WorkspacePath], roots: [ICloudRootMapping], account: Data? = nil
+        _ entries: [FavoriteEntry], mappings: [WorkspacePath: WorkspacePath], account: Data? = nil
     ) -> [FavoriteEntry] {
         guard !mappings.isEmpty else { return entries }
         // 长的前缀先比：A/B 和 A 都改了时，A/B 下面的按 A/B 的改
         let iCloudMappings: [(old: String, new: WorkspacePath)] = mappings.compactMap { old, new in
-            guard let canonical = ICloudFavoriteCodec.canonicalPath(for: old, roots: roots) else { return nil }
+            guard let canonical = ICloudFavoriteCodec.canonicalPath(for: old) else { return nil }
             return (canonical, new)
         }.sorted { $0.old.count > $1.old.count }
         var result: [FavoriteEntry] = []
@@ -397,7 +396,7 @@ public enum FavoriteEntries {
                 result.append(entry)
                 continue
             }
-            let location = FavoriteLocation(newPath, roots: roots)
+            let location = FavoriteLocation(newPath)
             guard location != entry.location else {
                 result.append(entry)
                 continue
@@ -411,10 +410,8 @@ public enum FavoriteEntries {
     }
 
     /// 在 App 里删掉文件或文件夹以后去掉收藏：iCloud 条目按规范身份比，别的按路径原样比。
-    public static func removing(
-        under deletedPaths: [WorkspacePath], from entries: [FavoriteEntry], roots: [ICloudRootMapping]
-    ) -> [FavoriteEntry] {
-        let canonicalPrefixes = deletedPaths.compactMap { ICloudFavoriteCodec.canonicalPath(for: $0, roots: roots) }
+    public static func removing(under deletedPaths: [WorkspacePath], from entries: [FavoriteEntry]) -> [FavoriteEntry] {
+        let canonicalPrefixes = deletedPaths.compactMap(ICloudFavoriteCodec.canonicalPath)
         return entries.filter { entry in
             switch entry.location {
             case .workspace(let path):

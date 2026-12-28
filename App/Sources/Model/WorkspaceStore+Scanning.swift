@@ -96,21 +96,14 @@ extension WorkspaceStore {
         // 与其他根文件夹一样跳过符号链接，避免把本地救稿写到链接指向的云盘
         let values = try? builtIn.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         if values?.isDirectory == true, values?.isSymbolicLink != true { folders.insert(builtIn, at: 0) }
-        // 只和本机的比：别处有同名的不撞
-        var used = reservedRootFolderNames.union(folders.first == builtIn ? [defaultWorkspaceName] : [])
-        var part = scan(folders.map { url in
-            (url, WorkspacePath(.local, [url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used)]))
-        }, in: .local, looseFilesAt: documents)
+        var part = scan(folders.map { ($0, WorkspacePath(.local, [$0.lastPathComponent])) }, in: .local, looseFilesAt: documents)
         if listed == nil { part.unlisted.insert(WorkspacePath(.local)) }
         return part
     }
 
     /// 专属 iCloud 容器：平铺顶级文件夹，散文件直接放在分区根下。
     nonisolated static func scanICloud(at documents: URL) -> ScannedPart {
-        var used: Set<String> = []
-        return scan(topLevelFolders(in: documents, options: [])?.map { url in
-            (url, WorkspacePath(.iCloud, [ExternalFolderNaming.unique(url.lastPathComponent, among: &used)]))
-        }, in: .iCloud, looseFilesAt: documents)
+        scan(topLevelFolders(in: documents, options: [])?.map { ($0, WorkspacePath(.iCloud, [$0.lastPathComponent])) }, in: .iCloud, looseFilesAt: documents)
     }
 
     /// 一个外部文件夹。

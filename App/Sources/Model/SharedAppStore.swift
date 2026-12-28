@@ -1051,7 +1051,7 @@ final class SharedAppStore {
                 setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
             }
         }
-        // 映射表、「使用iCloud云盘」开关可能变了：收藏重新换算显示路径（不改条目，不合并）
+        // 索引、「使用iCloud云盘」开关可能变了：收藏重新换算显示路径（不改条目，不合并）
         refreshFavoriteList()
         sessions.retryRecoveredCloudSessions()
     }
@@ -1481,11 +1481,10 @@ final class SharedAppStore {
         store.iCloudState != .disabledByUser
     }
 
-    /// 由条目重算起始页上的列表：iCloud 条目按此刻的映射表换算，这台设备上已有、只是大小写不同的用本机的写法。
+    /// 由条目重算起始页上的列表：iCloud 条目这台设备上已有、只是大小写不同的，用本机的写法。
     private func refreshFavoriteList() {
         let items = FavoriteEntries.displayList(
             favoriteEntries,
-            roots: store.iCloudRootMappings(),
             showsICloud: showsICloudFavorites,
             resolveExistingLocalPath: { [store] path in store.existingPathMatchingCaseInsensitively(path) }
         )
@@ -1531,7 +1530,7 @@ final class SharedAppStore {
             return
         }
         let entry = FavoriteEntry(
-            location: FavoriteLocation(path, roots: store.iCloudRootMappings()),
+            location: FavoriteLocation(path),
             isFolder: store.isFolder(path),
             addedAt: FavoriteEntries.nextAddedAt(now: Date().timeIntervalSince1970, entries: favoriteEntries),
             account: favoriteAccount
@@ -1542,15 +1541,13 @@ final class SharedAppStore {
     /// 在 App 里改名、移动：条目换到新位置，收藏时间和类型不变。iCloud 条目按规范身份比（决定第六节第 18 条），
     /// 云端记的大小写和磁盘的不同也对得上。iCloud 里改名换了键，合并时删旧键、写新键。
     private func rewriteFavorites(using mappings: [WorkspacePath: WorkspacePath]) {
-        let result = FavoriteEntries.rewriting(
-            favoriteEntries, mappings: mappings, roots: store.iCloudRootMappings(), account: favoriteAccount
-        )
+        let result = FavoriteEntries.rewriting(favoriteEntries, mappings: mappings, account: favoriteAccount)
         if result != favoriteEntries { favoriteEntries = result }
     }
 
     /// 在 App 里删掉：这一项和下面的收藏去掉，iCloud 条目同样按规范身份比。
     private func removeFavorites(under prefix: WorkspacePath) {
-        let remaining = FavoriteEntries.removing(under: [prefix], from: favoriteEntries, roots: store.iCloudRootMappings())
+        let remaining = FavoriteEntries.removing(under: [prefix], from: favoriteEntries)
         if remaining != favoriteEntries { favoriteEntries = remaining }
     }
 

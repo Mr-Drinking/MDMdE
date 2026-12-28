@@ -65,7 +65,7 @@ extension WorkspaceStore {
 
     private func suggestedName(base: String, ext: String, at destination: CreateItemDestination) -> String {
         func looseNames(in section: WorkspaceScope) -> [String] {
-            Self.reservedRootFolderNames + workspaces(in: section).map(diskName) + rootLooseFiles(in: section).map(\.name)
+            Self.reservedRootFolderNames + workspaces(in: section).map(\.displayName) + rootLooseFiles(in: section).map(\.name)
         }
         let taken = switch destination {
         case .appDocumentsRoot: looseNames(in: .local)
@@ -74,8 +74,6 @@ extension WorkspaceStore {
         }
         return Self.uniqueName(base: base, ext: ext) { FileNameCollisionRules.containsCaseInsensitively($0, in: taken) }
     }
-
-    private func diskName(_ workspace: WorkspaceRecord) -> String { workspace.rootURL?.lastPathComponent ?? workspace.displayName }
 
     /// 用户起的名字。没起的，看磁盘取一个不重的。
     private func newItemName(
@@ -235,14 +233,7 @@ extension WorkspaceStore {
         let created = CreatedItem(at: targetURL)
         guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         await rescan(touching: touched)
-        let path: WorkspacePath
-        if atLocalRoot || atICloudRoot {
-            guard let matched = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, targetURL) } == true })
-            else { throw CocoaError(.fileNoSuchFile) }
-            path = matched.path
-        } else {
-            path = destination.container.appending(targetName)
-        }
+        let path = destination.container.appending(targetName)
         guard permit?.isCurrent != false,
               isFolder(path), url(for: path).map(created.isSame) == true
         else { throw CocoaError(.fileNoSuchFile) }
@@ -289,7 +280,7 @@ extension WorkspaceStore {
                 }
                 managedRootFolderDidRename(ws, from: srcURL.lastPathComponent, to: newName)
                 await rescan(touching: touched)
-                return workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, dstURL) } == true })?.path ?? newPath
+                return newPath
             }
         }
         guard !isRootWorkspace(path) else {

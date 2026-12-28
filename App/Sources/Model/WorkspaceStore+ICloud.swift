@@ -250,14 +250,6 @@ extension WorkspaceStore {
         return .confirmedMissing
     }
 
-    /// 专属 iCloud 容器里的各个根文件夹在列表里叫什么、在容器里叫什么（供跨设备同步个人收藏，`ICloudFavoriteCodec`）。
-    func iCloudRootMappings() -> [ICloudRootMapping] {
-        workspaces.compactMap { ws in
-            guard ws.origin == .iCloudDocumentsFolder, let url = ws.rootURL else { return nil }
-            return ICloudRootMapping(root: ws.path, folderName: url.lastPathComponent)
-        }
-    }
-
     // MARK: - 批量下载
 
     /// 返回指定路径（文件或文件夹）下所有可发起「立即下载」的文件列表。

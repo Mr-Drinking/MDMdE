@@ -423,10 +423,10 @@ final class FavoriteKeepingTests: XCTestCase {
             ["本地/草稿.md", "iCloud://笔记/甲.md", "iCloud://笔记/乙.md", "iCloud://散稿.md", "iCloud://笔记"]
         )
 
-        // iCloud 用不了了：映射表空了，iCloud 收藏留着、灰着，什么都没写
+        // iCloud 用不了了：文件夹都不列了，iCloud 收藏留着、灰着，什么都没写
         try await reconnect(device, container, to: nil)
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
-        XCTAssertTrue(device.store.iCloudRootMappings().isEmpty)
+        XCTAssertTrue(device.store.workspaces(in: .iCloud).isEmpty)
         XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .iCloudUnavailable)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
 

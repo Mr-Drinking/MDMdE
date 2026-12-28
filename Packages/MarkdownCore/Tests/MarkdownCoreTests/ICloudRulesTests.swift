@@ -161,41 +161,21 @@ final class ICloudRulesTests: XCTestCase {
         ))
     }
 
-    // MARK: 平铺工作区跨设备收藏映射
+    // MARK: 收藏跨设备
 
-    func testFavoriteCodecHandlesRenameCollisionAcrossDevices() {
-        // 设备 A 的列表里，容器里的「日记」带着序号（旁边有一个只差大小写的）
-        let deviceARoots = [
-            ICloudRootMapping(root: "iCloud://日记 2", folderName: "日记"),
-            ICloudRootMapping(root: "iCloud://项目", folderName: "项目"),
-        ]
-        // 设备 B 上没有
-        let deviceBRoots = [
-            ICloudRootMapping(root: "iCloud://日记", folderName: "日记"),
-            ICloudRootMapping(root: "iCloud://项目", folderName: "项目"),
-        ]
-
-        XCTAssertEqual(
-            ICloudFavoriteCodec.canonicalPath(for: "iCloud://日记 2/2026/今天.md", roots: deviceARoots),
-            "日记/2026/今天.md"
-        )
-        XCTAssertEqual(
-            ICloudFavoriteCodec.canonicalPath(for: "iCloud://日记 2", roots: deviceARoots),
-            "日记"
-        )
-        XCTAssertEqual(
-            ICloudFavoriteCodec.canonicalPath(for: "iCloud://草稿.md", roots: deviceARoots),
-            "草稿.md"
-        )
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "斟酌笔记/本地.md", roots: deviceARoots))
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "日记 2/本地.md", roots: deviceARoots), "本机里同名的不算")
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: WorkspacePath(.local, ["iCloud:日记", "甲.md"]), roots: deviceARoots))
+    func testFavoritesCarryOverToAnotherDevice() {
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://日记/2026/今天.md"), "日记/2026/今天.md")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://日记"), "日记")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://草稿.md"), "草稿.md")
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: WorkspacePath(.iCloud)), "那一节自己不是一个文件")
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "日记/本地.md"), "本机里同名的不算")
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: WorkspacePath(.local, ["iCloud:日记", "甲.md"])))
 
         // 从设备 A 同步到设备 B：A 上的路径换成规范路径存成条目（本机工作区的不进同步记录，重复的只留一条）
-        let favoritesOnA: [WorkspacePath] = ["斟酌笔记/本地.md", "iCloud://日记 2/2026/今天.md", "iCloud://草稿.md", "iCloud://日记 2/2026/今天.md"]
+        let favoritesOnA: [WorkspacePath] = ["斟酌笔记/本地.md", "iCloud://日记/2026/今天.md", "iCloud://草稿.md", "iCloud://日记/2026/今天.md"]
         let entriesOnA = favoritesOnA.enumerated().reversed().reduce([]) {
             FavoriteEntries.adding(FavoriteEntry(
-                location: FavoriteLocation($1.element, roots: deviceARoots), isFolder: false, addedAt: Double(100 - $1.offset)
+                location: FavoriteLocation($1.element), isFolder: false, addedAt: Double(100 - $1.offset)
             ), to: $0)
         }
         let records = FavoriteEntries.syncRecords(entriesOnA)
@@ -210,19 +190,19 @@ final class ICloudRulesTests: XCTestCase {
         let result = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entriesOnB), remote: records, baseline: [gone.key: gone])
         let mergedOnB = FavoriteEntries.applying(result.local, to: entriesOnB)
         XCTAssertEqual(
-            FavoriteEntries.displayList(mergedOnB, roots: deviceBRoots, showsICloud: true).map(\.path),
+            FavoriteEntries.displayList(mergedOnB, showsICloud: true).map(\.path),
             ["iCloud://日记/2026/今天.md", "iCloud://草稿.md", "本机文件夹/旧藏.md"]
         )
     }
 
-    /// iCloud 还在连接（映射表是空的）时，收藏照常显示、照常合并：R1 起合并只看规范路径，不等容器接上。
+    /// iCloud 还在连接时，收藏照常显示、照常合并：R1 起合并只看规范路径，不等容器接上。
     func testFavoriteMergePreservesLocalWhileICloudStillLoading() {
         let entries = [
             FavoriteEntry(location: .iCloud("日记/今天.md"), isFolder: false, addedAt: 2),
             FavoriteEntry(location: .workspace("斟酌笔记/本地.md"), isFolder: false, addedAt: 1),
         ]
         XCTAssertEqual(
-            FavoriteEntries.displayList(entries, roots: [], showsICloud: true).map(\.path),
+            FavoriteEntries.displayList(entries, showsICloud: true).map(\.path),
             ["iCloud://日记/今天.md", "斟酌笔记/本地.md"]
         )
         let local = FavoriteEntries.syncRecords(entries)
@@ -234,7 +214,6 @@ final class ICloudRulesTests: XCTestCase {
     /// 新设备拿到云端的收藏记录时，大半文件还没同步下来：没下来的也换算成逻辑路径进列表（起始页上灰着），
     /// 本机改收藏时云端的记录不受影响；文件陆续下来以后列表和先后都不变（修复重构计划 3E-6 第 4 件）。
     func testFavoriteMergeListsRemoteEntriesBeforeTheirFilesArrive() {
-        let deviceBRoots = [ICloudRootMapping(root: "iCloud://日记", folderName: "日记")]
         let remote = ["日记/今天.md", "未同步目录/明早.md", "新散稿.md"].enumerated().reduce(into: [String: FavoriteSyncRecord]()) {
             let record = FavoriteSyncRecord(path: $1.element, isFolder: false, addedAt: Double(10 - $1.offset))
             $0[record.key] = record
@@ -242,7 +221,7 @@ final class ICloudRulesTests: XCTestCase {
         var entries = [FavoriteEntry(location: .workspace("本机文件夹/旧藏.md"), isFolder: false, addedAt: 1)]
         let first = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: [:])
         entries = FavoriteEntries.applying(first.local, to: entries)
-        let firstList = FavoriteEntries.displayList(entries, roots: deviceBRoots, showsICloud: true).map(\.path)
+        let firstList = FavoriteEntries.displayList(entries, showsICloud: true).map(\.path)
         XCTAssertEqual(firstList, ["iCloud://日记/今天.md", "iCloud://未同步目录/明早.md", "iCloud://新散稿.md", "本机文件夹/旧藏.md"])
 
         // 这台设备收藏一个本地文件：同步记录不变，不会把别的设备上的收藏抹掉
@@ -252,9 +231,8 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertEqual(second.local, [:])
 
         // 「未同步目录」陆续同步下来：列表和先后都不变
-        let rootsAfterArrival = deviceBRoots + [ICloudRootMapping(root: "iCloud://未同步目录", folderName: "未同步目录")]
         XCTAssertEqual(
-            FavoriteEntries.displayList(entries, roots: rootsAfterArrival, showsICloud: true).map(\.path),
+            FavoriteEntries.displayList(entries, showsICloud: true, resolveExistingLocalPath: { $0 }).map(\.path),
             ["本机文件夹/新增本地.md"] + firstList
         )
     }
@@ -402,9 +380,8 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertFalse(merged.canRequestDownload)
 
         // 2. 平铺 iCloud 根散文件编解码（首次开启时不再自动取并集，改为比对后由用户选，见 InitialSyncComparison）
-        let roots = [ICloudRootMapping(root: "iCloud://斟酌笔记", folderName: "斟酌笔记")]
-        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://草稿.md", roots: roots), "草稿.md")
-        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "草稿.md", roots: roots), "iCloud://草稿.md")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://草稿.md"), "草稿.md")
+        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "草稿.md"), "iCloud://草稿.md")
 
         // 3. 未知未来枚举值不污染 SyncedPreferencesPayload
         let base = SyncedPreferencesPayload()

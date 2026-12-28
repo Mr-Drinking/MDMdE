@@ -617,7 +617,7 @@ extension WorkspaceStore {
         }
         let destURL = permit.root
         try await rejectGitRepositories(in: paths)
-        var movedURLs: [(oldPath: WorkspacePath, targetURL: URL, isDir: Bool)] = []
+        var mapping: [WorkspacePath: WorkspacePath] = [:]
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
         let permitsMove: @Sendable () -> Bool = { permit.isCurrent }
@@ -639,26 +639,14 @@ extension WorkspaceStore {
                     try await downloadingLateArrivals(in: path) {
                         try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
                     }
-                    movedURLs.append((path, targetURL, isDir))
+                    mapping[path] = WorkspacePath(.iCloud, [targetName])
                 } catch {
                     failure = error
                     break
                 }
             }
 
-            var mapping: [WorkspacePath: WorkspacePath] = [:]
-            if !movedURLs.isEmpty {
-                await rescan(touching: touched)
-                for moved in movedURLs {
-                    if moved.isDir {
-                        if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
-                            mapping[moved.oldPath] = ws.path
-                        }
-                    } else {
-                        mapping[moved.oldPath] = WorkspacePath(.iCloud, [moved.targetURL.lastPathComponent])
-                    }
-                }
-            }
+            if !mapping.isEmpty { await rescan(touching: touched) }
             let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
             if let failure {
                 if !mapping.isEmpty {
@@ -685,7 +673,7 @@ extension WorkspaceStore {
             activeCloudPermit = nil
         }
         let destURL = documentsDirectoryURL
-        var movedURLs: [(oldPath: WorkspacePath, targetURL: URL, isDir: Bool)] = []
+        var mapping: [WorkspacePath: WorkspacePath] = [:]
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
         let permitsMove: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
@@ -707,26 +695,14 @@ extension WorkspaceStore {
                     try await downloadingLateArrivals(in: path) {
                         try await sessionFiles.move(from: srcURL, to: targetURL, isCurrent: permitsMove)
                     }
-                    movedURLs.append((path, targetURL, isDir))
+                    mapping[path] = WorkspacePath(.local, [targetName])
                 } catch {
                     failure = error
                     break
                 }
             }
 
-            var mapping: [WorkspacePath: WorkspacePath] = [:]
-            if !movedURLs.isEmpty {
-                await rescan(touching: touched)
-                for moved in movedURLs {
-                    if moved.isDir {
-                        if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
-                            mapping[moved.oldPath] = ws.path
-                        }
-                    } else {
-                        mapping[moved.oldPath] = WorkspacePath(.local, [moved.targetURL.lastPathComponent])
-                    }
-                }
-            }
+            if !mapping.isEmpty { await rescan(touching: touched) }
             let result = MoveResult(mapping: mapping, conflicts: [], replacedPaths: [])
             if let failure {
                 if !mapping.isEmpty {

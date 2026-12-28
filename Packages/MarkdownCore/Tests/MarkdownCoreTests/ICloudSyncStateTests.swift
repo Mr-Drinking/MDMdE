@@ -12,8 +12,6 @@ import XCTest
 /// 收藏不因为找不到目标而去掉，只在用户明确的操作里去掉；合并和显示都没有时间、初扫完成与否这样的输入。
 final class ICloudFavoriteKeepingTests: XCTestCase {
 
-    private let roots = [ICloudRootMapping(root: "iCloud://笔记", folderName: "笔记")]
-
     /// 一串云端记录，第一条最新。
     private func cloudEntries(_ paths: [String], newest: Double = 100) -> [FavoriteEntry] {
         paths.enumerated().map { FavoriteEntry(location: .iCloud($0.element), isFolder: false, addedAt: newest - Double($0.offset)) }
@@ -24,12 +22,12 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
         let entries = cloudEntries(["笔记/甲.md", "未同步/子/乙.md", "散稿.md", "笔记", "未同步"])
             + [FavoriteEntry(location: .workspace("本地/草稿.md"), isFolder: false, addedAt: 1)]
         XCTAssertEqual(
-            FavoriteEntries.displayList(entries, roots: roots, showsICloud: true).map(\.path),
+            FavoriteEntries.displayList(entries, showsICloud: true).map(\.path),
             ["iCloud://笔记/甲.md", "iCloud://未同步/子/乙.md", "iCloud://散稿.md", "iCloud://笔记", "iCloud://未同步", "本地/草稿.md"]
         )
     }
 
-    /// 并多少次都还在，先后也不变：找不到的不会过一阵就被丢掉。iCloud 容器还在连接（映射表是空的）时照样显示。
+    /// 并多少次都还在，先后也不变：找不到的不会过一阵就被丢掉。换算不看这台设备上有什么，iCloud 容器还在连接时照样显示。
     func testRepeatedMergesKeepEntriesThatNeverArrive() {
         var entries = cloudEntries(["笔记/甲.md", "未同步/乙.md"]) + [FavoriteEntry(location: .workspace("本地/草稿.md"), isFolder: false, addedAt: 1)]
         let remote = FavoriteEntries.syncRecords(entries)
@@ -41,25 +39,26 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
             XCTAssertEqual(result.remote, [:])
         }
         let expected: [WorkspacePath] = ["iCloud://笔记/甲.md", "iCloud://未同步/乙.md", "本地/草稿.md"]
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: roots, showsICloud: true).map(\.path), expected)
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: [], showsICloud: true).map(\.path), expected)
+        XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true).map(\.path), expected)
     }
 
-    /// 显示出来的路径换回去还是同一个规范路径，顶级文件夹在不在列表里都一样（iCloud 用不了时列表是空的）。
-    /// 本机的名字带序号的，照映射表换算回去。
+    /// 显示出来的路径换回去还是同一个规范路径。
     func testListedEntriesRoundTripToTheSameCloudRecord() {
-        let remote = ["笔记/甲.md", "未同步/子/乙.md", "散稿.md", "笔记", "未同步"]
-        let entries = cloudEntries(remote)
-        for mapping in [roots, []] {
-            let listed = FavoriteEntries.displayList(entries, roots: mapping, showsICloud: true)
-            XCTAssertEqual(listed.map { FavoriteLocation($0.path, roots: mapping) }, remote.map(FavoriteLocation.iCloud))
-        }
-        XCTAssertEqual(FavoriteLocation("本地/草稿.md", roots: roots), .workspace("本地/草稿.md"))
-        XCTAssertEqual(FavoriteLocation("External://外部/丙.md", roots: roots), .workspace("External://外部/丙.md"))
+        let remote = ["笔记/甲.md", "未同步/子/乙.md", "散稿.md", "笔记", "未同步", "笔记 2/甲.md"]
+        let listed = FavoriteEntries.displayList(cloudEntries(remote), showsICloud: true)
+        XCTAssertEqual(listed.map { FavoriteLocation($0.path) }, remote.map(FavoriteLocation.iCloud))
+        XCTAssertEqual(FavoriteLocation("本地/草稿.md"), .workspace("本地/草稿.md"))
+        XCTAssertEqual(FavoriteLocation("External://外部/丙.md"), .workspace("External://外部/丙.md"))
+    }
 
-        let numbered = [ICloudRootMapping(root: "iCloud://笔记 2", folderName: "笔记")]
-        XCTAssertEqual(FavoriteLocation("iCloud://笔记 2/甲.md", roots: numbered), .iCloud("笔记/甲.md"))
-        XCTAssertEqual(FavoriteLocation("iCloud://笔记 2", roots: numbered), .iCloud("笔记"))
+    /// 容器里两个根文件夹只差大小写：收藏落在自己那一个里，不落到另一个头上。
+    func testFavoriteStaysInItsOwnFolderBesideOneThatDiffersOnlyInCase() {
+        let existing: Set<WorkspacePath> = ["iCloud://Notes/甲.md", "iCloud://notes/乙.md"]
+        let listed = FavoriteEntries.displayList(cloudEntries(["notes/乙.md", "Notes/甲.md"]), showsICloud: true) { path in
+            existing.contains(path) ? path : existing.first { $0.folded == path.folded }
+        }
+        XCTAssertEqual(listed.map(\.path), ["iCloud://notes/乙.md", "iCloud://Notes/甲.md"])
+        XCTAssertEqual(listed.map { FavoriteLocation($0.path) }, [.iCloud("notes/乙.md"), .iCloud("Notes/甲.md")])
     }
 
     /// 别的设备上取消了收藏（或者在 App 里删掉了）：本机跟着去掉，这台设备上有没有那个文件都一样；
@@ -73,44 +72,48 @@ final class ICloudFavoriteKeepingTests: XCTestCase {
         let result = ThreeWayMerge.merge(local: local, remote: remote, baseline: local)
         let merged = FavoriteEntries.applying(result.local, to: entries)
         XCTAssertEqual(
-            FavoriteEntries.displayList(merged, roots: roots, showsICloud: true).map(\.path),
+            FavoriteEntries.displayList(merged, showsICloud: true).map(\.path),
             ["iCloud://笔记/甲.md", "iCloud://笔记/丁.md", "本地/草稿.md", "External://外部/丙.md"]
         )
     }
 
     /// 大小写：文件还没到时按云端的写法显示；到了以后用本机文件的写法（不会一直灰着），记录不改。
-    /// 顶级文件夹名不区分大小写地对映射表，用本机的写法。
+    /// 根文件夹的名字也一样。
     func testSpellingFollowsTheLocalFileOnceItArrives() {
         var existing: Set<WorkspacePath> = []
         let resolve: (WorkspacePath) -> WorkspacePath? = { path in
             existing.first { $0.folded == path.folded }
         }
         let entries = cloudEntries(["笔记/Readme.md"])
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: roots, showsICloud: true, resolveExistingLocalPath: resolve).map(\.path), ["iCloud://笔记/Readme.md"])
+        XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true, resolveExistingLocalPath: resolve).map(\.path), ["iCloud://笔记/Readme.md"])
         existing = ["iCloud://笔记/README.md"]
-        XCTAssertEqual(FavoriteEntries.displayList(entries, roots: roots, showsICloud: true, resolveExistingLocalPath: resolve).map(\.path), ["iCloud://笔记/README.md"])
+        XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true, resolveExistingLocalPath: resolve).map(\.path), ["iCloud://笔记/README.md"])
         XCTAssertEqual(FavoriteEntries.syncRecords(entries).values.map(\.path), ["笔记/Readme.md"])
 
-        let localSpelling = [ICloudRootMapping(root: "iCloud://Notes", folderName: "Notes")]
-        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "notes/a.md", roots: localSpelling), "iCloud://Notes/a.md")
+        existing = ["iCloud://Notes/a.md"]
+        let other = cloudEntries(["notes/a.md", "notes/没下来.md"])
+        XCTAssertEqual(
+            FavoriteEntries.displayList(other, showsICloud: true, resolveExistingLocalPath: resolve).map(\.path),
+            ["iCloud://Notes/a.md", "iCloud://notes/没下来.md"]
+        )
     }
 
-    /// 顶级文件夹不在列表里时两个方向的换算；只有 iCloud 里的算专属容器里的，不合法的云端路径不换算。
-    func testConversionWithoutTheTopFolderInTheMapping() {
-        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "未同步/子/乙.md", roots: []), "iCloud://未同步/子/乙.md")
-        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "/未同步/乙.md/", roots: []), "iCloud://未同步/乙.md")
-        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://未同步/子/乙.md", roots: []), "未同步/子/乙.md")
-        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://未同步", roots: []), "未同步")
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "本地/草稿.md", roots: []))
-        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "External://外部/丙.md", roots: []))
-        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "未同步/../乙.md", roots: []))
+    /// 两个方向的换算；只有 iCloud 里的算专属容器里的，不合法的云端路径不换算。
+    func testConversionBothWays() {
+        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "未同步/子/乙.md"), "iCloud://未同步/子/乙.md")
+        XCTAssertEqual(ICloudFavoriteCodec.path(forCanonicalPath: "/未同步/乙.md/"), "iCloud://未同步/乙.md")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://未同步/子/乙.md"), "未同步/子/乙.md")
+        XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://未同步"), "未同步")
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "本地/草稿.md"))
+        XCTAssertNil(ICloudFavoriteCodec.canonicalPath(for: "External://外部/丙.md"))
+        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "未同步/../乙.md"))
         // 名字里有冒号的，写得再像开头也只是名字
         for canonical in ["未同步/a:b.md", "2026-12-27T12:12.md", "iCloud:笔记/甲.md"] {
-            let path = ICloudFavoriteCodec.path(forCanonicalPath: canonical, roots: [])
+            let path = ICloudFavoriteCodec.path(forCanonicalPath: canonical)
             XCTAssertEqual(path, WorkspacePath(.iCloud, canonical.components(separatedBy: "/")))
-            XCTAssertEqual(path.flatMap { ICloudFavoriteCodec.canonicalPath(for: $0, roots: []) }, canonical)
+            XCTAssertEqual(path.flatMap { ICloudFavoriteCodec.canonicalPath(for: $0) }, canonical)
         }
-        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "/", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "/"))
     }
 }
 

@@ -409,8 +409,8 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(merged.downloadProgress, 0.42)
         XCTAssertFalse(merged.canRequestDownload)
 
-        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "../secret.md", roots: []))
-        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "甲/./乙.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "../secret.md"))
+        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "甲/./乙.md"))
     }
 
     func testInlineParserLinearPerformanceOnPathologicalInput() {

@@ -13,7 +13,7 @@
 - App数据容器的绝对地址会变，不要存进偏好或磁盘留到下次启动比。iOS 27.3模拟器上每次`simctl install`（同版本重装、升级、降级都算）都换一个目录名，
   里面的文件原样搬过去，inode和时间不变；真机更新App时变不变**未验证**。苹果DTS说iOS一直是这样，什么时候变没有文档，不该用绝对地址记自家容器里的东西
   （开发者论坛713793、741964）。自家容器里的存工作区里的路径（`WorkspacePath`）或文件名；备份里已经存了绝对地址，读回来先换成现在的（`SessionBackup.relocated`）。
-  换算时问文件索引，不要拿`Documents`加路径拼：根文件夹重名、用了保留名时列表里的名字会加序号（磁盘上的`inbox`叫`inbox 2`）。
+  换算时问文件索引，不要拿`Documents`加路径拼：外部文件夹不在那里面，头一级是编号，不是磁盘上的名字。
   测试把整个容器目录改个名再启动（`BackupRecoveryTests.testDraftStaysEditableAfterTheContainerMoves`）。
 - SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
   `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。

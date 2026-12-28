@@ -82,7 +82,7 @@ public struct SettingsMap: Sendable {
         self.components = components.map { ($0.id, componentCounts[$0.name] == 1 ? $0.name : $0.id) }
     }
 
-    /// 页面上的大标题，标签条、菜单、路径里也是它。文件夹、组件已经不在了为空。
+    /// 这一级的名字，地址栏、标签条、菜单、路径里都用它；第一级也是页面顶上的大标题。文件夹、组件已经不在了为空。
     public func title(of place: SettingsPlace) -> String {
         switch place {
         case .assetFolder(let target): folders.first { $0.target == target }?.title ?? ""

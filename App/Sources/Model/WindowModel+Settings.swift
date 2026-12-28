@@ -84,7 +84,7 @@ extension WindowModel {
     /// 设置现在有哪些级，用的时候现拼。
     var settingsMap: SettingsMap { store.settingsMap }
 
-    /// 页面上的大标题，标签条、菜单、路径里也是它。文件夹已经不在了为空。
+    /// 这一级的名字，地址栏、标签条、菜单、路径里都用它；第一级也是页面顶上的大标题。文件夹已经不在了为空。
     func title(of place: SettingsPlace) -> String { place.fixedTitle ?? settingsMap.title(of: place) }
 
     /// 文件夹已经不在了的，轮到它显示时会退回上一级（`dropSettings`）。没轮到的列在标签条、「最近关闭」里，先照上一级写。

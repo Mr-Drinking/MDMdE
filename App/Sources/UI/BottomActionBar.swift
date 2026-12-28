@@ -469,7 +469,7 @@ struct TabsOverviewButton: View {
                     model.closeCurrentTab()
                 }
                 if model.tabs.count > 1 {
-                    Button(model.closeAllTabsTitle, systemImage: "xmark.square", role: .destructive) {
+                    Button(model.closeAllTabsTitle, systemImage: "xmark", role: .destructive) {
                         model.closeAllTabs()
                     }
                 }
@@ -477,14 +477,14 @@ struct TabsOverviewButton: View {
         } label: {
             Image(systemName: "square.on.square")
                 .font(.system(size: iconSize, weight: .medium))
-                .foregroundStyle(.primary)
+                // 用 Color.primary 而不是在 Menu 上挂 .tint(.primary)：给 Menu 设着色会把里面红色删除项的图标染黑
+                .foregroundStyle(Color.primary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
         } primaryAction: {
             // 点得很快时，下一下会在画面更新前又送到这个按钮上，照样掉头
             model.toggleTabOverview()
         }
-        .tint(.primary)
         .accessibilityLabel("标签页")
         .accessibilityValue("\(model.tabs.count)个")
         .accessibilityHint("显示标签页概览")

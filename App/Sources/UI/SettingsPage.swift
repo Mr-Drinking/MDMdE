@@ -58,16 +58,18 @@ struct SettingsPage: View {
         Form {
             ICloudRecoverySection()
 
-            // 大标题和起始页的「斟酌」一样放在标题区，当成一行的话会照圆角卡片裁
-            Section {} header: {
-                Text(title)
-                    .font(.largeTitle.bold())
-                    .foregroundStyle(Color.primary)
-                    .textCase(nil)
-                    .accessibilityAddTraits(.isHeader)
-                    .listRowInsets(EdgeInsets(top: 8, leading: StartPageView.headingIndent, bottom: 0, trailing: 0))
+            if place == .main {
+                // 只有第一级顶上放「设置」大标题（和起始页的「斟酌」一样放在标题区，当成一行的话会照圆角卡片裁）；内页不放大标题，由地址栏标明当前在哪一级（作者定）
+                Section {} header: {
+                    Text(title)
+                        .font(.largeTitle.bold())
+                        .foregroundStyle(Color.primary)
+                        .textCase(nil)
+                        .accessibilityAddTraits(.isHeader)
+                        .listRowInsets(EdgeInsets(top: 8, leading: StartPageView.headingIndent, bottom: 0, trailing: 0))
+                }
+                .listSectionSpacing(12)
             }
-            .listSectionSpacing(12)
 
             switch place {
             case .main: SettingsCategories()
@@ -93,17 +95,6 @@ struct SettingsPage: View {
         .onChange(of: title.isEmpty, initial: true) { _, isGone in
             if isGone { model.dropSettings(place) }
         }
-    }
-}
-
-/// 小标题，和大标题左边对齐（作者定），系统默认往里缩。
-struct SettingsHeading: View {
-    let title: String
-
-    init(_ title: String) { self.title = title }
-
-    var body: some View {
-        Text(title).listRowInsets(.leading, StartPageView.headingIndent)
     }
 }
 
@@ -307,7 +298,7 @@ private struct EditorSettings: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } header: {
-            SettingsHeading("默认打开方式")
+            Text("默认打开方式")
         } footer: {
             Text("每篇文稿可以在“更多”菜单中单独显示或隐藏行号，之后不再跟随默认设置。显示行号时标题不放大，拷贝的是Markdown源码；不显示行号时拷贝带格式的文字。选“预览”时，切到编辑后不显示行号，新建的文稿直接编辑。")
         }
@@ -341,7 +332,7 @@ private struct PreviewSettings: View {
     var body: some View {
         @Bindable var model = model
 
-        Section {
+        Section("预览方式") {
             Picker("预览方式", selection: $model.previewMode) {
                 ForEach(PreviewMode.allCases) { mode in
                     Text(mode.displayTitle).tag(mode)
@@ -349,8 +340,6 @@ private struct PreviewSettings: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
-        } header: {
-            SettingsHeading("预览方式")
         }
         Section {
             Picker("远程图片和媒体", selection: $model.remoteMedia) {
@@ -361,7 +350,7 @@ private struct PreviewSettings: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } header: {
-            SettingsHeading("远程图片和媒体")
+            Text("远程图片和媒体")
         } footer: {
             Text(model.remoteMedia.descriptionText)
         }
@@ -385,7 +374,7 @@ private struct TabSettings: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } header: {
-            SettingsHeading("打开文稿和设置时")
+            Text("打开文稿和设置时")
         } footer: {
             Text("在起始页上总是就地打开。替换当前标签页时，向右滑动可以返回上一页。")
         }
@@ -470,7 +459,7 @@ private struct FileSettings: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } header: {
-            SettingsHeading("拷贝路径")
+            Text("拷贝路径")
         } footer: {
             Text("长路径可以粘贴到地址栏或链接里打开。选短路径时，粘贴到链接里的仍是长路径。要在链接里写相对路径，在括号里输入“./”，再从列出的文件中选。")
         }
@@ -511,7 +500,7 @@ private struct AttachmentSettings: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } header: {
-            SettingsHeading("图片格式")
+            Text("图片格式")
         } footer: {
             Text("粘贴或拖进文稿的图片按所选格式保存；动图、多帧图片和SVG保留原图。")
         }
@@ -520,7 +509,7 @@ private struct AttachmentSettings: View {
             Section {
                 ForEach(model.store.settingsFolders(in: section), id: \.target) { AssetFolderRow(folder: $0) }
             } header: {
-                SettingsHeading(section.sectionTitle(localDeviceName: model.store.localDeviceName))
+                Text(section.sectionTitle(localDeviceName: model.store.localDeviceName))
             } footer: {
                 if section == sections.last { Text("附件的存放位置按根文件夹各自设置。") }
             }
@@ -584,7 +573,7 @@ private struct AssetFolderSettings: View {
     }
 
     var body: some View {
-        Section {
+        Section("位置") {
             Picker("位置", selection: Binding(get: { setting.placement }, set: { placement in change { $0.placement = placement } })) {
                 ForEach(AssetPlacement.allCases, id: \.self) { placement in
                     OptionLabel(title: placement.displayTitle, detail: placement.descriptionText).tag(placement)
@@ -592,8 +581,6 @@ private struct AssetFolderSettings: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
-        } header: {
-            SettingsHeading("位置")
         }
 
         Section {
@@ -613,7 +600,7 @@ private struct AssetFolderSettings: View {
                     if let saved { folderName = saved }
                 }
         } header: {
-            SettingsHeading("文件夹名")
+            Text("文件夹名")
         } footer: {
             // 根目录下的不能用系统的保留名
             if AssetFolderRules.validatedFolderName(folderName, forbiddingReservedRootNames: target.isRoot) == nil {

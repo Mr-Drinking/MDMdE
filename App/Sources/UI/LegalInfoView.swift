@@ -198,12 +198,10 @@ struct LegalInfoSections: View {
             }
         }
 
-        Section {
+        Section("许可证与附加条款") {
             link(.gpl, "GNU通用公共许可证第3版（英文全文）")
             link(.linkingException, "libgit2链接例外（GPL第7条附加许可）")
             link(.trademarks, "名称、图标与品牌素材")
-        } header: {
-            SettingsHeading("许可证与附加条款")
         }
 
         Section {
@@ -226,7 +224,7 @@ struct LegalInfoSections: View {
             link(.vscodeMatching, "VS Code（写链接时筛候选）")
             link(.markdownIt, "markdown-it（认标题、列表和代码块）")
         } header: {
-            SettingsHeading("移植的代码")
+            Text("移植的代码")
         } footer: {
             Text("从Chromium移植成Swift的部分按BSD-3-Clause许可证提供，从VS Code、markdown-it移植的按MIT许可证提供。")
         }
@@ -354,7 +352,7 @@ struct ComponentSections: View {
                         .font(.footnote)
                         .textSelection(.enabled)
                 } header: {
-                    SettingsHeading(license.file)
+                    Text(license.file)
                 }
             }
         }

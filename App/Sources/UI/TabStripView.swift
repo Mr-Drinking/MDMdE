@@ -222,7 +222,7 @@ private struct TabStripItem: View {
                 }
             }
             if model.tabs.count > 1 {
-                Button("关闭其他标签页", systemImage: "xmark.square", role: .destructive) {
+                Button("关闭其他标签页", systemImage: "xmark", role: .destructive) {
                     model.closeOtherTabs(except: tab.id)
                 }
             }

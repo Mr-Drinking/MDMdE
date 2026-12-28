@@ -469,7 +469,7 @@ private struct AddressCapsule: View {
                 model.closeCurrentTab()
             }
             if model.tabs.count > 1 {
-                Button(model.closeAllTabsTitle, systemImage: "xmark.square", role: .destructive) {
+                Button(model.closeAllTabsTitle, systemImage: "xmark", role: .destructive) {
                     model.closeAllTabs()
                 }
             }

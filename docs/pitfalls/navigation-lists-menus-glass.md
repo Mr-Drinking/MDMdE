@@ -19,6 +19,7 @@
 - `List(.insetGrouped)`把每一节的行都照半径26点的圆角卡片裁，行没有底色（`.listRowBackground(Color.clear)`）、边距清零也照裁：贴着左下角的字缺一角，玻璃卡片的描边、阴影全没了。
   不是卡片的东西（大标题、横幅）放进节的`header`，那里不裁，可以只有`header`没有行。里面没写字号的图标会跟着分区标题变大，补`.font(.body)`（iOS 27.3模拟器，`StartPageView`）。
 - 按钮里的 `.foregroundStyle(.primary)` 是相对当前前景样式的层级，在列表行按钮里等于强调色，文字会变蓝；要黑字用 `Color.primary`。
+- 给 `Menu` 挂 `.tint(.primary)` 会渗进菜单项，把里面 `role: .destructive` 的图标染黑、只剩文字是红的（iOS 27.3 模拟器，`TabsOverviewButton`）。按钮图标要黑的直接在 `label` 里写 `.foregroundStyle(Color.primary)`，不给 `Menu` 设 `.tint`。
 - 往下滚时整条导航栏收起、反向滚就恢复（「查找」的效果），用 iOS 27 的 `toolbarMinimizationBehavior(.onScrollDown, for: .navigationBar)`，sheet 里也能用。
 - SwiftUI 的 `ShareLink` 放进 `.contextMenu` 里的 `ControlGroup` 时点击没有任何反应（iOS 27.2 iPhone 与 iPad 模拟器均复现；2026-12-15 iOS 27.3 `iPhone 18 Pro` 模拟器最小复现中，传 `String` 以及在 `sheet` / `NavigationStack` / `List(.sidebar)` 内传真实文件或文件夹 `URL` 均已能弹出 `ActivityListView`，但 iPad、完整 `PersistentFileSheet` 嵌套与真机未验证）。
   因部署目标仍为 27.2，且共享前要先落盘、弹的时候要钉住窄屏常驻面板，文件面板与地址栏的共享继续用普通 `Button` 调 `WindowModel.shareFileTreeItem(_:)`（先落盘再由 `ShareSheetPresenter` 呈现 `UIActivityViewController`，并算进 `hasAnyModalPresented`）。

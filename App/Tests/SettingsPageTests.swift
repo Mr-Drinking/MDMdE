@@ -112,6 +112,33 @@ final class SettingsPageTests: SwipeTestCase {
         XCTAssertNil(win.screen.componentQueries[win.selectedID])
     }
 
+    /// 只有设置首页顶上有大标题「设置」；内页不放大标题，小标题照系统默认往里缩，不贴到卡片边上。
+    func testOnlyMainShowsLargeTitleAndSubpageHeadingsIndent() async throws {
+        let app = try await openInAWindow(.phone, texts: [nil], displays: [.edit])
+        let main = try await open(.main, in: app)
+        try await Task.sleep(for: .milliseconds(400))
+        let mainCardMinX = cardSides(main)[0]
+        XCTAssertEqual(main.numberOfItems(inSection: 0), 0, "设置首页顶上有单独的大标题节")
+        let mainHeaderX = try XCTUnwrap(headerTextMinX(in: main, section: 0), "首页应有大标题视图")
+        XCTAssertEqual(mainHeaderX - mainCardMinX, StartPageView.headingIndent, accuracy: 2, "大标题离卡片边 4pt")
+
+        for place in [SettingsPlace.appearance, .about, .legal] {
+            let subpage = try await open(place, in: app)
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertGreaterThan(subpage.numberOfItems(inSection: 0), 0, "\(place) 顶上不再有单独的大标题节")
+            XCTAssertNil(headerTextMinX(in: subpage, section: 0), "\(place) 第一节没有顶部标题")
+        }
+
+        for place in [SettingsPlace.editor, .preview, .tabs, .attachments] {
+            let subpage = try await open(place, in: app)
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertGreaterThan(subpage.numberOfItems(inSection: 0), 0, "\(place) 顶上不再有单独的大标题节")
+            let cardMinX = cardSides(subpage)[0]
+            let headingX = try XCTUnwrap(headerTextMinX(in: subpage, section: 0), "\(place) 第一节应有小标题")
+            XCTAssertGreaterThan(headingX - cardMinX, StartPageView.headingIndent + 8, "\(place) 的小标题应按系统默认缩进")
+        }
+    }
+
     /// 顶栏、底栏、左右边让开的和起始页一样，有没有输入框都一样。
     func testSettingsSitWhereTheStartPageDoes() async throws {
         for layout in Layout.allCases {
@@ -263,5 +290,22 @@ final class SettingsPageTests: SwipeTestCase {
     private func cardSides(_ list: UICollectionView) -> [CGFloat] {
         let frames = list.visibleCells.map { $0.convert($0.bounds, to: nil) }
         return [frames.map(\.minX).min() ?? .nan, frames.map(\.maxX).max() ?? .nan]
+    }
+
+    /// 第 `section` 节分区标题文字在窗口里的左缘；没有标题返回 nil。
+    /// `UICollectionViewListCell` 自己还挂着铺满卡片宽度的底色视图，只在 `contentView` 里找文字的叶子视图。
+    private func headerTextMinX(in list: UICollectionView, section: Int) -> CGFloat? {
+        guard let header = list.supplementaryView(
+            forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: section)
+        ) else { return nil }
+        let root = (header as? UICollectionViewCell)?.contentView ?? header
+        func leaves(in view: UIView) -> [CGRect] {
+            if view.subviews.isEmpty {
+                let rect = view.convert(view.bounds, to: nil)
+                return rect.width > 1 && rect.height > 1 ? [rect] : []
+            }
+            return view.subviews.flatMap(leaves)
+        }
+        return leaves(in: root).map(\.minX).min()
     }
 }

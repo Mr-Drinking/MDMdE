@@ -105,7 +105,7 @@ enum MDMdEUITestSupport {
         return page
     }
 
-    /// 在设置里点开头写着 `row` 的一行进下一级，等它出来。`title`：那一级的大标题，和行上写的一样就不用给。
+    /// 在设置里点开头写着 `row` 的一行进下一级，等它出来。`title`：那一级在地址栏里的名字，和行上写的一样就不用给。
     @MainActor
     static func enterSettings(_ row: String, titled title: String? = nil, in app: XCUIApplication) {
         let page = app.collectionViews["settingsPage"].firstMatch, bar = app.otherElements["sheetControlBar"].firstMatch
@@ -118,15 +118,19 @@ enum MDMdEUITestSupport {
                 .press(forDuration: 0.05, thenDragTo: page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)), withVelocity: .slow, thenHoldForDuration: 0.1)
         }
         button.tap()
-        XCTAssertTrue(page.staticTexts[title ?? row].firstMatch.waitForExistence(timeout: 4), "应进到「\(title ?? row)」")
+        let name = title ?? row
+        let address = app.buttons.matching(
+            NSPredicate(format: "label == %@ OR (label BEGINSWITH '设置，' AND label ENDSWITH %@)", "设置，\(name)", "/\(name)")
+        ).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 4), "应进到「\(name)」")
     }
 
-    /// 在写着 `title` 的那一级，从大标题下面的空白处慢慢右滑到头。列表铺到 iPad 的边栏底下，按它的宽度算，起手点会落在边栏上。
+    /// 在设置页从第一行卡片往下 380pt 处慢慢右滑到头。列表铺到 iPad 的边栏底下，按它的宽度算，起手点会落在边栏上。
     @MainActor
-    static func swipeBackInSettings(from title: String, in app: XCUIApplication) {
-        let heading = app.collectionViews["settingsPage"].firstMatch.staticTexts[title].firstMatch
-        let start = heading.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 420))
-        let distance = app.frame.maxX - heading.frame.minX - 40
+    static func swipeBackInSettings(in app: XCUIApplication) {
+        let anchor = app.collectionViews["settingsPage"].firstMatch.cells.firstMatch
+        let start = anchor.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 20, dy: 380))
+        let distance = app.frame.maxX - anchor.frame.minX - 40
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: distance, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0)
         Thread.sleep(forTimeInterval: 1)
     }
@@ -731,7 +735,7 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertEqual(tabCount(app), before, "设置关掉了")
         MDMdEUITestSupport.openSettings(app)
         XCTAssertEqual(tabCount(app), before, "设置也替换")
-        MDMdEUITestSupport.swipeBackInSettings(from: "设置", in: app)
+        MDMdEUITestSupport.swipeBackInSettings(in: app)
         XCTAssertTrue(page.waitForNonExistence(timeout: 4), "右滑退得回来")
         XCTAssertTrue(editor.exists)
         XCTAssertTrue(MDMdEUITestSupport.openDocument(named: "CJK强调测试.md", in: app))
@@ -1362,9 +1366,9 @@ final class MDMdERegressionTests: XCTestCase {
         }
         defer { XCUIDevice.shared.orientation = .portrait }
         let page = MDMdEUITestSupport.openSettings(app)
-        func back(to title: String) {
+        func back(to address: String) {
             MDMdEUITestSupport.hittableButton("返回", in: app)?.tap()
-            XCTAssertTrue(page.staticTexts[title].firstMatch.waitForExistence(timeout: 4), "应退回「\(title)」")
+            XCTAssertTrue(app.buttons[address].firstMatch.waitForExistence(timeout: 4), "应退回「\(address)」")
         }
 
         MDMdEUITestSupport.enterSettings("文件", in: app)
@@ -1378,14 +1382,15 @@ final class MDMdERegressionTests: XCTestCase {
         MDMdEUITestSupport.enterSettings("法律信息", in: app)
         MDMdEUITestSupport.enterSettings("GNU通用公共许可证第3版", titled: "GPL-3.0", in: app)
         let address = app.buttons["设置，关于斟酌/法律信息/GPL-3.0"].firstMatch
-        XCTAssertTrue(address.waitForExistence(timeout: 3), "地址栏写着路径")
+        let gpl = page.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'GNU GENERAL PUBLIC LICENSE'")).firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 3) && gpl.waitForExistence(timeout: 3), "地址栏写着路径，页面显示许可证全文")
         for (orientation, name) in [(UIDeviceOrientation.landscapeLeft, "settings-landscape"), (.portrait, "settings-portrait-back")] {
             XCUIDevice.shared.orientation = orientation
             sleep(1)
             snap(name)
-            XCTAssertTrue(page.staticTexts["GPL-3.0"].exists && address.exists, "转屏后应停在许可证全文")
+            XCTAssertTrue(gpl.exists && address.exists, "转屏后应停在许可证全文")
         }
-        for title in ["法律信息", "关于斟酌", "设置"] { back(to: title) }
+        for label in ["设置，关于斟酌/法律信息", "设置，关于斟酌", "设置"] { back(to: label) }
         MDMdEUITestSupport.closeSettings(app)
     }
 
@@ -1407,7 +1412,7 @@ final class MDMdERegressionTests: XCTestCase {
         XCTAssertTrue(address.exists, "页面不该跟着走")
         knob.tap()
 
-        MDMdEUITestSupport.swipeBackInSettings(from: "标签页", in: app)
+        MDMdEUITestSupport.swipeBackInSettings(in: app)
         XCTAssertTrue(address.waitForNonExistence(timeout: 4), "空白处右滑应退回上一级")
         XCTAssertTrue(app.buttons["设置"].firstMatch.exists)
         MDMdEUITestSupport.closeSettings(app)
@@ -1419,7 +1424,7 @@ final class MDMdERegressionTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         let app = launchApp()
         MDMdEUITestSupport.resetToStartPage(app)
-        let page = app.collectionViews["settingsPage"].firstMatch, field = app.textFields.firstMatch
+        let field = app.textFields.firstMatch
         func open(_ path: String, from address: String) {
             app.buttons[address].firstMatch.tap()
             XCTAssertTrue(field.waitForExistence(timeout: 4))
@@ -1428,12 +1433,14 @@ final class MDMdERegressionTests: XCTestCase {
             app.typeText("\n")
         }
         open("settings://关于斟酌/法律信息", from: "搜索或输入路径")
-        XCTAssertTrue(page.staticTexts["法律信息"].firstMatch.waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["设置，关于斟酌/法律信息"].firstMatch.waitForExistence(timeout: 4))
         MDMdEUITestSupport.hittableButton("返回", in: app)?.tap()
         XCTAssertTrue(app.buttons["设置，关于斟酌"].firstMatch.waitForExistence(timeout: 4), "没从上一级进来，也回上一级")
         MDMdEUITestSupport.hittableButton("前进", in: app)?.tap()
         XCTAssertTrue(app.buttons["设置，关于斟酌/法律信息"].firstMatch.waitForExistence(timeout: 4))
-        for title in ["法律信息", "关于斟酌"] where page.staticTexts[title].firstMatch.exists { MDMdEUITestSupport.swipeBackInSettings(from: title, in: app) }
+        for label in ["设置，关于斟酌/法律信息", "设置，关于斟酌"] where app.buttons[label].firstMatch.exists {
+            MDMdEUITestSupport.swipeBackInSettings(in: app)
+        }
         XCTAssertTrue(app.collectionViews["startPage"].firstMatch.waitForExistence(timeout: 4), "右滑回到来时的起始页")
 
         open("local://斟酌笔记/全特性样例", from: "搜索或输入路径")

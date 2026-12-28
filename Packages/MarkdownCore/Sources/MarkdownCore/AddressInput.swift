@@ -7,7 +7,7 @@ import Foundation
 /// 地址栏、链接里写的一串字：开头是哪一处，后面是那里面的路径。只认`Local://`、`iCloud://`、`External://`、`Settings://`（作者定）。
 public struct AddressInput: Equatable, Sendable {
     public enum Place: Equatable, Sendable {
-        case files(WorkspaceDisplayScope)
+        case files(WorkspaceScope)
         case settings
     }
 
@@ -15,7 +15,7 @@ public struct AddressInput: Equatable, Sendable {
     public let place: Place?
     public let path: String
 
-    private static let prefixes = [WorkspaceDisplayScope.workspace, .iCloud, .external].map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, Place.settings)]
+    private static let prefixes = WorkspaceScope.allCases.map { ($0.prefix, Place.files($0)) } + [(SettingsMap.prefix, Place.settings)]
     /// 四种开头，`://` 前面的。
     static let schemes = prefixes.map { String($0.0.prefix { $0 != ":" }) }
 
@@ -23,7 +23,7 @@ public struct AddressInput: Equatable, Sendable {
     public init(_ raw: String) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         for (prefix, place) in Self.prefixes {
-            // 按 Unicode 标量数，理由见 `WorkspacePath.components`；全角的冒号、斜杠也是一个
+            // 按 Unicode 标量数，理由见 `WorkspacePath.components(of:)`；全角的冒号、斜杠也是一个
             let length = prefix.unicodeScalars.count, head = String(text.unicodeScalars.prefix(length))
             guard head.compare(prefix, options: [.caseInsensitive, .widthInsensitive]) == .orderedSame else { continue }
             self.place = place

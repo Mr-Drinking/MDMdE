@@ -19,7 +19,7 @@ extension SessionTimingTests {
         XCTAssertEqual(files.heldCount, count, "操作没有走到协调区")
     }
 
-    func obtain(_ w: World, path: String, url: URL) throws -> DocumentSessionCore {
+    func obtain(_ w: World, path: WorkspacePath, url: URL) throws -> DocumentSessionCore {
         try XCTUnwrap(w.pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
             DocumentSessionCore(
                 logicalPath: path, document: MemoryDocument(fileURL: url, files: w.files), files: w.files,
@@ -281,7 +281,7 @@ extension SessionTimingTests {
         let w = World()
         let url = URL(fileURLWithPath: "/cloud/占位.md")
         w.files.install("云端正文", at: url, placeholder: true)
-        let session = try obtain(w, path: "iCloud:占位.md", url: url)
+        let session = try obtain(w, path: "iCloud://占位.md", url: url)
         await session.waitForOpening()
         XCTAssertFalse(session.isLoaded)
         XCTAssertNotNil(session.loadError)

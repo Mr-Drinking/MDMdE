@@ -33,7 +33,7 @@ final class SessionFreezeTests: XCTestCase {
             let pool = SessionPool<DocumentSessionCore>(workspace: files, files: files, backups: backups)
             pool.backupOrigin = { [weak self] path, url in
                 guard let self else { return nil }
-                let cloud = WorkspacePath.isICloudContainerPath(path) || self.files.isSameOrDescendant(url, of: self.cloudRoot)
+                let cloud = path.isInICloud || self.files.isSameOrDescendant(url, of: self.cloudRoot)
                 return BackupOrigin(
                     url: url,
                     fileID: "\(url.path)#\(self.fileEpochs[url] ?? 0)",
@@ -58,7 +58,7 @@ final class SessionFreezeTests: XCTestCase {
         }
 
         func open(_ name: String, cloud: Bool = true, text: String = "原文\n") async throws -> DocumentSessionCore {
-            let path = (cloud ? "iCloud:" : "") + name + ".md"
+            let path: WorkspacePath = cloud ? "iCloud://\(name).md" : "\(name).md"
             let url = cloud ? cloudURL(name) : localURL(name)
             if !files.fileExists(at: url) {
                 files.install(text, at: url)
@@ -529,7 +529,7 @@ final class SessionFreezeTests: XCTestCase {
     //
     // 每一步核对施工细则 R11 的三条不变量：
     //   1. 冻结以后，冻结前的会话在「重新载入」核对通过之前，不往任何地址写。
-    //   2. 冻结期间，屏幕上和备份里的字不丢。
+    //   2. 打过、没写进原件的字一直在屏幕上，冻结期间也在备份里。
     //   3. 旧账号的文字不写进新账号的任何文件。
     func testRandomICloudFreezeSequences() async throws {
         let seeds = SequenceRun.seeds("FREEZE")
@@ -557,6 +557,7 @@ final class SessionFreezeTests: XCTestCase {
             var textsByEpoch: [Int: Set<String>] = [:]
             var staleAccountTexts: Set<String> = []
             var frozenScreenExpectations: [SessionID: String] = [:]
+            var typed: [SessionID: TypedText] = [:]
             var frozenBackings: Set<Int> = []
             var checkedWriteIndex = 0
             var pendingTasks: [Task<Void, Never>] = []
@@ -589,6 +590,16 @@ final class SessionFreezeTests: XCTestCase {
                 }
             }
 
+            func hasCopy(of input: TypedText) -> Bool {
+                w.files.copies.contains { w.files.text(at: $0)?.trimmingCharacters(in: .newlines) == input.text }
+            }
+
+            /// 冻结着，打过的字没写进原件、也没另存过副本：一定要有备份。
+            func owesBackup(_ s: DocumentSessionCore) -> Bool {
+                guard !s.isClosed, s.isFrozen, let input = typed[s.id] else { return false }
+                return !hasCopy(of: input)
+            }
+
             func checkInvariants(stepLabel: String, verifyBackups: Bool) async -> String? {
                 // 不变量 1（逐步检查实际写盘历史）：冻结/旧底层文稿永不再写盘；整池冻结期绝不往云端写；旧账号文字不落新账号
                 while checkedWriteIndex < w.files.writeLog.count {
@@ -607,6 +618,17 @@ final class SessionFreezeTests: XCTestCase {
                         }
                     }
                 }
+                // 不变量 2：打过的字，写进原件以前一直在屏幕上；没写进去就关了的，要另存过副本
+                for s in sessions {
+                    guard let input = typed[s.id] else { continue }
+                    if input.isWritten(to: s.originalURL, in: w.files) {
+                        typed[s.id] = nil
+                    } else if s.isClosed {
+                        if !hasCopy(of: input) { return "\(stepLabel): 打过的字没存就关了（\(input.text)）" }
+                    } else if s.currentText != input.text {
+                        return "\(stepLabel): 打过的字没写进原件就不见了（期望 \(input.text)，实际 \(s.currentText)）"
+                    }
+                }
                 for s in sessions where !s.isClosed && s.isFrozen {
                     if let mem = s.backing as? MemoryDocument {
                         frozenBackings.insert(mem.instanceID)
@@ -618,14 +640,11 @@ final class SessionFreezeTests: XCTestCase {
                         return "\(stepLabel): 冻结期间屏幕文字丢失（期望 \(expectedText)，实际 \(s.currentText)）"
                     }
                 }
-                // 不变量 2：冻结期间，屏幕上和备份里的字不丢（无故障且未挂起时实时排空核对，不靠收尾 backUpAll 遮掩）
+                // 冻结期间备份里也不丢（无故障且未挂起时实时排空核对，不靠收尾 backUpAll 遮掩）
                 if verifyBackups, w.disk.failure == nil, !hadLateTimerOnlyEdit {
                     await w.backups.drain()
                 }
-                for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
-                    if s.currentText.isEmpty && frozenScreenExpectations[s.id]?.isEmpty == false {
-                        return "\(stepLabel): 冻结期间屏幕文字变空"
-                    }
+                for s in sessions where owesBackup(s) {
                     if verifyBackups, !backupFaultedSessions.contains(s.id), w.disk.failure == nil, !hadLateTimerOnlyEdit {
                         guard let backup = w.disk.drafts[s.id] else {
                             return "\(stepLabel): 冻结脏稿 \(s.logicalPath) 缺少即时备份"
@@ -659,6 +678,7 @@ final class SessionFreezeTests: XCTestCase {
                     let tag = "账号\(accountEpoch)输入\(step)"
                     trace.record("步\(step) 编辑\(target.logicalPath)→\(tag)")
                     if target.canEdit {
+                        typed[target.id] = TypedText(tag, before: w.files)
                         target.applyExternalBatchReplacement(tag)
                         textsByEpoch[accountEpoch, default: []].insert(tag)
                         if w.disk.failure == nil { backupFaultedSessions.remove(target.id) }
@@ -822,6 +842,7 @@ final class SessionFreezeTests: XCTestCase {
                         await Task.yield()
                         if let frozenTarget = sessions.first(where: { !$0.isClosed && $0.isFrozen }) {
                             let lateTag = "账号\(accountEpoch)迟到输入\(step)"
+                            typed[frozenTarget.id] = TypedText(lateTag, before: w.files)
                             frozenTarget.userEdited(lateTag) {}
                             frozenScreenExpectations[frozenTarget.id] = lateTag
                             textsByEpoch[accountEpoch, default: []].insert(lateTag)
@@ -856,7 +877,7 @@ final class SessionFreezeTests: XCTestCase {
             }
             if !backupHadFault {
                 await w.backups.drain()
-                for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
+                for s in sessions where owesBackup(s) {
                     guard let backup = w.disk.drafts[s.id] else {
                         return XCTFail(trace.failure("收尾（未调用backUpAll前）：冻结脏稿 \(s.logicalPath) 缺少备份"))
                     }
@@ -869,7 +890,7 @@ final class SessionFreezeTests: XCTestCase {
                 w.disk.failure = nil
                 w.pool.backUpAll()
                 await w.backups.drain()
-                for s in sessions where !s.isClosed && s.isFrozen && s.hasUnkeptChanges {
+                for s in sessions where owesBackup(s) {
                     guard let backup = w.disk.drafts[s.id] else {
                         return XCTFail(trace.failure("收尾（解除故障后）：冻结脏稿 \(s.logicalPath) 缺少备份"))
                     }
@@ -910,19 +931,16 @@ final class SessionFreezeTests: XCTestCase {
             if reloadsNow, let stuck = sessions.first(where: { !$0.isClosed && $0.isFrozen && !isWaitingForOriginal($0) }) {
                 return XCTFail(trace.failure("收尾：重新载入后 \(stuck.logicalPath) 仍冻结"))
             }
-            // 留着的那几篇，云端文稿回来、别的操作做完以后，再点一次必须能接上。
+            // 留着的那几篇，云端文稿回来、别的操作做完以后，再点一次必须能接上。没打过字的照常换成云端回来的，打过的由不变量 2 核对。
             let waiting = sessions.filter { !$0.isClosed && $0.isFrozen }
             if !waiting.isEmpty {
-                let texts = waiting.map(\.currentText)
                 for s in waiting where !w.files.fileExists(at: s.originalURL) { w.files.install("同步回来\n", at: s.originalURL) }
                 _ = await w.pool.reloadFrozenICloudSessions(
                     expectedGeneration: w.pool.freezeGeneration, accountChanged: false,
                     resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { machine.isUsable },
                     makeFreshDocument: { _, url in w.makeFresh(url) }
                 )
-                if waiting.contains(where: \.isFrozen) || waiting.map(\.currentText) != texts {
-                    return XCTFail(trace.failure("收尾：原件回来以后仍接不上，或者丢了字"))
-                }
+                if waiting.contains(where: \.isFrozen) { return XCTFail(trace.failure("收尾：原件回来以后仍接不上")) }
             }
             if !machine.isUsable || w.pool.isICloudFrozen {
                 return XCTFail(trace.failure("收尾：重新载入后iCloud仍不可用"))

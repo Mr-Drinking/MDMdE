@@ -163,8 +163,8 @@ extension WorkspaceStore {
             // 等完下载再取，尽量贴近协调复制时的会话状态。
             let unsavedNames: Set<String> = allowReuseExisting
                 ? Set(unsavedDocumentPaths().compactMap { path in
-                    let name = WorkspacePath.name(of: path)
-                    return target.destination.logicalPath(for: name) == path ? name : nil
+                    let name = path.name
+                    return target.destination.container == path.container ? name : nil
                 })
                 : []
             do {
@@ -185,13 +185,13 @@ extension WorkspaceStore {
     }
 
     /// 查到同名索引还不够：必须是这次协调复制实际创建的文件。绝不使用换号后另一个容器的同名稿。
-    func verifiedImportedPath(_ item: ImportedDiskItem, in target: ImportDestinationSnapshot) -> String? {
+    func verifiedImportedPath(_ item: ImportedDiskItem, in target: ImportDestinationSnapshot) -> WorkspacePath? {
         guard item.sourceCloud?.isCurrent != false else { return nil }
         if let permit = target.cloud {
             guard canUseICloudImportGeneration(permit.generation), permit.isCurrent,
                   indexedICloudDocumentsURL == permit.root else { return nil }
         }
-        let path = currentPath(target.destination.logicalPath(for: item.url.lastPathComponent), since: target.names)
+        let path = currentPath(target.destination.container.appending(item.url.lastPathComponent), since: target.names)
         guard let indexedURL = url(for: path), let identity = item.identity,
               ICloudSyncService.normalizedPathKey(for: indexedURL) == ICloudSyncService.normalizedPathKey(for: item.url),
               ImportDiskIdentity(at: indexedURL) == identity
@@ -200,7 +200,7 @@ extension WorkspaceStore {
     }
 
     /// 使用发起选择时已经绑定好目标身份与代次许可的快照执行批量导入，绝不给失效的旧请求重签新账号许可。
-    func importItems(from sourceURLs: [URL], into target: ImportDestinationSnapshot) async throws -> [String] {
+    func importItems(from sourceURLs: [URL], into target: ImportDestinationSnapshot) async throws -> [WorkspacePath] {
         let touched: Set<IndexPart> = [indexPart(of: target.destination)]
         if let permit = target.cloud {
             guard canUseICloudImportGeneration(permit.generation), permit.isCurrent else {
@@ -239,7 +239,7 @@ extension WorkspaceStore {
 
     /// 等完关稿、下载和同批前几项后逐个核对。目标已空缺时调用方直接走普通移动或拷贝。
     private static func recheckedPolicy(
-        _ policy: MoveConflictPolicy, for path: String, existing: ExistingEntry, confirmed: [String: ImportDiskIdentity]?
+        _ policy: MoveConflictPolicy, for path: WorkspacePath, existing: ExistingEntry, confirmed: [WorkspacePath: ImportDiskIdentity]?
     ) -> MoveConflictPolicy {
         guard policy == .replace, let confirmed else { return policy }
         guard let expected = confirmed[path], existing.identity == expected else { return .ask }
@@ -247,20 +247,20 @@ extension WorkspaceStore {
     }
 
     /// 选了「替换」时会被换掉的那几项，动手以前要先关掉它们的文稿。
-    func replacementTargets(_ paths: [String], in dest: String, policy: MoveConflictPolicy) async -> [String] {
+    func replacementTargets(_ paths: [WorkspacePath], in dest: WorkspacePath, policy: MoveConflictPolicy) async -> [WorkspacePath] {
         guard policy == .replace, let folder = urlByLogicalPath[dest] else { return [] }
         let names = paths.map { diskName(for: $0) }
         return await FileCoordination.offPool {
-            names.map { "\(dest)/\(Self.conflictingEntryName(in: folder, matching: $0) ?? $0)" }
+            names.map { name in dest.appending(Self.conflictingEntryName(in: folder, matching: name) ?? name) }
         }
     }
 
-    private func rejectGitRepositories(in paths: [String]) async throws {
+    private func rejectGitRepositories(in paths: [WorkspacePath]) async throws {
         try await Self.rejectGitRepositories(in: paths.filter(isFolder).compactMap { urlByLogicalPath[$0] })
     }
 
     /// 批量移入/拷入前的同批重名预检（不区分大小写），防止 `[A/readme.md, B/README.md]` 选「替换」时连锁把同批前一项移进废纸篓。
-    private func validateNoIntraBatchCollisions(in paths: [String], conflictPolicy: MoveConflictPolicy) throws {
+    private func validateNoIntraBatchCollisions(in paths: [WorkspacePath], conflictPolicy: MoveConflictPolicy) throws {
         guard conflictPolicy != .keepBoth else { return }
         var seenNames: [String] = []
         for path in paths {
@@ -274,14 +274,14 @@ extension WorkspaceStore {
     }
 
     func move(
-        paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy = .ask,
-        confirmedTargets: [String: ImportDiskIdentity]? = nil,
+        paths: [WorkspacePath], toFolder destFolder: WorkspacePath, conflictPolicy: MoveConflictPolicy = .ask,
+        confirmedTargets: [WorkspacePath: ImportDiskIdentity]? = nil,
         cloudPermit: ICloudImportPermit? = nil
     ) async throws -> MoveResult {
         let names = folderNames()
         let touched: Set<IndexPart> = Set((paths + [destFolder]).map(indexPart(of:)))
-        let targetIsICloud = isInICloudWorkspace(destFolder)
-        let sourceHasICloud = paths.contains { isInICloudWorkspace($0) }
+        let targetIsICloud = destFolder.isInICloud
+        let sourceHasICloud = paths.contains { $0.isInICloud }
         let activeCloudPermit: ICloudImportPermit?
         if targetIsICloud || sourceHasICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
@@ -297,12 +297,12 @@ extension WorkspaceStore {
         }
         try validateNoIntraBatchCollisions(in: paths, conflictPolicy: conflictPolicy)
         if targetIsICloud { try await rejectGitRepositories(in: paths) }
-        var mapping: [String: String] = [:]
+        var mapping: [WorkspacePath: WorkspacePath] = [:]
         var conflicts: [MoveConflict] = []
-        var replacedPaths: [String] = []
+        var replacedPaths: [WorkspacePath] = []
         let replaced = await replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
-        let moveTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
+        let moveTransfer: (WorkspacePath, URL, URL) async throws -> Void = { [self] path, src, dst in
             try await downloadingLateArrivals(in: path) {
                 guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                 try await sessionFiles.move(from: src, to: dst, isCurrent: permitsTransfer)
@@ -314,7 +314,7 @@ extension WorkspaceStore {
                 FileOperation.current?.beginItem()
                 guard !isRootWorkspace(path),
                       destFolder != path,
-                      !PathIdentity.isStrictDescendant(destFolder, of: path),
+                      !destFolder.isDescendant(of: path),
                       urlByLogicalPath[path] != nil
                 else { continue }
                 let srcURL: URL
@@ -326,7 +326,7 @@ extension WorkspaceStore {
                     srcURL = resolved
                 } catch {
                     throw await stopBatch(
-                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))",
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: destFolder.appending(path.name),
                         touched: touched, names: names
                     )
                 }
@@ -335,7 +335,7 @@ extension WorkspaceStore {
                 let existing = await Self.findEntry(in: destURL, matching: name, source: srcURL)
                 if existing?.isSource == true { continue }
 
-                let conflictTargetPath = "\(destFolder)/\(existing?.name ?? name)"
+                let conflictTargetPath = destFolder.appending(existing?.name ?? name)
                 do {
                     guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     if let existing {
@@ -359,7 +359,7 @@ extension WorkspaceStore {
                                 isCurrent: permitsTransfer
                             ) { try await moveTransfer(path, $0, $1) }
                             replacedPaths.append(conflictTargetPath)
-                            mapping[path] = "\(destFolder)/\(name)"
+                            mapping[path] = destFolder.appending(name)
                         case .keepBoth:
                             let isDir = isFolder(path)
                             let ext = isDir ? "" : (srcURL.pathExtension.isEmpty ? "" : ".\(srcURL.pathExtension)")
@@ -367,11 +367,11 @@ extension WorkspaceStore {
                             let uniqueName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext)
                             let uniqueTarget = destURL.appending(path: uniqueName)
                             try await moveTransfer(path, srcURL, uniqueTarget)
-                            mapping[path] = "\(destFolder)/\(uniqueName)"
+                            mapping[path] = destFolder.appending(uniqueName)
                         }
                     } else {
                         try await moveTransfer(path, srcURL, targetURL)
-                        mapping[path] = "\(destFolder)/\(name)"
+                        mapping[path] = destFolder.appending(name)
                     }
                 } catch {
                     throw await stopBatch(
@@ -390,7 +390,7 @@ extension WorkspaceStore {
     /// 一批移动或拷贝中途出错：重新扫描，把做完的部分随错误交回。没交回的同名冲突不再询问，整批到此为止。
     /// 原件已移到「最近删除」、新的却没放进去时，原件也算被替换掉了，它的标签页要关。
     private func stopBatch(
-        after error: Error, mapping: [String: String], replacedPaths: [String], target: String, touched: Set<IndexPart>, names: FolderNames
+        after error: Error, mapping: [WorkspacePath: WorkspacePath], replacedPaths: [WorkspacePath], target: WorkspacePath, touched: Set<IndexPart>, names: FolderNames
     ) async -> PartialFileOperationError<MoveResult> {
         var replaced = replacedPaths
         if let replacement = error as? ReplacementError, case .transferFailed = replacement {
@@ -406,14 +406,14 @@ extension WorkspaceStore {
     /// 「在此处粘贴」拷贝过来的项目：同名时和移动一样先问（替换、保留两者、跳过），不再一律自动改名。
     /// 返回的 mapping 是原路径到新路径；粘贴回原文件夹时按「复制」处理，自动起一个不重名的名字。
     func copy(
-        paths: [String], toFolder destFolder: String, conflictPolicy: MoveConflictPolicy,
-        confirmedTargets: [String: ImportDiskIdentity]? = nil,
+        paths: [WorkspacePath], toFolder destFolder: WorkspacePath, conflictPolicy: MoveConflictPolicy,
+        confirmedTargets: [WorkspacePath: ImportDiskIdentity]? = nil,
         cloudPermit: ICloudImportPermit? = nil
     ) async throws -> MoveResult {
         let names = folderNames()
         let touched: Set<IndexPart> = Set((paths + [destFolder]).map(indexPart(of:)))
-        let targetIsICloud = isInICloudWorkspace(destFolder)
-        let sourceHasICloud = paths.contains { isInICloudWorkspace($0) }
+        let targetIsICloud = destFolder.isInICloud
+        let sourceHasICloud = paths.contains { $0.isInICloud }
         let activeCloudPermit: ICloudImportPermit?
         if targetIsICloud || sourceHasICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
@@ -429,19 +429,19 @@ extension WorkspaceStore {
         }
         try validateNoIntraBatchCollisions(in: paths, conflictPolicy: conflictPolicy)
         if targetIsICloud { try await rejectGitRepositories(in: paths) }
-        var mapping: [String: String] = [:]
+        var mapping: [WorkspacePath: WorkspacePath] = [:]
         var conflicts: [MoveConflict] = []
-        var replacedPaths: [String] = []
+        var replacedPaths: [WorkspacePath] = []
         let targets = await replacementTargets(paths, in: destFolder, policy: conflictPolicy)
         let permitsTransfer: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
-        let copyTransfer: (String, URL, URL) async throws -> Void = { [self] path, src, dst in
+        let copyTransfer: (WorkspacePath, URL, URL) async throws -> Void = { [self] path, src, dst in
             try await copyDownloaded(path, from: src, to: dst, isCurrent: permitsTransfer)
         }
         return try await withSuppressedDiff(prefixes: targets) {
             for path in paths {
                 FileOperation.current?.beginItem()
                 guard destFolder != path,
-                      !PathIdentity.isStrictDescendant(destFolder, of: path),
+                      !destFolder.isDescendant(of: path),
                       urlByLogicalPath[path] != nil
                 else { continue }
                 let srcURL: URL
@@ -453,7 +453,7 @@ extension WorkspaceStore {
                     srcURL = resolved
                 } catch {
                     throw await stopBatch(
-                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: "\(destFolder)/\(WorkspacePath.name(of: path))",
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: destFolder.appending(path.name),
                         touched: touched, names: names
                     )
                 }
@@ -464,7 +464,7 @@ extension WorkspaceStore {
                 var targetURL = destURL.appending(path: name)
                 var targetName = name
                 let existing = await Self.findEntry(in: destURL, matching: name, source: srcURL)
-                let conflictTargetPath = "\(destFolder)/\(existing?.name ?? name)"
+                let conflictTargetPath = destFolder.appending(existing?.name ?? name)
                 do {
                     guard permitsTransfer() else { throw FileImportIssue.iCloudUnavailable }
                     if let existing {
@@ -488,7 +488,7 @@ extension WorkspaceStore {
                                 isCurrent: permitsTransfer
                             ) { try await copyTransfer(path, $0, $1) }
                             replacedPaths.append(conflictTargetPath)
-                            mapping[path] = "\(destFolder)/\(name)"
+                            mapping[path] = destFolder.appending(name)
                             continue
                         case .keepBoth:
                             targetName = await Self.findUniqueFileName(in: destURL, base: stem, ext: ext)
@@ -496,7 +496,7 @@ extension WorkspaceStore {
                         }
                     }
                     try await copyTransfer(path, srcURL, targetURL)
-                    mapping[path] = "\(destFolder)/\(targetName)"
+                    mapping[path] = destFolder.appending(targetName)
                 } catch {
                     throw await stopBatch(
                         after: error, mapping: mapping, replacedPaths: replacedPaths, target: conflictTargetPath, touched: touched, names: names
@@ -512,10 +512,10 @@ extension WorkspaceStore {
     }
 
     private func copyDownloaded(
-        _ path: String, from source: URL, to destination: URL,
+        _ path: WorkspacePath, from source: URL, to destination: URL,
         readingOptions: NSFileCoordinator.ReadingOptions = .withoutChanges, isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
-        let isCloudFolder = isFolder(path) && isInICloudWorkspace(path)
+        let isCloudFolder = isFolder(path) && path.isInICloud
         try await downloadingLateArrivals(in: path) {
             guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
             try await Self.copySavedItem(
@@ -525,7 +525,7 @@ extension WorkspaceStore {
     }
 
     /// 事先下载齐了，轮到的时候 iCloud 文件夹里又同步来没下载的：下载了再做一遍，不把占位符当成文稿带走。
-    private func downloadingLateArrivals(in path: String, _ transfer: () async throws -> Void) async throws {
+    private func downloadingLateArrivals(in path: WorkspacePath, _ transfer: () async throws -> Void) async throws {
         var seen: Set<URL> = []
         while true {
             do {
@@ -581,14 +581,14 @@ extension WorkspaceStore {
         }
     }
 
-    func duplicate(path: String, cloudPermit: ICloudImportPermit? = nil) async throws -> String {
+    func duplicate(path: WorkspacePath, cloudPermit: ICloudImportPermit? = nil) async throws -> WorkspacePath {
         let names = folderNames()
         let touched: Set<IndexPart> = [indexPart(of: path)]
         guard !isRootWorkspace(path) else {
             throw CocoaError(.fileWriteNoPermission)
         }
         let activeCloudPermit: ICloudImportPermit?
-        if isInICloudWorkspace(path) {
+        if path.isInICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
                 throw FileImportIssue.iCloudUnavailable
@@ -608,19 +608,13 @@ extension WorkspaceStore {
         let dstURL = parentURL.appending(path: dstName)
         try await copyDownloaded(path, from: srcURL, to: dstURL, readingOptions: []) { activeCloudPermit?.isCurrent != false }
         await rescan(touching: touched)
-        let parent = WorkspacePath.parent(of: path)
-        if parent.isEmpty {
-            return WorkspacePath.isICloudContainerPath(path)
-                ? WorkspacePath.iCloudLogicalRoot(forFolderName: dstName)
-                : dstName
-        }
-        return currentPath("\(parent)/\(dstName)", since: names)
+        return currentPath(path.container.appending(dstName), since: names)
     }
 
     // MARK: - 移到本地或 iCloud 的根目录
 
-    /// 将文稿或子文件夹移动到专属 iCloud 容器根目录（平铺模式：文稿直接生成 `iCloud:<文件名>`，禁止移入含 `.git` 的文件夹）。
-    func moveToICloudDocumentsRoot(paths: [String], cloudPermit: ICloudImportPermit? = nil) async throws -> MoveResult {
+    /// 将文稿或子文件夹移动到专属 iCloud 容器根目录（平铺模式：文稿直接放在根上，禁止移入含 `.git` 的文件夹）。
+    func moveToICloudDocumentsRoot(paths: [WorkspacePath], cloudPermit: ICloudImportPermit? = nil) async throws -> MoveResult {
         let names = folderNames()
         let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)) + [.iCloud])
         let permit = try cloudPermit ?? iCloudImportPermit()
@@ -629,7 +623,7 @@ extension WorkspaceStore {
         }
         let destURL = permit.root
         try await rejectGitRepositories(in: paths)
-        var movedURLs: [(oldPath: String, targetURL: URL, isDir: Bool)] = []
+        var movedURLs: [(oldPath: WorkspacePath, targetURL: URL, isDir: Bool)] = []
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
         let permitsMove: @Sendable () -> Bool = { permit.isCurrent }
@@ -658,16 +652,16 @@ extension WorkspaceStore {
                 }
             }
 
-            var mapping: [String: String] = [:]
+            var mapping: [WorkspacePath: WorkspacePath] = [:]
             if !movedURLs.isEmpty {
                 await rescan(touching: touched)
                 for moved in movedURLs {
                     if moved.isDir {
                         if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
-                            mapping[moved.oldPath] = ws.name
+                            mapping[moved.oldPath] = ws.path
                         }
                     } else {
-                        mapping[moved.oldPath] = WorkspacePath.iCloudLogicalRoot(forFolderName: moved.targetURL.lastPathComponent)
+                        mapping[moved.oldPath] = WorkspacePath(.iCloud, [moved.targetURL.lastPathComponent])
                     }
                 }
             }
@@ -683,10 +677,10 @@ extension WorkspaceStore {
     }
 
     /// 将文稿或子文件夹移动到本地工作区根目录（`Documents/`）。
-    func moveToLocalDocumentsRoot(paths: [String], cloudPermit: ICloudImportPermit? = nil) async throws -> MoveResult {
+    func moveToLocalDocumentsRoot(paths: [WorkspacePath], cloudPermit: ICloudImportPermit? = nil) async throws -> MoveResult {
         let names = folderNames()
         let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)) + [.local])
-        let sourceHasICloud = paths.contains { isInICloudWorkspace($0) }
+        let sourceHasICloud = paths.contains { $0.isInICloud }
         let activeCloudPermit: ICloudImportPermit?
         if sourceHasICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
@@ -698,7 +692,7 @@ extension WorkspaceStore {
             activeCloudPermit = nil
         }
         let destURL = documentsDirectoryURL
-        var movedURLs: [(oldPath: String, targetURL: URL, isDir: Bool)] = []
+        var movedURLs: [(oldPath: WorkspacePath, targetURL: URL, isDir: Bool)] = []
         var failure: Error?
         let excludedDirNames = Self.reservedRootFolderNames
         let permitsMove: @Sendable () -> Bool = { activeCloudPermit?.isCurrent != false }
@@ -727,16 +721,16 @@ extension WorkspaceStore {
                 }
             }
 
-            var mapping: [String: String] = [:]
+            var mapping: [WorkspacePath: WorkspacePath] = [:]
             if !movedURLs.isEmpty {
                 await rescan(touching: touched)
                 for moved in movedURLs {
                     if moved.isDir {
                         if let ws = workspaces.first(where: { $0.rootURL.map { Self.sameFile($0, moved.targetURL) } == true }) {
-                            mapping[moved.oldPath] = ws.name
+                            mapping[moved.oldPath] = ws.path
                         }
                     } else {
-                        mapping[moved.oldPath] = moved.targetURL.lastPathComponent
+                        mapping[moved.oldPath] = WorkspacePath(.local, [moved.targetURL.lastPathComponent])
                     }
                 }
             }

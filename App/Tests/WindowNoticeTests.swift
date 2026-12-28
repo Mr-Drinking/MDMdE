@@ -45,7 +45,7 @@ final class WindowNoticeTests: XCTestCase {
     func testMostUrgentComesFirst() async throws {
         let app = try makeTwoWindowApp()
         app.shared.report(CloudPreferencesSync.Notice.favoriteLimit)
-        app.shared.reportDownloadFailure(of: "iCloud:甲.pdf", CocoaError(.fileReadUnknown))
+        app.shared.reportDownloadFailure(of: "iCloud://甲.pdf", CocoaError(.fileReadUnknown))
         app.shared.report(PendingErrorAlert(title: "移动失败", message: "说明"))
         app.shared.report(.writeFailed)
         let path = try await app.store.createDocument(in: folder, named: "甲")
@@ -59,7 +59,7 @@ final class WindowNoticeTests: XCTestCase {
             app.shared.dismissNotice(entry.id)
         }
         XCTAssertEqual(order.prefix(2), [.backup(.writeFailed), .saveFailed(session.id)], "备份也写不进，退出就丢字，排最前")
-        XCTAssertEqual(order.suffix(2), [.download("iCloud:甲.pdf"), .sync(.favoriteLimit)])
+        XCTAssertEqual(order.suffix(2), [.download("iCloud://甲.pdf"), .sync(.favoriteLimit)])
         XCTAssertEqual(order.count, 5)
         try setWritable(true, session)
         await session.discardAndCloseDocument()
@@ -72,7 +72,7 @@ final class WindowNoticeTests: XCTestCase {
         let shown = try XCTUnwrap(app.first.notice?.id)
         XCTAssertNil(app.first.waitingNotice(behind: shown))
         XCTAssertEqual(app.first.waitingNotice(behind: nil)?.id, shown, "没有地方放")
-        app.shared.reportDownloadFailure(of: "iCloud:甲.pdf", CocoaError(.fileReadUnknown))
+        app.shared.reportDownloadFailure(of: "iCloud://甲.pdf", CocoaError(.fileReadUnknown))
         let waiting = try XCTUnwrap(app.first.waitingNotice(behind: shown))
         XCTAssertEqual(waiting.notice.brief, "无法下载“甲.pdf”")
         app.shared.noticeWasSeen(waiting.id)
@@ -271,13 +271,13 @@ final class WindowNoticeTests: XCTestCase {
     /// 下载失败：说清是哪个文件；重新下载了、别的路上已经下载下来了，都不用再说。
     func testDownloadFailureGoesAwayOnceItIsHere() async throws {
         let app = try makeTwoWindowApp()
-        app.shared.reportDownloadFailure(of: "iCloud:甲.pdf", CocoaError(.fileReadUnknown))
-        app.shared.reportDownloadFailure(of: "iCloud:乙.pdf", CocoaError(.fileReadUnknown))
+        app.shared.reportDownloadFailure(of: "iCloud://甲.pdf", CocoaError(.fileReadUnknown))
+        app.shared.reportDownloadFailure(of: "iCloud://乙.pdf", CocoaError(.fileReadUnknown))
         XCTAssertTrue(app.first.dialogs.all.isEmpty)
         XCTAssertEqual(app.first.notice?.notice.title, "无法下载“甲.pdf”")
-        app.shared.willDownload("iCloud:甲.pdf")
-        XCTAssertEqual(app.first.notice?.subject, .download("iCloud:乙.pdf"))
-        app.shared.willDownload("iCloud:乙.pdf")
+        app.shared.willDownload("iCloud://甲.pdf")
+        XCTAssertEqual(app.first.notice?.subject, .download("iCloud://乙.pdf"))
+        app.shared.willDownload("iCloud://乙.pdf")
         let here = try await app.store.createDocument(in: folder, named: "已经在本机")
         app.shared.reportDownloadFailure(of: here, CocoaError(.fileReadUnknown))
         XCTAssertNil(app.first.notice)
@@ -285,7 +285,7 @@ final class WindowNoticeTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     private func setWritable(_ isWritable: Bool, _ session: DocumentSession?) throws {
         try FileManager.default.setAttributes([.posixPermissions: isWritable ? 0o644 : 0o444], ofItemAtPath: XCTUnwrap(session).fileURL.path)

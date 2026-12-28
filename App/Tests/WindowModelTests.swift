@@ -73,7 +73,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertTrue(second.win.recentlyClosed.isEmpty, "找不到的文稿不留在「最近关闭」里")
         let toast = try XCTUnwrap(second.win.toastMessage)
         XCTAssertTrue(toast.hasPrefix("找不到上次打开的"), toast)
-        XCTAssertTrue(toast.contains(WorkspacePath.name(of: docB)), toast)
+        XCTAssertTrue(toast.contains(docB.name), toast)
 
         // 清理过的结果已经存回去：再启动一次不再提示
         let third = launch(env, primary: true)
@@ -138,7 +138,7 @@ final class WindowModelTests: XCTestCase {
 
         app.win.pasteFileTreeItem(intoFolder: dest)
         XCTAssertNil(app.win.fileClipboard, "剪切的项目只能粘贴一次")
-        let moved = "\(dest)/\(WorkspacePath.name(of: doc))"
+        let moved = dest.appending(doc.name)
         try await waitUntil { app.store.isFile(moved) }
         XCTAssertFalse(app.store.isFile(doc))
     }
@@ -154,7 +154,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(UIPasteboard.general.url, app.store.url(for: doc), "同时按系统的习惯把文件地址放进系统剪贴板")
 
         app.win.pasteFileTreeItem(intoFolder: dest)
-        let copied = "\(dest)/\(WorkspacePath.name(of: doc))"
+        let copied = dest.appending(doc.name)
         try await waitUntil { app.store.isFile(copied) }
         XCTAssertTrue(app.store.isFile(doc))
         XCTAssertEqual(app.win.fileClipboard, FileClipboardItem(operation: .copy, path: doc), "拷贝的可以接着粘贴")
@@ -273,25 +273,25 @@ final class WindowModelTests: XCTestCase {
     func testTurningOffICloudTurnsCloudDocumentsIntoStartPage() throws {
         let app = launch(try makeEnvironment(), primary: false)
         let current = BrowserTab(
-            historyEntries: [entry(.document("笔记/本机.md"), .split), entry(.document("iCloud:随笔/甲.md"), .preview)],
+            historyEntries: [entry(.document("笔记/本机.md"), .split), entry(.document("iCloud://随笔/甲.md"), .preview)],
             historyIndex: 1,
-            pathForwardStack: ["iCloud:随笔", "笔记/本机.md", "iCloud:散文稿.md"]
+            pathForwardStack: ["iCloud://随笔", "笔记/本机.md", "iCloud://散文稿.md"]
         )
         let local = BrowserTab(
-            historyEntries: [entry(.document("iCloud:随笔/甲.md")), entry(.document("笔记/本机.md"), .preview)],
+            historyEntries: [entry(.document("iCloud://随笔/甲.md")), entry(.document("笔记/本机.md"), .preview)],
             historyIndex: 1
         )
-        let closedCloud = BrowserTab(page: .document("iCloud:随笔/乙.md"))
+        let closedCloud = BrowserTab(page: .document("iCloud://随笔/乙.md"))
         let closedLocal = BrowserTab(
-            historyEntries: [entry(.document("iCloud:随笔/乙.md"), .split), entry(.document("笔记/本机.md"))],
+            historyEntries: [entry(.document("iCloud://随笔/乙.md"), .split), entry(.document("笔记/本机.md"))],
             historyIndex: 1,
-            pathForwardStack: ["iCloud:随笔"]
+            pathForwardStack: ["iCloud://随笔"]
         )
         app.win.tabs = [current, local]
         app.win.selectedID = current.id
         app.win.recentlyClosed = [closedCloud, closedLocal]
         for tab in [current, local] { app.win.setThumbnail(thumbnail(of: tab), for: tab.id) }
-        app.win.lastOpenedFolder = "iCloud:随笔"
+        app.win.lastOpenedFolder = "iCloud://随笔"
 
         app.win.cleanupICloudContainerPaths()
 
@@ -302,7 +302,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertNotNil(app.win.tabSnapshots[local.id])
         let expectedClosed = replacing(closedLocal, entries: [entry(.startPage), entry(.document("笔记/本机.md"))], forward: [])
         XCTAssertEqual(app.win.recentlyClosed, [expectedClosed])
-        XCTAssertEqual(app.win.lastOpenedFolder, WorkspaceStore.defaultWorkspaceName)
+        XCTAssertEqual(app.win.lastOpenedFolder, WorkspaceStore.defaultWorkspacePath)
     }
 
     /// iCloud 的状态落定以后，冷启动时暂时留着的云端标签页里，文件列表里没有的才清掉。
@@ -315,63 +315,63 @@ final class WindowModelTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertTrue(store.isFile("iCloud:随笔/在.md"))
+        XCTAssertTrue(store.isFile("iCloud://随笔/在.md"))
 
         let current = BrowserTab(
             historyEntries: [
-                entry(.document("iCloud:随笔/在.md"), .preview),
+                entry(.document("iCloud://随笔/在.md"), .preview),
                 entry(.document("笔记/本机不在.md"), .split),
-                entry(.document("iCloud:随笔/不在.md"), .split),
+                entry(.document("iCloud://随笔/不在.md"), .split),
             ],
             historyIndex: 2,
-            pathForwardStack: ["iCloud:随笔", "iCloud:随笔/在.md", "iCloud:不在的文件夹", "笔记/本机不在.md"]
+            pathForwardStack: ["iCloud://随笔", "iCloud://随笔/在.md", "iCloud://不在的文件夹", "笔记/本机不在.md"]
         )
-        let kept = BrowserTab(page: .document("iCloud:随笔/在.md"), display: .split)
-        let closedGone = BrowserTab(page: .document("iCloud:随笔/不在.md"))
+        let kept = BrowserTab(page: .document("iCloud://随笔/在.md"), display: .split)
+        let closedGone = BrowserTab(page: .document("iCloud://随笔/不在.md"))
         let closedKept = BrowserTab(
-            historyEntries: [entry(.document("iCloud:随笔/不在.md")), entry(.document("iCloud:随笔/在.md"))], historyIndex: 1
+            historyEntries: [entry(.document("iCloud://随笔/不在.md")), entry(.document("iCloud://随笔/在.md"))], historyIndex: 1
         )
         let closedLocal = BrowserTab(page: .document("笔记/本机不在.md"))
         win.tabs = [current, kept]
         win.selectedID = current.id
         win.recentlyClosed = [closedGone, closedKept, closedLocal]
         for tab in [current, kept] { win.setThumbnail(thumbnail(of: tab), for: tab.id) }
-        win.lastOpenedFolder = "iCloud:不在的文件夹"
+        win.lastOpenedFolder = "iCloud://不在的文件夹"
 
-        win.dropMissingDocuments { WorkspacePath.isICloudContainerPath($0) && !store.isFile($0) }
+        win.dropMissingDocuments { $0.isInICloud && !store.isFile($0) }
 
         let expectedCurrent = replacing(current, entries: [
-            entry(.document("iCloud:随笔/在.md"), .preview),
+            entry(.document("iCloud://随笔/在.md"), .preview),
             entry(.document("笔记/本机不在.md"), .split),
             entry(.startPage),
-        ], forward: ["iCloud:随笔", "iCloud:随笔/在.md", "笔记/本机不在.md"])
+        ], forward: ["iCloud://随笔", "iCloud://随笔/在.md", "笔记/本机不在.md"])
         XCTAssertEqual(win.tabs, [expectedCurrent, kept], "只清文件列表里没有的云端文稿，本机的不归这里管")
         XCTAssertNil(win.tabSnapshots[current.id])
         XCTAssertNotNil(win.tabSnapshots[kept.id])
         XCTAssertEqual(win.recentlyClosed, [closedKept, closedLocal], "「最近关闭」只去掉停在没有了的云端文稿上的，里面的记录不动")
-        XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspaceName)
+        XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspacePath)
     }
 
     func testScrubbingPersistedICloudTabsBeforeAnyWindowExists() throws {
         let env = try makeEnvironment()
         let tab = BrowserTab(
-            historyEntries: [entry(.document("笔记/本机.md"), .split), entry(.document("iCloud:随笔/甲.md"), .preview)],
+            historyEntries: [entry(.document("笔记/本机.md"), .split), entry(.document("iCloud://随笔/甲.md"), .preview)],
             historyIndex: 1,
-            pathForwardStack: ["iCloud:随笔", "笔记/本机.md"]
+            pathForwardStack: ["iCloud://随笔", "笔记/本机.md"]
         )
-        let closedCloud = BrowserTab(page: .document("iCloud:随笔/乙.md"))
+        let closedCloud = BrowserTab(page: .document("iCloud://随笔/乙.md"))
         let closedLocal = BrowserTab(
-            historyEntries: [entry(.document("iCloud:随笔/乙.md"), .split), entry(.document("笔记/本机.md"))],
+            historyEntries: [entry(.document("iCloud://随笔/乙.md"), .split), entry(.document("笔记/本机.md"))],
             historyIndex: 1,
-            pathForwardStack: ["iCloud:随笔"]
+            pathForwardStack: ["iCloud://随笔"]
         )
         // 同一篇云端文稿的并排预览标签页不多留一张起始页，选中的是它就换成文稿页那一个
-        let split = BrowserTab(page: .splitPreview("iCloud:随笔/甲.md"))
+        let split = BrowserTab(page: .splitPreview("iCloud://随笔/甲.md"))
         try save(SavedTabsMirror(tabs: [tab, split], selectedID: split.id, recentlyClosed: [closedCloud, closedLocal]), in: env)
 
         WindowModel.scrubPersistedICloudTabs(in: env.defaults)
 
-        let saved = try JSONDecoder().decode(SavedTabsMirror.self, from: try XCTUnwrap(env.defaults.data(forKey: "mdmde_openTabs_v1")))
+        let saved = try JSONDecoder().decode(SavedTabsMirror.self, from: try XCTUnwrap(env.defaults.data(forKey: "mdmde_openTabs_v2")))
         let expectedTab = replacing(tab, entries: [entry(.document("笔记/本机.md"), .split), entry(.startPage)], forward: ["笔记/本机.md"])
         XCTAssertEqual(saved.tabs, [expectedTab])
         XCTAssertEqual(saved.selectedID, tab.id)
@@ -397,7 +397,7 @@ final class WindowModelTests: XCTestCase {
         win.openIncomingFile(item)
         try await waitUntil { win.tabs.compactMap(\.documentPath).count == 2 || win.pendingErrorAlert != nil }
         XCTAssertNil(win.pendingErrorAlert)
-        XCTAssertEqual(Set(win.tabs.compactMap(\.documentPath)), ["iCloud:交来的.md", "iCloud:残留.md"])
+        XCTAssertEqual(Set(win.tabs.compactMap(\.documentPath)), ["iCloud://交来的.md", "iCloud://残留.md"])
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: cloud.path).sorted(), ["交来的.md", "残留.md"].sorted())
         XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的.md"), encoding: .utf8), "交来的")
         XCTAssertFalse(fm.fileExists(atPath: inbox.path))
@@ -412,7 +412,7 @@ final class WindowModelTests: XCTestCase {
         try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
         try Data("另一份".utf8).write(to: item)
         win.openIncomingFile(item)
-        try await waitUntil { win.currentDocument == "iCloud:交来的 2.md" }
+        try await waitUntil { win.currentDocument == "iCloud://交来的 2.md" }
         XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的 2.md"), encoding: .utf8), "另一份")
     }
 
@@ -434,7 +434,7 @@ final class WindowModelTests: XCTestCase {
         try Data("同地址的新交付".utf8).write(to: item, options: .atomic)
         win.openIncomingFile(item)
         await store.updateICloudState(.available(documentsURL: cloud))
-        try await waitUntil { win.currentDocument == "iCloud:交来的.md" || win.pendingErrorAlert != nil }
+        try await waitUntil { win.currentDocument == "iCloud://交来的.md" || win.pendingErrorAlert != nil }
         XCTAssertNil(win.pendingErrorAlert)
         XCTAssertEqual(try fm.contentsOfDirectory(atPath: cloud.path), ["交来的.md"])
         XCTAssertEqual(try String(contentsOf: cloud.appending(path: "交来的.md"), encoding: .utf8), "同地址的新交付")
@@ -521,7 +521,7 @@ final class WindowModelTests: XCTestCase {
     /// 选预览以后，从哪里打开文稿都先看预览。要写的照写：新建的、不能预览的、正并排着的。已经开着的，再打开一次还是原来的样子。
     func testDocumentsOpenInPreviewByDefault() async throws {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
-        var docs: [String] = []
+        var docs: [WorkspacePath] = []
         for name in ["甲", "乙", "丙", "丁", "戊"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
         for opening in DefaultOpening.allCases {
             win.editorPreferences.defaultOpening = opening
@@ -529,8 +529,8 @@ final class WindowModelTests: XCTestCase {
             XCTAssertEqual(win.editorPreferences.showsLineNumbers, opening == .lineNumbers)
         }
         win.editorPreferences.defaultOpening = .preview
-        let ways: [(WindowModel, String) -> Void] = [
-            { $0.openFile($1) }, { $0.openFile($1, inNewTab: true) }, { _ = $0.submitAddress("Local://\($1)", usesSidebar: false) },
+        let ways: [(WindowModel, WorkspacePath) -> Void] = [
+            { $0.openFile($1) }, { $0.openFile($1, inNewTab: true) }, { _ = $0.submitAddress($1.address, usesSidebar: false) },
             { $0.openFile($1, atOneBasedLine: 1) },
         ]
         for (index, open) in ways.enumerated() {
@@ -573,11 +573,11 @@ final class WindowModelTests: XCTestCase {
     /// 新建的开在当前标签页右边，空的起始页用掉，不留在旁边；替换的就在当前标签页里往前走。已经开着的总是切过去。
     /// 菜单里点名「在新标签页中打开」的照点的来。
     func testWhereDocumentsOpenFollowsOneSetting() async throws {
-        let ways: [(String, @MainActor (WindowModel, String) -> Void)] = [
+        let ways: [(String, @MainActor (WindowModel, WorkspacePath) -> Void)] = [
             ("文件列表、起始页、搜索结果", { $0.openFile($1) }),
             ("搜到的那一行", { $0.openFile($1, atOneBasedLine: 1) }),
-            ("地址栏", { _ = $0.submitAddress("Local://\($1)", usesSidebar: false) }),
-            ("链接", { $0.openMarkdownLink("\(($1 as NSString).lastPathComponent)", fromDocument: $0.currentDocument ?? $1) }),
+            ("地址栏", { _ = $0.submitAddress($1.address, usesSidebar: false) }),
+            ("链接", { $0.openMarkdownLink($1.name, fromDocument: $0.currentDocument ?? $1) }),
         ]
         for placement in OpenPlacement.allCases {
             let app = launch(try makeEnvironment(), primary: false), win = app.win
@@ -763,15 +763,15 @@ final class WindowModelTests: XCTestCase {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
         win.openPlacement = .newTab
         win.openFile(try await app.store.createDocument(in: folder, named: "附件"))
-        let source = win.selectedID, root = try XCTUnwrap(app.store.workspace(named: folder))
+        let source = win.selectedID, root = try XCTUnwrap(app.store.workspace(at: folder))
         win.beginAddressEditing()
-        XCTAssertTrue(win.submitAddress("Settings://附件/\(folder)", usesSidebar: false))
+        XCTAssertTrue(win.submitAddress("Settings://附件/\(folder.name)", usesSidebar: false))
         XCTAssertFalse(win.isAddressEditing)
         XCTAssertEqual(win.currentPage, .settings(.assetFolder(.folder(root.id))))
         XCTAssertEqual(win.currentTab.openerID, source)
-        XCTAssertEqual(win.currentAddressDisplayText, "附件/\(folder)", "平时不写「设置/」（作者定）")
-        XCTAssertEqual(win.currentEditableAddress, "Settings://附件/\(folder)")
-        XCTAssertEqual(win.title(of: win.currentTab), folder)
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/\(folder.name)", "平时不写「设置/」（作者定）")
+        XCTAssertEqual(win.currentEditableAddress, "Settings://附件/\(folder.name)")
+        XCTAssertEqual(win.title(of: win.currentTab), folder.name)
         XCTAssertEqual(win.subtitle(of: win.currentTab), "Settings://附件", "名称下面不写它自己这一级（作者定）")
 
         let settings = win.selectedID
@@ -800,22 +800,22 @@ final class WindowModelTests: XCTestCase {
     func testAttachmentFoldersAreListedLikeTheFilePanel() async throws {
         let env = try makeEnvironment()
         let (store, _, win) = try launchWithICloud(env)
-        _ = try await store.createFolder(at: .iCloudDocumentsRoot, named: folder)
+        _ = try await store.createFolder(at: .iCloudDocumentsRoot, named: folder.name)
         let outside = env.documents.deletingLastPathComponent().appending(path: "外面/资料", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         _ = try await store.mountExternalFolder(url: outside)
         func names() -> [[String]] { WorkspaceSection.allCases.map { win.store.settingsFolders(in: $0).map(\.name) } }
-        XCTAssertEqual(names(), [[folder], [folder], ["资料"]])
+        XCTAssertEqual(names(), [[folder.name], [folder.name], ["资料"]])
 
         for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] { _ = try await store.createDocument(at: destination, named: "散稿") }
-        XCTAssertEqual(names(), [["根目录", folder], ["根目录", folder], ["资料"]])
+        XCTAssertEqual(names(), [["根目录", folder.name], ["根目录", folder.name], ["资料"]])
         let listed = WorkspaceSection.allCases.flatMap(win.store.settingsFolders)
         XCTAssertEqual(
             listed.map(\.section), ["本地工作区", "本地工作区", "iCloud工作区", "iCloud工作区", "我的\(store.localDeviceName)"]
         )
         XCTAssertEqual(
             listed.map { win.title(of: .assetFolder($0.target)) },
-            ["本地工作区根目录", "\(folder)（本地工作区）", "iCloud工作区根目录", "\(folder)（iCloud工作区）", "资料"]
+            ["本地工作区根目录", "\(folder.name)（本地工作区）", "iCloud工作区根目录", "\(folder.name)（iCloud工作区）", "资料"]
         )
         XCTAssertEqual(win.settingsMap.children(of: .attachments), listed.map { .assetFolder($0.target) }, "搜出来的先后和页面上一样")
     }
@@ -824,7 +824,7 @@ final class WindowModelTests: XCTestCase {
     func testAssetFolderPageFollowsItsFolder() async throws {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
         let made = try await app.store.createFolder(at: .appDocumentsRoot, named: "稿子")
-        let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(app.store.workspace(named: made)).id))
+        let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(app.store.workspace(at: made)).id))
         win.presentSettings(at: .attachments)
         win.presentSettings(at: place)
         XCTAssertEqual(win.currentAddressDisplayText, "附件/稿子")
@@ -876,7 +876,7 @@ final class WindowModelTests: XCTestCase {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
         win.navBehavior = .previousFile
         win.openPlacement = .newTab
-        var docs: [String] = []
+        var docs: [WorkspacePath] = []
         for name in ["甲", "乙", "丙", "丁"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
         XCTAssertFalse(win.canTapBack, "起始页")
         win.openFile(docs[0])
@@ -1042,7 +1042,7 @@ final class WindowModelTests: XCTestCase {
             let app = launch(try makeEnvironment(), primary: false)
             let win = app.win
             win.navBehavior = .previousFile
-            var docs: [String] = []
+            var docs: [WorkspacePath] = []
             for name in ["甲", "乙", "丙"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
             for doc in docs {
                 win.openFile(doc)
@@ -1075,7 +1075,7 @@ final class WindowModelTests: XCTestCase {
         for behavior in NavButtonBehavior.allCases {
             let app = launch(try makeEnvironment(), primary: false), win = app.win
             win.navBehavior = behavior
-            var docs: [String] = []
+            var docs: [WorkspacePath] = []
             for name in ["来源", "新开的", "又一篇"] { docs.append(try await app.store.createDocument(in: folder, named: name)) }
             win.openFile(docs[0])
             let opener = win.selectedID
@@ -1127,7 +1127,7 @@ final class WindowModelTests: XCTestCase {
         let env = try makeEnvironment()
         let (store, shared, win) = try launchWithICloud(env)
         let cloud = try XCTUnwrap(store.iCloudDocumentsDirectoryURL)
-        try FileManager.default.createDirectory(at: cloud.appending(path: folder), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cloud.appending(path: folder.name), withIntermediateDirectories: true)
         shared.defaultCreateLocation = .iCloud
         let original = env.documents.deletingLastPathComponent().appending(path: ".稿.md")
         try Data("外部原件".utf8).write(to: original)
@@ -1136,7 +1136,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertFalse(request.allowsMultipleSelection)
         win.pick([original])
         XCTAssertNil(win.fileImporterRequest)
-        let path = "iCloud:斟酌笔记/稿.md"
+        let path: WorkspacePath = "iCloud://斟酌笔记/稿.md"
         try await waitUntil { win.currentDocument != nil || win.pendingErrorAlert != nil }
         XCTAssertEqual(win.currentDocument, path)
         XCTAssertTrue(store.isFile(path))
@@ -1152,7 +1152,7 @@ final class WindowModelTests: XCTestCase {
         let named = try await seed.store.createFolder(at: .appDocumentsRoot, named: "斟酌（根目录）")
         let inside = try await seed.store.createDocument(in: named, named: "甲"), loose = try await seed.store.createDocument(at: .appDocumentsRoot, named: "甲")
         XCTAssertEqual([inside, loose], ["斟酌（根目录）/甲.md", "甲.md"])
-        let missing = "External:外部文稿/不在了.md"
+        let missing: WorkspacePath = "External://外部文稿/不在了.md"
 
         let tab = BrowserTab(
             historyEntries: [entry(.document(loose), .preview), entry(.document(missing), .split), entry(.document(inside), .split)],
@@ -1163,8 +1163,8 @@ final class WindowModelTests: XCTestCase {
             historyEntries: [entry(.document(missing)), entry(.document(inside), .preview)], historyIndex: 1, pathForwardStack: [missing]
         )
         try save(SavedTabsMirror(tabs: [tab], selectedID: tab.id, recentlyClosed: [closed, BrowserTab(page: .document(missing))]), in: env)
-        env.defaults.set([inside, missing, loose], forKey: "mdmde_recentDocuments_v1")
-        env.defaults.set([named], forKey: "mdmde_expandedFolders_v1")
+        env.defaults.set([inside, missing, loose].map(\.address), forKey: "mdmde_recentDocuments_v1")
+        env.defaults.set([named.address], forKey: "mdmde_expandedFolders_v2")
         let snapshots = [inside: SavedViewportSnapshot(caretOffset: 2, topLine: 42)]
         env.defaults.set(try JSONEncoder().encode(snapshots), forKey: "mdmde_viewportSnapshots_v1")
 
@@ -1175,7 +1175,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(restored.shared.recent, [inside, loose])
         XCTAssertEqual(restored.shared.expanded, [named])
         let kept = try XCTUnwrap(env.defaults.data(forKey: "mdmde_viewportSnapshots_v1"))
-        XCTAssertEqual(try JSONDecoder().decode([String: SavedViewportSnapshot].self, from: kept), snapshots)
+        XCTAssertEqual(try JSONDecoder().decode([WorkspacePath: SavedViewportSnapshot].self, from: kept), snapshots)
         let toast = try XCTUnwrap(restored.win.toastMessage)
         XCTAssertTrue(toast.contains("不在了.md"), toast)
     }
@@ -1183,9 +1183,9 @@ final class WindowModelTests: XCTestCase {
     /// 存进偏好的格式：改了，已经存下的标签页就读不出来。每种页怎么写见 `BrowserTabTests`。
     func testSavedTabFormatStaysReadable() throws {
         let current = """
-        {"historyEntries":[{"display":"edit","page":{"startPage":{}}},{"display":"preview","page":{"document":{"_0":"笔记/甲.md"}}}],\
+        {"historyEntries":[{"display":"edit","page":{"startPage":{}}},{"display":"preview","page":{"document":{"_0":"Local://笔记/甲.md"}}}],\
         "historyIndex":1,"id":"11111111-2222-3333-4444-555555555555","openerID":"AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",\
-        "pathForwardStack":["笔记/乙.md"]}
+        "pathForwardStack":["Local://笔记/乙.md"]}
         """
         let tab = try JSONDecoder().decode(BrowserTab.self, from: Data(current.utf8))
         let expected = BrowserTab(
@@ -1225,7 +1225,7 @@ final class WindowModelTests: XCTestCase {
         let folderURL = try XCTUnwrap(app.store.url(for: folder))
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folderURL.appending(path: "图.png"))
         await app.store.rescanAllWorkspacesAsync()
-        let image = "\(folder)/图.png"
+        let image = folder.appending("图.png")
         XCTAssertTrue(app.store.isFile(image))
 
         app.win.openFile(image)
@@ -1257,9 +1257,9 @@ final class WindowModelTests: XCTestCase {
 
         // 文件面板「＋」：默认新建位置是本机，「斟酌笔记」在，就建在它下面；提示长按
         app.win.requestCreateFromFileTreeToolbar(.file)
-        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder), named: "未命名.md", hint: true)
+        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder.name), named: "未命名.md", hint: true)
         app.win.requestCreateFromFileTreeToolbar(.folder)
-        try assertCreatePrompt(in: app.win, .folder, at: .builtIn(folder), named: "未命名文件夹", hint: true)
+        try assertCreatePrompt(in: app.win, .folder, at: .builtIn(folder.name), named: "未命名文件夹", hint: true)
 
         // 「本地工作区」分区空着时的入口：本机根目录
         app.win.requestCreateInLocalWorkspaceRoot(.file)
@@ -1279,13 +1279,13 @@ final class WindowModelTests: XCTestCase {
         app.win.requestCreateFolder(in: sub)
         try assertCreatePrompt(in: app.win, .folder, at: .folder(sub), named: "未命名文件夹", hint: false)
 
-        // 没说建在哪（或者给的是空的）：建在当前文稿所在的文件夹
+        // 没说建在哪：建在当前文稿所在的文件夹
         let doc = try await app.store.createDocument(in: sub, named: "甲")
         app.win.openFile(doc)
         try await waitUntil { app.win.currentDocument == doc }
         app.win.requestCreateDocument()
         try assertCreatePrompt(in: app.win, .file, at: .folder(sub), named: "未命名 2.md", hint: false)
-        app.win.requestCreateFolder(in: "")
+        app.win.requestCreateFolder()
         try assertCreatePrompt(in: app.win, .folder, at: .folder(sub), named: "未命名文件夹", hint: false)
     }
 
@@ -1299,7 +1299,7 @@ final class WindowModelTests: XCTestCase {
 
         app.win.defaultCreateLocation = .iCloud
         app.win.requestCreateFromFileTreeToolbar(.file)
-        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder), named: "未命名.md", hint: true)
+        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder.name), named: "未命名.md", hint: true)
     }
 
     // MARK: - 挪到本机或 iCloud 根目录
@@ -1317,7 +1317,7 @@ final class WindowModelTests: XCTestCase {
         app.win.setLocationSectionExpanded(.iCloud, false)
 
         app.win.moveToICloudRoot(paths: [doc])
-        let docInICloud = WorkspacePath.iCloudLogicalRoot(forFolderName: "甲.md")
+        let docInICloud = WorkspacePath(.iCloud, ["甲.md"])
         try await waitUntil { app.win.currentDocument == docInICloud }
         XCTAssertTrue(app.store.isFile(docInICloud))
         XCTAssertTrue(app.win.isLocationSectionExpanded(.iCloud))
@@ -1325,7 +1325,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(app.win.revealTarget, docInICloud)
 
         app.win.moveToICloudRoot(paths: [toICloud])
-        let folderInICloud = WorkspacePath.iCloudLogicalRoot(forFolderName: "资料")
+        let folderInICloud = WorkspacePath(.iCloud, ["资料"])
         try await waitUntil { app.win.revealTarget == folderInICloud }
         XCTAssertTrue(app.store.isFolder(folderInICloud))
         XCTAssertTrue(app.win.expanded.contains(folderInICloud))
@@ -1358,7 +1358,7 @@ final class WindowModelTests: XCTestCase {
 
         app.win.moveToICloudRoot(paths: [docA, docB])
         try await waitUntil { app.win.pendingErrorAlert != nil }
-        let docInICloud = WorkspacePath.iCloudLogicalRoot(forFolderName: "甲.md")
+        let docInICloud = WorkspacePath(.iCloud, ["甲.md"])
         XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
         XCTAssertEqual(app.win.currentDocument, docInICloud)
         XCTAssertTrue(app.win.isLocationSectionExpanded(.iCloud))
@@ -1420,7 +1420,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(failure.subject, .saveFailed(session.id))
         XCTAssertEqual(failure.notice.title, "保存失败")
         XCTAssertEqual(failure.notice.message, try XCTUnwrap(session.lastSaveError))
-        XCTAssertEqual(failure.notice.brief, "无法保存“\(WorkspacePath.name(of: doc))”")
+        XCTAssertEqual(failure.notice.brief, "无法保存“\(doc.name)”")
         XCTAssertTrue(winA.dialogs.all.allSatisfy { $0.id == missing.id })
         XCTAssertTrue(winB.dialogs.all.isEmpty)
 
@@ -1449,7 +1449,7 @@ final class WindowModelTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     private struct Environment {
         let documents: URL
@@ -1470,7 +1470,7 @@ final class WindowModelTests: XCTestCase {
     }
 
     /// 还是那个标签页（标识、当前位置、来源标签页不变），换一份前进后退记录；`forward` 不给就是「前进」栈也不变。
-    private func replacing(_ tab: BrowserTab, entries: [TabHistoryEntry], forward: [String]? = nil) -> BrowserTab {
+    private func replacing(_ tab: BrowserTab, entries: [TabHistoryEntry], forward: [WorkspacePath]? = nil) -> BrowserTab {
         BrowserTab(
             id: tab.id,
             historyEntries: entries,
@@ -1520,6 +1520,6 @@ final class WindowModelTests: XCTestCase {
     }
 
     private func save(_ payload: SavedTabsMirror, in env: Environment) throws {
-        env.defaults.set(try JSONEncoder().encode(payload), forKey: "mdmde_openTabs_v1")
+        env.defaults.set(try JSONEncoder().encode(payload), forKey: "mdmde_openTabs_v2")
     }
 }

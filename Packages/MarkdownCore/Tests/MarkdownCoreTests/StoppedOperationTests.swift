@@ -17,7 +17,7 @@ extension SessionTimingTests {
         private(set) var failure: (any Error)?
         private(set) var task: Task<Void, Never>?
 
-        init(_ pool: SessionPool<DocumentSessionCore>, _ paths: [String], _ body: @escaping @MainActor () async -> Void = {}) {
+        init(_ pool: SessionPool<DocumentSessionCore>, _ paths: [WorkspacePath], _ body: @escaping @MainActor () async -> Void = {}) {
             task = operation.start { [self] in
                 do {
                     try await pool.withClosedDocuments(at: paths) {
@@ -125,7 +125,7 @@ extension SessionTimingTests {
 
     /// 还没轮到关稿就停住了的，文稿一篇都不关；没有要关的，也不接着做（移除文件夹不经文件协调，只能在这里拦下）。
     func testOperationStoppedBeforeClosingDoesNothing() async throws {
-        for path in ["没轮到.md", "没有开着的.md"] {
+        for path: WorkspacePath in ["没轮到.md", "没有开着的.md"] {
             let w = World()
             let doc = try await w.open("没轮到")
             let operation = FileOperation()
@@ -138,7 +138,7 @@ extension SessionTimingTests {
             XCTAssertTrue(operation.cancel())
             resume?.resume()
             await task.value
-            XCTAssertTrue(failure is CancellationError, path)
+            XCTAssertTrue(failure is CancellationError, path.address)
             XCTAssertFalse(doc.isClosed)
             XCTAssertTrue(doc.canEdit)
         }

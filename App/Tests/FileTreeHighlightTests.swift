@@ -22,7 +22,7 @@ final class FileTreeHighlightTests: XCTestCase {
 
     func testListSelectionFollowsHighlightAndReturnOpensIt() async throws {
         let model = try makeWindow()
-        let folder = WorkspaceStore.defaultWorkspaceName
+        let folder = WorkspaceStore.defaultWorkspacePath
         let docA = try await model.store.createDocument(in: folder, named: "a")
         let docB = try await model.store.createDocument(in: folder, named: "b")
         model.setExpanded(folder, true)
@@ -57,7 +57,7 @@ final class FileTreeHighlightTests: XCTestCase {
         // 没有高亮、高亮的不是文件：回车什么都不做
         model.fileTreeHighlight = nil
         XCTAssertFalse(model.openFileTreeHighlight())
-        model.fileTreeHighlight = WorkspaceStore.defaultWorkspaceName
+        model.fileTreeHighlight = WorkspaceStore.defaultWorkspacePath
         XCTAssertFalse(model.openFileTreeHighlight())
         XCTAssertEqual(model.currentDocument, docA)
     }

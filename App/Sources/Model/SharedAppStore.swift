@@ -145,15 +145,15 @@ final class SharedAppStore {
         return store.isICloudContainerAvailable
     }
 
-    var expanded: Set<String> {
-        didSet { defaults.set(Array(expanded), forKey: Self.expandedKey) }
+    var expanded: Set<WorkspacePath> {
+        didSet { defaults.set(expanded.map(\.address), forKey: Self.expandedKey) }
     }
 
     var collapsedSections: Set<String> {
         didSet { defaults.set(Array(collapsedSections), forKey: Self.collapsedSectionsKey) }
     }
 
-    /// 个人收藏的条目（R1）：在哪（本机逻辑路径，或专属 iCloud 容器里的规范路径）、是不是文件夹、收藏时间，iCloud 条目另记账号（R1b）。
+    /// 个人收藏的条目（R1）：在哪（不在 iCloud 里的是它的路径，专属 iCloud 容器里的是规范路径）、是不是文件夹、收藏时间，iCloud 条目另记账号（R1b）。
     /// 只在用户明确的操作里去掉：取消收藏，在 App 里删掉（`publishInternalDelete`），换 Apple 账号时去掉旧账号的 iCloud 条目；
     /// 在 App 里改名、移动跟着改（`publishInternalRewrites`）；同步合并得出的改动套上来。目标找不到（在别处删了、还没同步下来、
     /// iCloud 不可用）的照样留着，起始页上显示成灰色（修复重构计划 3E-6 第 4 件）。关「使用iCloud云盘」只是不显示 iCloud 条目，不改记录。
@@ -168,11 +168,11 @@ final class SharedAppStore {
         }
     }
 
-    /// 起始页上的个人收藏（逻辑路径，按收藏时间从新到旧），由条目换算（`FavoriteEntries.displayList`）。
+    /// 起始页上的个人收藏（按收藏时间从新到旧），由条目换算（`FavoriteEntries.displayList`）。
     /// 条目、文件索引、iCloud 状态变了时重算（`refreshFavoriteList`）。
-    private(set) var favorites: [String] = []
+    private(set) var favorites: [WorkspacePath] = []
     /// 显示路径 → 条目。文件树的星标按路径查它，所以要可观察（审查 P2·7）。
-    private var favoriteEntryByPath: [String: FavoriteEntry] = [:]
+    private var favoriteEntryByPath: [WorkspacePath: FavoriteEntry] = [:]
 
     /// 本机的收藏或设置读不出（决定第六节第 17 条）：原数据已另存，此刻的是空的或默认值，不能当成本机的真实状态推上去。
     /// 和云端对上以后（以云端为准套用过、比对一致、选完以哪边为准）清掉。存在本机，重启以后还在。
@@ -191,8 +191,8 @@ final class SharedAppStore {
         set { defaults.set(newValue, forKey: Self.toldUnreadablePreferencesKey) }
     }
 
-    var recent: [String] = [] {
-        didSet { defaults.set(recent, forKey: Self.recentKey) }
+    var recent: [WorkspacePath] = [] {
+        didSet { defaults.set(recent.map(\.address), forKey: Self.recentKey) }
     }
 
     var editorPreferences: EditorPreferences {
@@ -294,7 +294,7 @@ final class SharedAppStore {
     @ObservationIgnored private var asksAboutDefaultFolderOnNextConnection = false
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
 
-    private static let expandedKey = "mdmde_expandedFolders_v1"
+    private static let expandedKey = "mdmde_expandedFolders_v2"
     private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
     private static let recentKey = "mdmde_recentDocuments_v1"
     /// 收藏条目（R1）。
@@ -379,7 +379,8 @@ final class SharedAppStore {
         self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
             ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? false)
 
-        expanded = Set(defaults.stringArray(forKey: Self.expandedKey) ?? [WorkspaceStore.defaultWorkspaceName])
+        expanded = defaults.stringArray(forKey: Self.expandedKey).map { Set($0.compactMap(WorkspacePath.init(address:))) }
+            ?? [WorkspaceStore.defaultWorkspacePath]
 
         collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
 
@@ -406,17 +407,20 @@ final class SharedAppStore {
 
         favoriteEntries = Self.loadFavoriteEntries(defaults: defaults)
         // 没齐的那几份里的先留着，齐了再对（`dropMissingRecords`）
-        recent = (defaults.stringArray(forKey: Self.recentKey) ?? []).filter { resolvedStore.isFile($0) || resolvedStore.mayStillExist($0) }
+        let savedRecent = defaults.stringArray(forKey: Self.recentKey)
+        recent = (savedRecent ?? []).compactMap(WorkspacePath.init(address:))
+            .filter { resolvedStore.isFile($0) || resolvedStore.mayStillExist($0) }
 
         if recent.isEmpty {
-            let welcome = "\(WorkspaceStore.defaultWorkspaceName)/欢迎使用斟酌.md"
+            let welcome = WorkspaceStore.defaultWorkspacePath.appending("欢迎使用斟酌.md")
             if resolvedStore.isFile(welcome) {
                 recent = [welcome]
             }
         }
 
-        if let saved = defaults.stringArray(forKey: Self.recentKey), saved != recent {
-            defaults.set(recent, forKey: Self.recentKey)
+        let checkedRecent = recent.map(\.address)
+        if let savedRecent, savedRecent != checkedRecent {
+            defaults.set(checkedRecent, forKey: Self.recentKey)
         }
         persistFavoriteEntries()
         refreshFavoriteList()
@@ -424,19 +428,19 @@ final class SharedAppStore {
         resolvedStore.onIndexApplied = { [weak self] in self?.indexDidApply() }
         resolvedStore.onFileChanges = { [weak self] batch in self?.fileChanges.publish(batch) }
         resolvedStore.unsavedDocumentPaths = { [weak self] in
-            var paths: Set<String> = []
+            var paths: Set<WorkspacePath> = []
             self?.sessions.forEachSession { if $0.hasUnsavedChanges { paths.insert($0.logicalPath) } }
             return paths
         }
         sessions.isCloudUnavailableForSession = { [weak resolvedStore] path in
-            guard WorkspacePath.isICloudContainerPath(path) else { return false }
+            guard path.isInICloud else { return false }
             return resolvedStore?.stage(ofPath: path) != .complete
         }
         sessions.isWorkspaceInaccessible = { [weak resolvedStore] path in
             guard let resolvedStore else { return false }
             guard resolvedStore.stage(ofPath: path) == .complete else { return true }
             // 盘刚拔、还没重新扫描的，看磁盘
-            let workspace = resolvedStore.workspace(named: WorkspacePath.workspace(of: path))
+            let workspace = resolvedStore.workspace(at: path.root)
             guard let workspace, workspace.isExternalBookmark, let root = workspace.rootURL else { return false }
             return !FileManager.default.fileExists(atPath: root.path)
         }
@@ -573,7 +577,7 @@ final class SharedAppStore {
         if sessions.hasFrozenSessions { return true }
         if store.hasFrozenICloudTree { return true }
         if registeredWindows.contains(where: { win in
-            win.tabs.contains { $0.documentPath.map(WorkspacePath.isICloudContainerPath) == true }
+            win.tabs.contains { $0.documentPath?.isInICloud == true }
         }) { return true }
         return false
     }
@@ -651,7 +655,7 @@ final class SharedAppStore {
         if let previousAccount, let account = iCloudFreeze.confirmedAccount, !SyncAccountIdentity.isSame(previousAccount, account) {
             uncheckedParts[.iCloud] = .accountChanged
             discardICloudThumbnails()
-            sessions.forgetRecords(matching: WorkspacePath.isICloudContainerPath)
+            sessions.forgetRecords(matching: \.isInICloud)
         }
         // 空容器换址时同一信号需要先锁旧容器，再启用新容器。
         if transition.didBecomeUsable {
@@ -781,16 +785,16 @@ final class SharedAppStore {
         endReload(id)
 
         let generation = store.beginICloudImportTransition()
-        let oldNames = Set(store.workspaces.map(\.name))
+        let oldRoots = Set(store.workspaces.map(\.path))
         store.setICloudFrozen(false)
         await store.updateICloudState(.available(documentsURL: docsURL), announcedGeneration: generation)
         guard !isICloudFrozen, store.isCurrentICloudImportGeneration(generation) else { return }
         applyLatestICloudMetadata()
 
-        let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
+        let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldRoots.contains($0.path) }
         if !newICloudWorkspaces.isEmpty {
             setLocationSectionExpanded(.iCloud, true)
-            if newICloudWorkspaces.contains(where: { $0.name == WorkspaceStore.iCloudDefaultWorkspacePath }) {
+            if newICloudWorkspaces.contains(where: { $0.path == WorkspaceStore.iCloudDefaultWorkspacePath }) {
                 setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
             }
         }
@@ -833,7 +837,7 @@ final class SharedAppStore {
 
     /// 重载以后还有载入不了的：说一声，免得点了「重新载入」看不出动静。
     private func reportUnavailableAfterReload() {
-        let names = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0).map { WorkspacePath.name(of: $0.logicalPath) } }
+        let names = sessions.frozenSessionIDs().compactMap { sessions.session(id: $0).map { $0.logicalPath.name } }
         guard let first = names.first, let win = activeWindowForIncomingURL() else { return }
         win.showToast(names.count == 1
             ? "暂时无法从iCloud载入“\(first)”，请稍后重试"
@@ -935,11 +939,11 @@ final class SharedAppStore {
             guard store.isCurrentICloudImportGeneration(closingGeneration) else { return nil }
         }
 
-        let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.name)
+        let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.path)
             + store.rootLooseFiles(in: .iCloud)
-            + (store.frozenICloudTree?.workspaces.map(\.name) ?? [])
+            + (store.frozenICloudTree?.workspaces.map(\.path) ?? [])
             + (store.frozenICloudTree?.rootLooseFiles ?? [])
-        let activeICloudSessions = sessions.allSessionPaths().filter { WorkspacePath.isICloudContainerPath($0) }
+        let activeICloudSessions = sessions.allSessionPaths().filter { $0.isInICloud }
         let pathsToClose = Array(Set(iCloudRoots + activeICloudSessions))
 
         do {
@@ -977,16 +981,16 @@ final class SharedAppStore {
 
     /// 换了 Apple 账号：同一个路径在新账号里是另一篇，画面只按路径认，旧账号的不能留着给它用。
     private func discardICloudThumbnails() {
-        for win in registeredWindows { win.discardThumbnails(where: WorkspacePath.isICloudContainerPath) }
-        pagePictures.removeAll { $0.entry.page.documentPath.map(WorkspacePath.isICloudContainerPath) == true }
+        for win in registeredWindows { win.discardThumbnails(where: \.isInICloud) }
+        pagePictures.removeAll { $0.entry.page.documentPath?.isInICloud == true }
     }
 
     /// 关 iCloud 云盘、换账号时清掉本机记着的 iCloud 路径（快照、最近项目、展开状态、标签页）。
     /// 收藏不在这里清：关 iCloud 云盘只是不显示（R1），换账号另由 `reconcileFavoriteAccount` 清。
-    private func clearLocalICloudContainerReferences(roots: [String]) {
-        let matchesICloud: (String) -> Bool = { path in
-            WorkspacePath.isICloudContainerPath(path)
-                || roots.contains(where: { WorkspacePathMigration.matches(path, prefix: $0) })
+    private func clearLocalICloudContainerReferences(roots: [WorkspacePath]) {
+        let matchesICloud: (WorkspacePath) -> Bool = { path in
+            path.isInICloud
+                || roots.contains(where: { path.isSameOrDescendant(of: $0) })
         }
         sessions.forgetRecords(matching: matchesICloud)
 
@@ -1024,17 +1028,17 @@ final class SharedAppStore {
             refreshFavoriteList()
             return
         }
-        let oldNames = Set(store.workspaces.map(\.name))
+        let oldRoots = Set(store.workspaces.map(\.path))
         await store.updateICloudState(state, announcedGeneration: announcedGeneration)
         // 冻结了，或者又换了代次：第一次扫描可能还没回来，剩下的由后一次状态变化接着做
         guard !isICloudFrozen, store.isCurrentICloudImportGeneration(announcedGeneration) else {
             refreshFavoriteList()
             return
         }
-        let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldNames.contains($0.name) }
+        let newICloudWorkspaces = store.workspaces.filter { $0.isICloud && !oldRoots.contains($0.path) }
         if !newICloudWorkspaces.isEmpty {
             setLocationSectionExpanded(.iCloud, true)
-            if newICloudWorkspaces.contains(where: { $0.name == WorkspaceStore.iCloudDefaultWorkspacePath }) {
+            if newICloudWorkspaces.contains(where: { $0.path == WorkspaceStore.iCloudDefaultWorkspacePath }) {
                 setExpanded(WorkspaceStore.iCloudDefaultWorkspacePath, true)
             }
         }
@@ -1064,7 +1068,7 @@ final class SharedAppStore {
         let ready = uncheckedParts.filter { canCheckRecords(of: $0.key) }
         guard !ready.isEmpty else { return }
         for part in ready.keys { uncheckedParts[part] = nil }
-        let isMissing: (String) -> Bool = { [self] path in
+        let isMissing: (WorkspacePath) -> Bool = { [self] path in
             !store.isFile(path) && ready[store.indexPart(of: path)] != nil && !waitingForBackup(of: path)
         }
         if recent.contains(where: isMissing) { recent.removeAll(where: isMissing) }
@@ -1382,7 +1386,7 @@ final class SharedAppStore {
         let known = store.isIndexed(part) ? Set(store.workspaces.map(\.id)) : nil
         await store.rescan(part)
         if let known {
-            for ws in store.workspaces where !known.contains(ws.id) && store.indexPart(of: ws.name) == part {
+            for ws in store.workspaces where !known.contains(ws.id) && store.indexPart(of: ws.path) == part {
                 setLocationSectionExpanded(ws.section, true)
             }
         }
@@ -1425,7 +1429,7 @@ final class SharedAppStore {
         if isExpanded { collapsedSections.remove(key) } else { collapsedSections.insert(key) }
     }
 
-    func setExpanded(_ folder: String, _ isExpanded: Bool) {
+    func setExpanded(_ folder: WorkspacePath, _ isExpanded: Bool) {
         if isExpanded { expanded.insert(folder) } else { expanded.remove(folder) }
     }
 
@@ -1438,6 +1442,9 @@ final class SharedAppStore {
         switch FavoriteEntryStorage.decode(stored) {
         case .absent: return []
         case .entries(let entries): return entries
+        case .withoutUnknownLocal(let entries):
+            if let stored { backUpUnreadable(stored, key: unreadableFavoriteEntriesKey, defaults: defaults) }
+            return entries
         case .unreadable(let recovered):
             if let stored { backUpUnreadable(stored, key: unreadableFavoriteEntriesKey, defaults: defaults) }
             defaults.set(true, forKey: localSyncDataUnreadableKey)
@@ -1476,7 +1483,7 @@ final class SharedAppStore {
             showsICloud: showsICloudFavorites,
             resolveExistingLocalPath: { [store] path in store.existingPathMatchingCaseInsensitively(path) }
         )
-        var byPath: [String: FavoriteEntry] = [:]
+        var byPath: [WorkspacePath: FavoriteEntry] = [:]
         for item in items { byPath[item.path] = item.entry }
         if byPath != favoriteEntryByPath { favoriteEntryByPath = byPath }
         let paths = items.map(\.path)
@@ -1505,20 +1512,20 @@ final class SharedAppStore {
         favoriteEntries = next
     }
 
-    func isFavoriteFolder(_ path: String) -> Bool {
+    func isFavoriteFolder(_ path: WorkspacePath) -> Bool {
         store.isFolder(path) || (!store.isFile(path) && favoriteEntryByPath[path]?.isFolder == true)
     }
 
-    func isFavorite(_ path: String) -> Bool { favoriteEntryByPath[path] != nil }
+    func isFavorite(_ path: WorkspacePath) -> Bool { favoriteEntryByPath[path] != nil }
 
     /// 收藏或取消收藏。新收藏、重新收藏排在最前面；专属 iCloud 容器里的存规范路径。
-    func toggleFavorite(_ path: String) {
+    func toggleFavorite(_ path: WorkspacePath) {
         if let entry = favoriteEntryByPath[path] {
             favoriteEntries = FavoriteEntries.removing(entry.location, from: favoriteEntries)
             return
         }
         let entry = FavoriteEntry(
-            location: FavoriteLocation.forLogicalPath(path, roots: store.iCloudRootMappings()),
+            location: FavoriteLocation(path, roots: store.iCloudRootMappings()),
             isFolder: store.isFolder(path),
             addedAt: FavoriteEntries.nextAddedAt(now: Date().timeIntervalSince1970, entries: favoriteEntries),
             account: favoriteAccount
@@ -1528,7 +1535,7 @@ final class SharedAppStore {
 
     /// 在 App 里改名、移动：条目换到新位置，收藏时间和类型不变。iCloud 条目按规范身份比（决定第六节第 18 条），
     /// 云端记的大小写和磁盘的不同也对得上。iCloud 里改名换了键，合并时删旧键、写新键。
-    private func rewriteFavorites(using mappings: [String: String]) {
+    private func rewriteFavorites(using mappings: [WorkspacePath: WorkspacePath]) {
         let result = FavoriteEntries.rewriting(
             favoriteEntries, mappings: mappings, roots: store.iCloudRootMappings(), account: favoriteAccount
         )
@@ -1536,12 +1543,12 @@ final class SharedAppStore {
     }
 
     /// 在 App 里删掉：这一项和下面的收藏去掉，iCloud 条目同样按规范身份比。
-    private func removeFavorites(under prefix: String) {
+    private func removeFavorites(under prefix: WorkspacePath) {
         let remaining = FavoriteEntries.removing(under: [prefix], from: favoriteEntries, roots: store.iCloudRootMappings())
         if remaining != favoriteEntries { favoriteEntries = remaining }
     }
 
-    func noteRecent(_ path: String) {
+    func noteRecent(_ path: WorkspacePath) {
         recent.removeAll { $0 == path }
         recent.insert(path, at: 0)
         if recent.count > 12 { recent.removeLast() }
@@ -1553,23 +1560,23 @@ final class SharedAppStore {
         let spellingRenames = batch.caseOrNFCRenames
         if !rewrites.isEmpty || !spellingRenames.isEmpty {
             let combined = spellingRenames.merging(rewrites) { _, internalNew in internalNew }
-            func rewrite(_ path: String) -> String { WorkspacePathMigration.rewritten(path, using: combined) ?? path }
-            func rewriteList(_ paths: [String]) -> [String] {
-                var seen: Set<String> = []
+            func rewrite(_ path: WorkspacePath) -> WorkspacePath { path.rewritten(using: combined) ?? path }
+            func rewriteList(_ paths: [WorkspacePath]) -> [WorkspacePath] {
+                var seen: Set<WorkspacePath> = []
                 return paths.map(rewrite).filter { seen.insert($0).inserted }
             }
             if !rewrites.isEmpty {
                 rewriteFavorites(using: rewrites)
             }
             let nextRecent = rewriteList(recent)
-            // Swift字符串相等会忽略NFC/NFD写法。重写时保留磁盘实际字节。
+            // `==` 不分NFC/NFD写法。重写时保留磁盘实际字节。
             recent = nextRecent
             expanded = Set(expanded.map(rewrite))
         }
         var hadInternalDelete = false
         for event in batch.changes where event.kind == .deleted && event.operationID != nil && rewrites[event.path] == nil {
             hadInternalDelete = true
-            let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: event.path) }
+            let matches: (WorkspacePath) -> Bool = { $0.isSameOrDescendant(of: event.path) }
             removeFavorites(under: event.path)
             let nextRecent = recent.filter { !matches($0) }
             if nextRecent != recent { recent = nextRecent }
@@ -1594,13 +1601,13 @@ final class SharedAppStore {
         sessions.retryRemovalChecks()
     }
 
-    func publishInternalRewrites(_ mappings: [String: String]) {
+    func publishInternalRewrites(_ mappings: [WorkspacePath: WorkspacePath]) {
         guard !mappings.isEmpty else { return }
         // 映射已经完整描述迁移。把来源再广播成删除会误删大小写等价的云端收藏和重编号后的新条目。
         fileChanges.publish(FileChangeBatch(internalRewrites: mappings))
     }
 
-    func publishInternalDelete(_ prefix: String) {
+    func publishInternalDelete(_ prefix: WorkspacePath) {
         let opID = UUID()
         fileChanges.publish(FileChangeBatch(
             changes: [FileChange(path: prefix, kind: .deleted, isDirectory: true, operationID: opID)]

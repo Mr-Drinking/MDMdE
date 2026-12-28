@@ -17,31 +17,31 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         let files: MemoryFileSystem
         let channel: FileChangeChannel
         let pool: SessionPool<DocumentSessionCore>
-        var persistedSnapshots: [String: SavedViewportSnapshot] = [:]
+        var persistedSnapshots: [WorkspacePath: SavedViewportSnapshot] = [:]
         var cloudUnavailable = false
-        var inaccessibleWorkspaces: Set<String> = []
+        var inaccessibleWorkspaces: Set<WorkspacePath> = []
 
-        init(caseSensitive: Bool = true, snapshots: [String: SavedViewportSnapshot] = [:]) {
+        init(caseSensitive: Bool = true, snapshots: [WorkspacePath: SavedViewportSnapshot] = [:]) {
             clock = ManualSessionClock()
             files = MemoryFileSystem(caseSensitive: caseSensitive, clock: clock)
             channel = FileChangeChannel()
-            var onPersist: (([String: SavedViewportSnapshot]) -> Void)?
+            var onPersist: (([WorkspacePath: SavedViewportSnapshot]) -> Void)?
             pool = SessionPool(workspace: files, files: files, snapshots: snapshots, fileChanges: channel) { next in
                 onPersist?(next)
             }
             persistedSnapshots = snapshots
             onPersist = { [weak self] next in self?.persistedSnapshots = next }
             pool.isCloudUnavailableForSession = { [weak self] path in
-                (self?.cloudUnavailable ?? false) && WorkspacePath.isICloudContainerPath(path)
+                (self?.cloudUnavailable ?? false) && path.isInICloud
             }
             pool.isWorkspaceInaccessible = { [weak self] path in
                 guard let self else { return false }
-                return inaccessibleWorkspaces.contains(WorkspacePath.workspace(of: path))
+                return inaccessibleWorkspaces.contains(path.root)
             }
         }
 
         func open(_ name: String, text: String = "原文\n", cloud: Bool = false) async throws -> DocumentSessionCore {
-            let path = cloud ? "iCloud:\(name).md" : "\(name).md"
+            let path: WorkspacePath = cloud ? "iCloud://\(name).md" : "\(name).md"
             let url = try XCTUnwrap(files.candidateFileAddress(for: path))
             if !files.fileExists(at: url) { files.install(text, at: url) }
             let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
@@ -57,7 +57,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
             return session
         }
 
-        func openExact(_ path: String, text: String = "原文\n") async throws -> DocumentSessionCore {
+        func openExact(_ path: WorkspacePath, text: String = "原文\n") async throws -> DocumentSessionCore {
             let url = try XCTUnwrap(files.candidateFileAddress(for: path))
             if !files.fileExists(at: url) { files.install(text, at: url) }
             let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
@@ -145,8 +145,8 @@ final class ExternalMoveAndChannelTests: XCTestCase {
         XCTAssertTrue(cloud.isDetached, "iCloud恢复以后重新核对，原件真的没了照常断开")
 
         let w2 = World()
-        let ext = try await w2.openExact("External:外接/甲.md")
-        w2.inaccessibleWorkspaces.insert("External:外接")
+        let ext = try await w2.openExact("External://外接/甲.md")
+        w2.inaccessibleWorkspaces.insert("External://外接")
         try w2.files.deleteExternally(at: ext.fileURL)
         await w2.clock.advance(by: 150)
         XCTAssertFalse(ext.isDetached, "父目录不可访问或书签失效时不算已删除")
@@ -272,8 +272,8 @@ final class ExternalMoveAndChannelTests: XCTestCase {
     }
 
     func testInternalRenameUpdatesSnapshotsWithoutDetaching() async throws {
-        let old = "笔记/旧.md"
-        let new = "笔记/新.md"
+        let old: WorkspacePath = "笔记/旧.md"
+        let new: WorkspacePath = "笔记/新.md"
         let saved = SavedViewportSnapshot(caretOffset: 12, topLine: 88)
         let w = World(snapshots: [old: saved])
         let session = try await w.openExact(old)
@@ -304,9 +304,21 @@ final class ExternalMoveAndChannelTests: XCTestCase {
             var movedURLs: Set<URL> = []
             var externalWriteCountAfterMove = 0
             var expectedText = "初始\n"
+            var typed: TypedText?
             var moveIndex = 0
             var deletedAt: Date?
             var knownHistoryCounts: [URL: Int] = [:]
+
+            /// 屏幕上的字是原件有过的一版，会话存的、别处写的都算。只改大小写的，会话跟着原件走，两个名字都看；
+            /// 旧名字上后来放的另一份也就算在里面，读成了那一份查不出（`docs/known-issues.md`）。
+            func isKnownVersion(_ text: String) -> Bool {
+                [originalURL, URL(fileURLWithPath: "/local/主稿.MD")].flatMap(w.files.history(at:)).contains { entry in
+                    switch entry {
+                    case .external(let known), .session(let known): known.trimmingCharacters(in: .newlines) == text.trimmingCharacters(in: .newlines)
+                    case .adopted: false
+                    }
+                }
+            }
 
             func snapshotHistories() {
                 for url in [originalURL] + Array(movedURLs) {
@@ -315,6 +327,12 @@ final class ExternalMoveAndChannelTests: XCTestCase {
             }
 
             func checkInvariants(_ step: String) {
+                if typed?.isWritten(in: w.files) == true { typed = nil }
+                if let typed {
+                    XCTAssertEqual(doc.currentText, typed.text, "seed=\(seed) step=\(step) steps=\(log) 打过的字没写进磁盘就不见了")
+                } else {
+                    XCTAssertTrue(isKnownVersion(doc.currentText), "seed=\(seed) step=\(step) steps=\(log) 屏幕上的字不是原件有过的任何一版")
+                }
                 if !externallyMovedOrDeleted, let delTime = deletedAt,
                    w.clock.now.timeIntervalSince(delTime) >= Double(DocumentSessionCore.externalRemovalCheckDelay) / 1000.0
                 {
@@ -340,6 +358,8 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                             XCTFail("seed=\(seed) step=\(step) steps=\(log) 外部移动/删除后仍向 \(url.path) 写入：\(newSessionWrites)")
                         }
                     }
+                    // 没打过字、打的都写进磁盘了的，断开以前照常换成正在读的那一份：是移走以前别处写进来的
+                    if !doc.isDetached, !doc.isPendingExternalMoveDetach, typed == nil { expectedText = doc.currentText }
                     XCTAssertEqual(doc.currentText, expectedText, "seed=\(seed) step=\(step) steps=\(log) 旧页文字丢失或被篡改")
                 }
             }
@@ -351,6 +371,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                     let addition = "e\(step)"
                     if doc.canEdit {
                         expectedText = doc.currentText + addition
+                        typed = TypedText(expectedText, before: w.files)
                         doc.applyExternalBatchReplacement(expectedText)
                     } else {
                         // 断开、核对或已锁写期间仍可能调用批量替换，验证不会篡改旧页正文
@@ -587,7 +608,7 @@ extension ExternalMoveAndChannelTests {
 
     func testR6AuditCaseRenameAndOldNameReoccupation() async throws {
         let w = World(caseSensitive: true)
-        let a = "目录/a.md", b = "目录/A.md"
+        let a: WorkspacePath = "目录/a.md", b: WorkspacePath = "目录/A.md"
         let doc = try await w.openExact(a)
         let old = doc.fileURL
         let target = try XCTUnwrap(w.files.candidateFileAddress(for: b))
@@ -684,15 +705,15 @@ extension ExternalMoveAndChannelTests {
 extension ExternalMoveAndChannelTests {
     func testR6AuditNFCSpellingUsesActualDiskBytes() async throws {
         let w = World()
-        let old = "目录/cafe\u{0301}.md"
-        let new = "目录/café.md"
+        let old: WorkspacePath = "目录/cafe\u{0301}.md"
+        let new: WorkspacePath = "目录/café.md"
         let doc = try await w.openExact(old)
         let diff = FileChangeCoalescer.diff(oldFiles: [old], oldFolders: ["目录"], newFiles: [new], newFolders: ["目录"])
-        XCTAssertEqual(Array(try XCTUnwrap(diff.caseOrNFCRenames[old]).utf8), Array(new.utf8))
+        XCTAssertTrue(try XCTUnwrap(diff.caseOrNFCRenames[old]).isSpelledLike(new))
         w.channel.publish(.init(changes: diff.changes, caseOrNFCRenames: diff.caseOrNFCRenames, isRescan: true))
         XCTAssertFalse(doc.isDetached)
         XCTAssertTrue(w.pool.existingSession(for: new) === doc)
-        XCTAssertEqual(Array(doc.logicalPath.utf8), Array(new.utf8))
+        XCTAssertTrue(doc.logicalPath.isSpelledLike(new))
     }
 }
 
@@ -722,8 +743,8 @@ extension ExternalMoveAndChannelTests {
 
     func testVerificationRetriesAfterUnavailableWorkspace() async throws {
         let w = World()
-        let doc = try await w.openExact("External:外接/文稿.md")
-        w.inaccessibleWorkspaces.insert("External:外接")
+        let doc = try await w.openExact("External://外接/文稿.md")
+        w.inaccessibleWorkspaces.insert("External://外接")
         try w.files.deleteExternally(at: doc.fileURL)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval)
@@ -737,9 +758,9 @@ extension ExternalMoveAndChannelTests {
 
     func testLockedMoveWaitsForWorkspaceWithoutReconnecting() async throws {
         let w = World()
-        let doc = try await w.openExact("External:外接/文稿.md")
+        let doc = try await w.openExact("External://外接/文稿.md")
         let target = doc.fileURL.deletingLastPathComponent().appendingPathComponent("新.md")
-        w.inaccessibleWorkspaces.insert("External:外接")
+        w.inaccessibleWorkspaces.insert("External://外接")
         try await w.files.move(from: doc.fileURL, to: target)
         await w.clock.advance(by: 110)
         XCTAssertTrue(doc.isCheckingExternalRemoval)

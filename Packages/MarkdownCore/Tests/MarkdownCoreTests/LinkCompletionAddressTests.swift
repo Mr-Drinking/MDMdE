@@ -23,7 +23,9 @@ final class LinkCompletionAddressTests: XCTestCase {
         "读书笔记.md", "2024 年总结.md", "a(1).md", "a)1.md", "a(1.md", "C# 笔记.md", "为什么?.md", "100%.md", "100%25.md", "a&b.md", "a&copy;b.md", "a<b>.md", "<尖>.md",
         #"a\b.md"#, "a[b].md", "a]b.md", "*星*.md", "a_b_.md", "a|b.md", "a`b`.md", "价格$5$.md", "美元$.md", "it's.md", #""引".md"#, "~~删~~.md", "🚀 火箭.md", "cafe\u{301}.md",
         " 前空格.md", "\u{3000}全角空格.md", "a\tb.md", "第一章：开始（上）.md", "没有扩展名", "图 (2).png", "a.b.c.md", "-.md", "+1.md", "#开头.md", "‘弯’.md", "末尾是全角空格\u{3000}", "\u{FEFF}零宽\u{200B}",
-        "@收件箱", "甲@乙", "[归档]", "[归档] 2", "user:密码@主机".replacingOccurrences(of: ":", with: "："),
+        "@收件箱", "甲@乙", "[归档]", "[归档] 2", "user:密码@主机", "user：密码@主机",
+        // 冒号写在相对地址的头一级、写在网址的主机名那里，都会当成别的意思
+        "2026-12-27T12:12.md", "a:b.md", "12:30", "C:", ":冒号开头.md", "iCloud:笔记.md", "https:甲.md", "主机:80",
         // 开头的附标、零宽连接符、变体选择符会和前面的 `/`、`:` 粘成一个字
         "\u{301}音标.md", "\u{200D}连接符.md", "\u{FE0F}变体", "\u{20E3}.md", "1️⃣ 计划.md",
     ]
@@ -41,7 +43,7 @@ final class LinkCompletionAddressTests: XCTestCase {
         ]
         for name in Self.names {
             for marked in places {
-                let path = "库/文/" + name, document = "库/文/稿.md"
+                let path = WorkspacePath(.local, ["库", "文", name]), document: WorkspacePath = "库/文/稿.md"
                 let text = try choose({ LinkCompletion.items(for: [path], folders: [], at: $0, in: document).last! }, in: marked)
                 let result = await analyzer.analysis(of: text), analysis = try XCTUnwrap(result)
                 let report = await LinkCheck.report(
@@ -63,10 +65,11 @@ final class LinkCompletionAddressTests: XCTestCase {
         let media = ["![图](|光标|)", "![图](<|光标|>)", "<img src='|光标|'>"]
         for name in Self.names {
             for (document, path, places) in [
-                ("库/文/稿.md", "库/文/" + name, links + media), ("库/稿.md", "库/\(name)/\(name)", media), ("库/文/稿.md", "日记/\(name)/\(name)", links),
-                ("库/稿.md", "iCloud:\(name)/\(name)", links), ("iCloud:库/稿.md", "External:\(name)/\(name)", links),
-            ] {
-                let address = LinkAddress.encoded(WorkspacePath.displayPath(of: path))
+                ("库/文/稿.md", WorkspacePath(.local, ["库", "文", name]), links + media), ("库/稿.md", WorkspacePath(.local, ["库", name, name]), media),
+                ("库/文/稿.md", WorkspacePath(.local, ["日记", name, name]), links),
+                ("库/稿.md", WorkspacePath(.iCloud, [name, name]), links), ("iCloud://库/稿.md", WorkspacePath(.external, [name, name]), links),
+            ] as [(WorkspacePath, WorkspacePath, [String])] {
+                let address = LinkAddress.encoded(path.address)
                 func edit(_ text: String, _ selection: NSRange) throws -> String {
                     let edit = try XCTUnwrap(FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text), of: document), text)
                     return (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
@@ -92,7 +95,7 @@ final class LinkCompletionAddressTests: XCTestCase {
     /// 写全的路径，根文件夹名正好在网址里写主机名的地方：什么怪字都不能丢、不能变。`<…>` 这样写的也点得开。
     func testFullAddressesSurviveTheParser() async throws {
         for name in Self.names {
-            let target = "iCloud:\(name)/\(name)", address = LinkAddress.encoded(WorkspacePath.displayPath(of: target))
+            let target = WorkspacePath(.iCloud, [name, name]), address = LinkAddress.encoded(target.address)
             for text in ["见[甲](\(address))。", "[甲](<\(address)>)", "<\(address)>", "[标签]: \(address)\n\n见[标签]。", #"<a href="\#(address)">甲</a>"#] {
                 let result = await analyzer.analysis(of: text), links = try XCTUnwrap(result).links
                 XCTAssertEqual(links.map { LinkDestination(href: $0.href, in: "库/稿.md") }, [.path(target, fragment: nil)], text)
@@ -211,9 +214,9 @@ final class LinkCompletionAddressTests: XCTestCase {
         let body = "# 一 二\n\n<a id='a b\"c'></a>\n"
         let bodyResult = await analyzer.analysis(of: body), bodyAnalysis = try XCTUnwrap(bodyResult)
         for (document, path) in [
-            ("库/文 (1)/深/稿.md", "库/文 (1)/a#b.md"), ("库/稿.md", "库/100% 对/深/a.md"), ("散.md", "库/深/a b.md"), ("iCloud:散.md", "iCloud:库/a.md"),
-            ("External:资 料/甲/稿.md", "External:资 料/乙/a.md"), ("库 (1)/深/稿.md", "日 记#/a?.md"), ("iCloud:库/稿.md", "iCloud:散 (2).md"),
-        ] {
+            ("库/文 (1)/深/稿.md", "库/文 (1)/a#b.md"), ("库/稿.md", "库/100% 对/深/a.md"), ("散.md", "库/深/a b.md"), ("iCloud://散.md", "iCloud://库/a.md"),
+            ("External://资 料/甲/稿.md", "External://资 料/乙/a.md"), ("库 (1)/深/稿.md", "日 记#/a?.md"), ("iCloud://库/稿.md", "iCloud://散 (2).md"),
+        ] as [(WorkspacePath, WorkspacePath)] {
             for index in targets.indices {
                 let text = try choose({ LinkCompletion.items(for: targets, in: path, at: $0, from: document)[index] }, in: "[甲](##|光标|)")
                 let result = await analyzer.analysis(of: text), analysis = try XCTUnwrap(result)

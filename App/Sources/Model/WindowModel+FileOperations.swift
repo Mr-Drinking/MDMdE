@@ -25,7 +25,7 @@ extension WindowModel {
     }
 
     /// 这一行上还没做完的文件操作（等了半秒以上的）。外部文件夹等的时候换了名字，转圈跟着那一行走。
-    func fileActivities(on path: String) -> [FileActivity] {
+    func fileActivities(on path: WorkspacePath) -> [FileActivity] {
         shared.fileActivities.slow.filter { activity in
             activity.rows.contains {
                 if case .item(let started) = $0 { store.listedPath(started, since: activity.names) == path } else { false }
@@ -69,7 +69,7 @@ extension WindowModel {
     }
 
     /// 能不能在这个文件夹里新建、导入（长按菜单的「在此处…」「在此目录…」）。
-    func canAddItems(in folder: String) -> Bool {
+    func canAddItems(in folder: WorkspacePath) -> Bool {
         store.isFolder(folder) && store.url(for: folder) != nil
             && !store.workspaceNeedsReauth(forPath: folder)
     }
@@ -145,14 +145,11 @@ extension WindowModel {
                 fromPicker: pickerTarget != nil, pickerTarget: pickerTarget
             ) { ready in
                 let path = ready.path
-                let parent = WorkspacePath.parent(of: path)
-                if !parent.isEmpty { setExpanded(parent, true) }
-                let section = store.workspace(named: WorkspacePath.workspace(of: path))?.section
-                    ?? (WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace)
-                setLocationSectionExpanded(section, true)
+                if let parent = path.parent { setExpanded(parent, true) }
+                setLocationSectionExpanded(WorkspaceSection(path.scope), true)
                 @MainActor func explain() {
                     if case .inPlace = ready { return }
-                    let folder = displayParent(of: path)
+                    let folder = path.parentAddress
                     if case .reused = ready {
                         showToast("已打开“\(folder)”中的现有副本，原文件未修改")
                     } else {
@@ -190,9 +187,9 @@ extension WindowModel {
                 }
                 if let replacingWorkspaceID { shared.keepRecords(ofFolder: replacingWorkspaceID) }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
-                setExpanded(ws.name, true)
+                setExpanded(ws.path, true)
                 setLocationSectionExpanded(ws.section, true)
-                revealTarget = ws.name
+                revealTarget = ws.path
                 if revealAfterMount && !isFileSheetExpanded {
                     revealImportedWorkspaceID += 1
                 }
@@ -203,32 +200,32 @@ extension WindowModel {
         }
     }
 
-    func requestRemoveWorkspace(named name: String) {
-        guard let id = store.workspace(named: name)?.id else { return }
-        ask(.removeWorkspace(RemoveWorkspaceRequest(workspaceID: id, name: name)))
+    func requestRemoveWorkspace(at path: WorkspacePath) {
+        guard let id = store.workspace(at: path)?.id else { return }
+        ask(.removeWorkspace(RemoveWorkspaceRequest(workspaceID: id, path: path)))
     }
 
     func confirmRemoveWorkspace(_ request: RemoveWorkspaceRequest) {
         guard finishDialog(request.id) else { return }
-        removeWorkspace(request.workspaceID, named: request.name)
+        removeWorkspace(request.workspaceID, at: request.path)
     }
 
     /// 从列表里移除。关稿要等，等的时候名字可能顺移，按ID认。
-    func removeWorkspace(_ id: UUID?, named name: String) {
-        run(.remove, on: [.item(name)], failing: "无法移除工作区") { [self] in
+    func removeWorkspace(_ id: UUID?, at path: WorkspacePath) {
+        run(.remove, on: [.item(path)], failing: "无法移除工作区") { [self] in
             // 先保存并关闭该工作区下全部打开会话，再释放安全作用域。关稿要等，等的时候前面的同名文件夹可能先被移除、名字顺移：
             // 按点「移除」那一刻的那一行认，名字变了就按新名字再关一遍，不移除错
             var unmounted = false
-            while let id, let current = store.workspaces.first(where: { $0.id == id })?.name {
+            while let id, let current = store.workspaces.first(where: { $0.id == id })?.path {
                 do {
                     unmounted = try await sessions.withClosedDocuments(at: [current]) { store.unmountExternalWorkspace(id) }
                     break
-                } catch FileOperationBlocked.changed where store.workspace(named: current)?.id != id {
+                } catch FileOperationBlocked.changed where store.workspace(at: current)?.id != id {
                     continue
                 }
             }
             guard unmounted else {
-                showError(title: "无法移除工作区", message: "“\(name)”当前不可移除。")
+                showError(title: "无法移除工作区", message: "“\(path.name)”当前不可移除。")
                 return
             }
             store.requestRescan()
@@ -252,13 +249,13 @@ extension WindowModel {
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「新建文稿」；不给文件夹就按当前文稿和默认新建位置定（`targetDestinationForNewItem`）。
-    func requestCreateDocument(in folder: String? = nil) {
-        requestCreate(.file, at: (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem)
+    func requestCreateDocument(in folder: WorkspacePath? = nil) {
+        requestCreate(.file, at: folder.map { .folder($0) } ?? targetDestinationForNewItem)
     }
 
     /// 长按菜单「在此处…」「在此目录…」里的「新建文件夹」；不给文件夹的时候同上。
-    func requestCreateFolder(in folder: String? = nil) {
-        requestCreate(.folder, at: (folder?.isEmpty == false) ? .folder(folder!) : targetDestinationForNewItem)
+    func requestCreateFolder(in folder: WorkspacePath? = nil) {
+        requestCreate(.folder, at: folder.map { .folder($0) } ?? targetDestinationForNewItem)
     }
 
     /// 弹出新建的命名框，名字按种类和目标位置里已有的项目给一个不重名的建议。上面五个入口只差目标位置和要不要提示长按
@@ -281,10 +278,10 @@ extension WindowModel {
     }
 
     /// 触发下载云端未下载的文件或文件夹（照搬系统「文件」App「立即下载」行为）。
-    func requestDownloadICloudItem(_ path: String) {
+    func requestDownloadICloudItem(_ path: WorkspacePath) {
         let isFolder = store.isFolder(path)
         if isFolder {
-            showToast("正在从iCloud下载“\(WorkspacePath.name(of: path))”…")
+            showToast("正在从iCloud下载“\(path.name)”…")
         }
         shared.willDownload(path)
         Task {
@@ -377,10 +374,10 @@ extension WindowModel {
                 setExpanded(store.currentPath(folder, since: target.names), true)
             case .builtIn(let name):
                 setLocationSectionExpanded(.workspace, true)
-                setExpanded(name, true)
+                setExpanded(WorkspacePath(.local, [name]), true)
             case .iCloudBuiltIn(let name):
                 setLocationSectionExpanded(.iCloud, true)
-                setExpanded(WorkspacePath.iCloudLogicalRoot(forFolderName: name), true)
+                setExpanded(WorkspacePath(.iCloud, [name]), true)
             case .appDocumentsRoot:
                 setLocationSectionExpanded(.workspace, true)
             case .iCloudDocumentsRoot:
@@ -408,21 +405,17 @@ extension WindowModel {
                 }
             }
             let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
-            let parent = WorkspacePath.parent(of: created)
-            let root = WorkspacePath.workspace(of: created)
-            if let section = store.workspace(named: root)?.section {
-                setLocationSectionExpanded(section, true)
-            } else if store.isRootLooseFile(created) {
-                setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(created) ? .iCloud : .workspace, true)
+            if store.workspace(at: created.root) != nil || store.isRootLooseFile(created) {
+                setLocationSectionExpanded(WorkspaceSection(created.scope), true)
             }
-            if !parent.isEmpty { setExpanded(parent, true) }
+            if let parent = created.parent { setExpanded(parent, true) }
             openFile(created, display: editingDisplay)
         }
     }
 
     /// `inNewTab` 不给就照设置，同 `openFile`。
-    func createDocumentAtFullPath(_ fullPath: String, cloudPermit: ICloudImportPermit? = nil, inNewTab: Bool? = nil) {
-        let cloud = WorkspacePath.isICloudContainerPath(fullPath)
+    func createDocumentAtFullPath(_ fullPath: WorkspacePath, cloudPermit: ICloudImportPermit? = nil, inNewTab: Bool? = nil) {
+        let cloud = fullPath.isInICloud
         let permit = cloudPermit ?? (cloud ? try? store.iCloudImportPermit() : nil)
         run(.create, on: [store.nearestFolderRow(of: fullPath)], failing: "新建文稿失败") { [self] in
             if cloud && permit?.isCurrent != true { throw FileImportIssue.iCloudUnavailable }
@@ -446,19 +439,15 @@ extension WindowModel {
                 }
             }
             let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit, asked: asked)
-            let parent = WorkspacePath.parent(of: created)
-            let root = WorkspacePath.workspace(of: created)
-            if let section = store.workspace(named: root)?.section {
-                setLocationSectionExpanded(section, true)
-            }
-            if !parent.isEmpty { setExpanded(parent, true) }
+            if store.workspace(at: created.root) != nil { setLocationSectionExpanded(WorkspaceSection(created.scope), true) }
+            if let parent = created.parent { setExpanded(parent, true) }
             setExpanded(created, true)
             revealTarget = created
         }
     }
 
     /// 文件树「拷贝」：先确保已打开会话内容落盘，再按系统「文件」习惯把文件 URL 写入剪贴板；同时记下来给「在此处粘贴」用。
-    func copyFileTreeItem(_ path: String) {
+    func copyFileTreeItem(_ path: WorkspacePath) {
         pendingCopy?.cancel()
         guard let url = store.url(for: path) else { return }
         pendingCopy = Task {
@@ -474,23 +463,23 @@ extension WindowModel {
     }
 
     /// 文件树「剪切」：记下来，在别的文件夹「在此处粘贴」时移过去。根文件夹不能剪切。
-    func cutFileTreeItem(_ path: String) {
+    func cutFileTreeItem(_ path: WorkspacePath) {
         guard !store.isRootWorkspace(path) else { return }
         pendingCopy?.cancel()
         setFileClipboard(.cut, path: path)
     }
 
     /// 能不能把拷贝或剪切的项目粘贴到这个文件夹（不能粘进自己或自己的子文件夹；剪切的粘回原处没有意义）。
-    func canPasteFileTreeItem(intoFolder destFolder: String) -> Bool {
+    func canPasteFileTreeItem(intoFolder destFolder: WorkspacePath) -> Bool {
         guard let item = fileClipboard,
               store.isFolder(destFolder), store.url(for: destFolder) != nil,
               store.isFile(item.path) || store.isFolder(item.path)
         else { return false }
         if item.operation == .cut && store.isRootWorkspace(item.path) { return false }
-        if store.isFolder(item.path), destFolder == item.path || PathIdentity.isStrictDescendant(destFolder, of: item.path) {
+        if store.isFolder(item.path), destFolder == item.path || destFolder.isDescendant(of: item.path) {
             return false
         }
-        if item.operation == .cut && WorkspacePath.parent(of: item.path) == destFolder { return false }
+        if item.operation == .cut && item.path.parent == destFolder { return false }
         return true
     }
 
@@ -502,10 +491,7 @@ extension WindowModel {
         if isICloud && !store.isICloudContainerAvailable { return false }
         if item.operation == .cut {
             if store.isRootWorkspace(item.path) { return false }
-            let alreadyInTargetRoot = WorkspacePath.parent(of: item.path).isEmpty
-                && WorkspacePath.isICloudContainerPath(item.path) == isICloud
-                && !WorkspacePath.isExternalScopePath(item.path)
-            if alreadyInTargetRoot { return false }
+            if item.path.container == WorkspacePath(isICloud ? .iCloud : .local) { return false }
         }
         return true
     }
@@ -537,7 +523,7 @@ extension WindowModel {
     }
 
     /// 在此处粘贴：剪切的移过来，拷贝的拷过来；同名时都先问（替换、保留两者、跳过，作者定）。
-    func pasteFileTreeItem(intoFolder destFolder: String) {
+    func pasteFileTreeItem(intoFolder destFolder: WorkspacePath) {
         guard let item = fileClipboard, canPasteFileTreeItem(intoFolder: destFolder) else { return }
         switch item.operation {
         case .cut:
@@ -549,10 +535,10 @@ extension WindowModel {
     }
 
     private func copyItems(
-        _ paths: [String], toFolder dest: String, policy: MoveConflictPolicy,
-        confirmedTargets: [String: ImportDiskIdentity]? = nil
+        _ paths: [WorkspacePath], toFolder dest: WorkspacePath, policy: MoveConflictPolicy,
+        confirmedTargets: [WorkspacePath: ImportDiskIdentity]? = nil
     ) {
-        let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
+        let touchesICloud = dest.isInICloud || paths.contains { $0.isInICloud }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         let names = store.folderNames()
         run(.paste, on: [.item(dest)], failing: "粘贴失败") { [self] in
@@ -588,7 +574,7 @@ extension WindowModel {
         }
     }
 
-    private func applyCopied(_ result: MoveResult, into dest: String) {
+    private func applyCopied(_ result: MoveResult, into dest: WorkspacePath) {
         for path in result.replacedPaths { shared.publishInternalDelete(path) }
         if let created = result.mapping.values.first {
             setExpanded(dest, true)
@@ -600,22 +586,22 @@ extension WindowModel {
     }
 
     /// 在“文件”中显示：用系统「文件」App 打开这个文件夹，或文件所在的文件夹。
-    func revealInFilesApp(_ path: String) {
+    func revealInFilesApp(_ path: WorkspacePath) {
         guard let url = store.url(for: path) else { return }
         openInFilesApp(store.isFolder(path) ? url : url.deletingLastPathComponent())
     }
 
     /// 打开时间线、打开 Git：iCloud 工作区与 Git 互斥；其余阶段 2 随 Git 工作台（libgit2）一起接入。
-    func openGitOrTimeline(for path: String, isRoot: Bool) {
-        if store.isInICloudWorkspace(path) {
+    func openGitOrTimeline(for path: WorkspacePath, isRoot: Bool) {
+        if path.isInICloud {
             showToast("iCloud工作区不支持Git，同步.git可能导致仓库损坏")
             return
         }
         showToast(isRoot ? "Git工作台尚未推出" : "时间线尚未推出")
     }
 
-    func rename(path: String, to newName: String) {
-        let touchesICloud = store.isInICloudWorkspace(path)
+    func rename(path: WorkspacePath, to newName: String) {
+        let touchesICloud = path.isInICloud
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         let names = store.folderNames()
         run(.rename, on: [.item(path)], failing: "重新命名失败") { [self] in
@@ -632,8 +618,8 @@ extension WindowModel {
         }
     }
 
-    func duplicate(path: String) {
-        let touchesICloud = store.isInICloudWorkspace(path)
+    func duplicate(path: WorkspacePath) {
+        let touchesICloud = path.isInICloud
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         run(.duplicate, on: [.item(path)], failing: "复制失败") { [self] in
             if touchesICloud {
@@ -648,11 +634,11 @@ extension WindowModel {
         }
     }
 
-    func requestMove(_ paths: [String]) {
+    func requestMove(_ paths: [WorkspacePath]) {
         presentSheet(.movePicker(MoveRequest(paths: paths)))
     }
 
-    func moveToICloudRoot(paths: [String]) {
+    func moveToICloudRoot(paths: [WorkspacePath]) {
         // 发起操作时同步绑定当前 iCloud 容器许可：即使任务还没启动前就收到换号或冻结通知，也要立即中止。
         let cloudPermit = try? store.iCloudImportPermit()
         run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
@@ -678,8 +664,8 @@ extension WindowModel {
         }
     }
 
-    func moveToLocalRoot(paths: [String]) {
-        let touchesICloud = paths.contains { store.isInICloudWorkspace($0) }
+    func moveToLocalRoot(paths: [WorkspacePath]) {
+        let touchesICloud = paths.contains { $0.isInICloud }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
             if touchesICloud {
@@ -707,17 +693,17 @@ extension WindowModel {
             setLocationSectionExpanded(section, true)
         }
         if let first = result.mapping.values.first {
-            let root = WorkspacePath.workspace(of: first)
-            if !root.isEmpty && store.isFolder(root) { setExpanded(root, true) }
+            let root = first.root
+            if store.isFolder(root) { setExpanded(root, true) }
             revealTarget = first
         }
     }
 
     func move(
-        paths: [String], toFolder dest: String, policy: MoveConflictPolicy = .ask,
-        confirmedTargets: [String: ImportDiskIdentity]? = nil
+        paths: [WorkspacePath], toFolder dest: WorkspacePath, policy: MoveConflictPolicy = .ask,
+        confirmedTargets: [WorkspacePath: ImportDiskIdentity]? = nil
     ) {
-        let touchesICloud = store.isInICloudWorkspace(dest) || paths.contains { store.isInICloudWorkspace($0) }
+        let touchesICloud = dest.isInICloud || paths.contains { $0.isInICloud }
         let cloudPermit = touchesICloud ? (try? store.iCloudImportPermit()) : nil
         let names = store.folderNames()
         run(.move, on: paths.map { .item($0) }, failing: "移动失败") { [self] in
@@ -750,8 +736,8 @@ extension WindowModel {
 
     /// 要被替换的那一篇正开着时，动手前先存好关掉，存盘会换上新文件。还是提问时的那一篇，替换的许可跟着过去，不再问一遍。
     /// 关稿以前调，关完再取。
-    private func followingOwnSaves(_ confirmed: [String: ImportDiskIdentity]?) -> () -> [String: ImportDiskIdentity]? {
-        let saves = (confirmed ?? [:]).reduce(into: [String: DeleteTarget.SavedReplacement]()) { saves, item in
+    private func followingOwnSaves(_ confirmed: [WorkspacePath: ImportDiskIdentity]?) -> () -> [WorkspacePath: ImportDiskIdentity]? {
+        let saves = (confirmed ?? [:]).reduce(into: [WorkspacePath: DeleteTarget.SavedReplacement]()) { saves, item in
             saves[item.key] = sessions.existingSession(for: item.key)?.document.savedReplacement
         }
         return { [store] in
@@ -763,7 +749,7 @@ extension WindowModel {
     }
 
     /// 先关掉被替换的，再把移走的标签页、收藏改到新路径。
-    private func applyMoved(_ result: MoveResult, into dest: String) {
+    private func applyMoved(_ result: MoveResult, into dest: WorkspacePath) {
         for path in result.replacedPaths { shared.publishInternalDelete(path) }
         shared.publishInternalRewrites(result.mapping)
         if !result.mapping.isEmpty {
@@ -785,29 +771,29 @@ extension WindowModel {
         }
     }
 
-    func makeDeleteRequest(_ paths: [String], permanently: Bool = false, isRootFolder: Bool = false) -> PendingDeleteRequest {
-        var targets: [String: DeleteTarget] = [:]
+    func makeDeleteRequest(_ paths: [WorkspacePath], permanently: Bool = false, isRootFolder: Bool = false) -> PendingDeleteRequest {
+        var targets: [WorkspacePath: DeleteTarget] = [:]
         for path in paths { targets[path] = target(at: path) }
         return PendingDeleteRequest(paths: paths, isPermanentFallback: permanently, targets: targets, isRootFolder: isRootFolder)
     }
 
     /// 提问那一刻这个路径上的是哪一个。读不出为 nil。
-    private func target(at path: String) -> DeleteTarget? {
+    private func target(at path: WorkspacePath) -> DeleteTarget? {
         store.deleteTarget(for: path, document: sessions.existingSession(for: path)?.document)
     }
 
-    func requestDelete(_ paths: [String]) {
+    func requestDelete(_ paths: [WorkspacePath]) {
         ask(.delete(makeDeleteRequest(paths)))
     }
 
-    func requestDeleteRootFolder(_ path: String) {
+    func requestDeleteRootFolder(_ path: WorkspacePath) {
         ask(.delete(makeDeleteRequest([path], isRootFolder: true)))
     }
 
     func confirmDelete(_ req: PendingDeleteRequest) {
         guard finishDialog(req.id) else { return }
         run(.delete, on: req.paths.map { .item($0) }, failing: "删除失败") { [self] in
-            guard req.stillMatches(store) else { throw FileOperationBlocked.changed(WorkspacePath.name(of: req.paths.first ?? "")) }
+            guard req.stillMatches(store) else { throw FileOperationBlocked.changed(req.paths.first?.name ?? "") }
             do {
                 let result = try await sessions.withClosedDocuments(at: req.paths) {
                     try await store.trashOrDelete(paths: req.paths, permanently: req.isPermanentFallback, confirmed: req.targets)
@@ -830,7 +816,7 @@ extension WindowModel {
         }
     }
 
-    func requestRename(_ path: String) {
+    func requestRename(_ path: WorkspacePath) {
         // 只在云端的，下载下来会换一个文件，不拿来核对
         ask(.rename(RenameRequest(path: path, target: store.isCloudOnlyFile(path) ? nil : target(at: path))))
     }
@@ -838,7 +824,7 @@ extension WindowModel {
     func confirmRename(_ request: RenameRequest, to newName: String) {
         guard finishDialog(request.id) else { return }
         if let target = request.target, store.diskURL(for: request.path).map(target.isSameItem) != true {
-            showFileOperationError(title: "重新命名失败", FileOperationBlocked.changed(WorkspacePath.name(of: request.path)))
+            showFileOperationError(title: "重新命名失败", FileOperationBlocked.changed(request.path.name))
             return
         }
         rename(path: request.path, to: newName)

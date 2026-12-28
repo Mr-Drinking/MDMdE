@@ -371,8 +371,7 @@ private struct AddressCapsule: View {
             return (place.parent.map { $0 == .main ? "" : model.settingsAddress(of: $0) } ?? "", model.title(of: place))
         }
         guard let path = page.documentPath else { return ("", "") }
-        let relative = WorkspacePath.relative(path)
-        return (relative.isEmpty ? "" : WorkspacePath.parent(of: relative), WorkspacePath.name(of: path))
+        return (path.container.pathInRoot, path.name)
     }
 
     /// `collapse`：0 = 展开，1 = 收起。收起时目录先淡出、再收窄，文件名一直在。
@@ -740,13 +739,13 @@ struct QuickOpenOverlay: View {
 
             switch resolution {
             case .document(let path):
-                PathHitRow(title: "打开文稿：\(WorkspacePath.name(of: path))", folder: model.displayParent(of: path), symbol: "arrow.right.doc.on.clipboard") {
+                PathHitRow(title: "打开文稿：\(path.name)", folder: path.parentAddress, symbol: "arrow.right.doc.on.clipboard") {
                     model.endAddressEditing()
                     model.openFile(path)
                 }
 
             case .folder(let folder):
-                PathHitRow(title: "在文件树中定位：\(WorkspacePath.name(of: folder))", folder: model.displayParent(of: folder), symbol: "folder.fill") {
+                PathHitRow(title: "在文件树中定位：\(folder.name)", folder: folder.parentAddress, symbol: "folder.fill") {
                     model.endAddressEditing()
                     model.revealInFileTree(folder, usesSidebar: usesSidebar)
                 }
@@ -765,9 +764,9 @@ struct QuickOpenOverlay: View {
                         } label: {
                             Label {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("新建并打开“\(WorkspacePath.name(of: newPath))”")
+                                    Text("新建并打开“\(newPath.name)”")
                                         .font(.body.weight(.medium))
-                                    Text(model.displayParent(of: newPath))
+                                    Text(newPath.parentAddress)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

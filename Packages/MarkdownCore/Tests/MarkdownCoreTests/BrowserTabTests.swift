@@ -10,24 +10,24 @@ import XCTest
 /// 存进偏好的格式由 App 侧的 `WindowModelTests.testSavedTabFormatStaysReadable` 钉着。
 final class BrowserTabTests: XCTestCase {
     func testBatchRewritePreservesOnlyCurrentOccurrenceOfTheSamePath() {
-        let a = "External:Notes/a.md"
-        let b = "External:Notes 2/a.md"
-        let mappings = ["External:Notes": "External:Notes 2", "External:Notes 2": "External:Notes 3"]
+        let a: WorkspacePath = "External://Notes/a.md"
+        let b: WorkspacePath = "External://Notes 2/a.md"
+        let mappings: [WorkspacePath: WorkspacePath] = ["External://Notes": "External://Notes 2", "External://Notes 2": "External://Notes 3"]
         var tab = BrowserTab(page: .document(a), display: .edit)
         tab.navigate(to: .document(b), display: .preview)
         tab.navigate(to: .document(a), display: .split)
-        tab.rewriteDocumentPaths(currentDocument: a) { WorkspacePathMigration.rewritten($0, using: mappings) }
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("External:Notes 3/a.md"), .splitPreview(a)])
+        tab.rewriteDocumentPaths(currentDocument: a) { $0.rewritten(using: mappings) }
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.document(b), .document("External://Notes 3/a.md"), .splitPreview(a)])
         XCTAssertEqual(tab.display, .split)
         tab.replaceDocumentsWithStartPage(preservingCurrentPage: true) { $0 == a || $0 == b }
-        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("External:Notes 3/a.md"), .splitPreview(a)])
+        XCTAssertEqual(tab.historyEntries.map(\.page), [.startPage, .document("External://Notes 3/a.md"), .splitPreview(a)])
     }
 
     func testCurrentPageFollowsItsSessionEvenWhenOpenedAtAnIntermediatePath() {
         var tab = BrowserTab(page: .document("乙.md"), display: .preview)
         tab.pathForwardStack = ["甲.md", "乙.md"]
         tab.rewriteDocumentPaths(currentDocument: "丙.md") {
-            WorkspacePathMigration.rewritten($0, using: ["甲.md": "丙.md"])
+            $0.rewritten(using: ["甲.md": "丙.md"])
         }
         XCTAssertEqual(tab.documentPath, "丙.md")
         XCTAssertEqual(tab.display, .preview)
@@ -38,10 +38,11 @@ final class BrowserTabTests: XCTestCase {
     }
 
     func testLongestOriginalPrefixWinsWithoutChaining() {
-        let moves = ["笔记": "旧笔记", "笔记/日记": "归档", "归档": "其他"]
-        XCTAssertEqual(WorkspacePathMigration.rewritten("笔记/日记/一.md", using: moves), "归档/一.md")
-        XCTAssertEqual(WorkspacePathMigration.rewritten("笔记/日记本", using: moves), "旧笔记/日记本")
-        XCTAssertNil(WorkspacePathMigration.rewritten("笔记本", using: moves))
+        let moves: [WorkspacePath: WorkspacePath] = ["笔记": "旧笔记", "笔记/日记": "归档", "归档": "其他"]
+        XCTAssertEqual(("笔记/日记/一.md" as WorkspacePath).rewritten(using: moves), "归档/一.md")
+        XCTAssertEqual(("笔记/日记本" as WorkspacePath).rewritten(using: moves), "旧笔记/日记本")
+        XCTAssertNil(("笔记本" as WorkspacePath).rewritten(using: moves))
+        XCTAssertNil(("iCloud://笔记/日记/一.md" as WorkspacePath).rewritten(using: moves), "别处有同名的不跟着改")
     }
 
     private func entry(_ page: TabPage, _ display: DocDisplay? = nil) -> TabHistoryEntry {
@@ -122,7 +123,7 @@ final class BrowserTabTests: XCTestCase {
         var original = BrowserTab(page: .settings(.main), openerID: UUID())
         original.navigate(to: .settings(.legal))
         var tab = original
-        tab.rewriteDocumentPaths { "归档/" + $0 }
+        tab.rewriteDocumentPaths { WorkspacePath($0.scope, ["归档"] + $0.names) }
         tab.replaceDocumentsWithStartPage { _ in true }
         tab.removeDocuments { _ in true }
         XCTAssertEqual(tab, original)
@@ -274,7 +275,7 @@ final class BrowserTabTests: XCTestCase {
     func testRewriteChangesHistoryAndForwardStackButNothingElse() {
         let original = makeTab()
         var tab = original
-        tab.rewriteDocumentPaths { WorkspacePathMigration.rewritten($0, from: "笔记/旧", to: "归档/新") }
+        tab.rewriteDocumentPaths { $0.rewritten(from: "笔记/旧", to: "归档/新") }
 
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
@@ -300,17 +301,17 @@ final class BrowserTabTests: XCTestCase {
         var sibling = BrowserTab(page: .document("笔记/旧的.md"))
         sibling.pathForwardStack = ["笔记/旧的"]
         let before = sibling
-        sibling.rewriteDocumentPaths { WorkspacePathMigration.rewritten($0, from: "笔记/旧", to: "归档/新") }
+        sibling.rewriteDocumentPaths { $0.rewritten(from: "笔记/旧", to: "归档/新") }
         XCTAssertEqual(sibling, before)
     }
 
     func testRewriteAppliesToEveryPathWhenTransformAlwaysAnswers() {
         var tab = makeTab()
-        tab.rewriteDocumentPaths { "External:" + $0 }
+        tab.rewriteDocumentPaths { WorkspacePath(.external, $0.names) }
         XCTAssertEqual(tab.historyEntries.compactMap(\.page.documentPath), [
-            "External:笔记/旧/甲.md", "External:笔记/别的.md", "External:笔记/旧/乙.md",
+            "External://笔记/旧/甲.md", "External://笔记/别的.md", "External://笔记/旧/乙.md",
         ])
-        XCTAssertEqual(tab.pathForwardStack, ["External:笔记/旧/丙.md", "External:笔记/旧", "External:笔记/别的.md"])
+        XCTAssertEqual(tab.pathForwardStack, ["External://笔记/旧/丙.md", "External://笔记/旧", "External://笔记/别的.md"])
         XCTAssertEqual(tab.historyEntries.first, .startPage, "起始页不是文稿，不问")
     }
 
@@ -319,7 +320,7 @@ final class BrowserTabTests: XCTestCase {
     func testReplaceTurnsMatchingDocumentsIntoStartPageAndKeepsPosition() {
         let original = makeTab()
         var tab = original
-        tab.replaceDocumentsWithStartPage { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
+        tab.replaceDocumentsWithStartPage { $0.isSameOrDescendant(of: "笔记/旧") }
 
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
@@ -337,7 +338,7 @@ final class BrowserTabTests: XCTestCase {
 
     func testRemoveDocumentsAlsoDropsThemFromForwardStack() {
         var tab = makeTab()
-        tab.removeDocuments { WorkspacePathMigration.matches($0, prefix: "笔记/旧") }
+        tab.removeDocuments { $0.isSameOrDescendant(of: "笔记/旧") }
 
         XCTAssertEqual(tab.historyEntries, [
             entry(.startPage),
@@ -358,10 +359,10 @@ final class BrowserTabTests: XCTestCase {
         let pages: [(String, TabHistoryEntry)] = [
             (#"{"display":"edit","page":{"startPage":{}}}"#, entry(.startPage)),
             (#"{"display":"edit","page":{"settings":{"_0":"main"}}}"#, entry(.settings(.main))),
-            (#"{"display":"edit","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"))),
-            (#"{"display":"preview","page":{"document":{"_0":"笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"), .preview)),
-            (#"{"display":"preview","page":{"preview":{"_0":"笔记/甲.md"}}}"#, entry(.preview("笔记/甲.md"))),
-            (#"{"display":"split","page":{"splitPreview":{"_0":"笔记/甲.md"}}}"#, entry(.splitPreview("笔记/甲.md"))),
+            (#"{"display":"edit","page":{"document":{"_0":"Local://笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"))),
+            (#"{"display":"preview","page":{"document":{"_0":"Local://笔记/甲.md"}}}"#, entry(.document("笔记/甲.md"), .preview)),
+            (#"{"display":"preview","page":{"preview":{"_0":"Local://笔记/甲.md"}}}"#, entry(.preview("笔记/甲.md"))),
+            (#"{"display":"split","page":{"splitPreview":{"_0":"Local://笔记/甲.md"}}}"#, entry(.splitPreview("笔记/甲.md"))),
         ]
         for (json, expected) in pages {
             XCTAssertEqual(try decode(json), expected)
@@ -369,15 +370,17 @@ final class BrowserTabTests: XCTestCase {
         }
     }
 
-    /// 读到认不得的页：那一个标签页换成起始页、标识不变，别的标签页照旧。
+    /// 读到认不得的页、路径：那一个标签页换成起始页、标识不变，别的标签页照旧。
     func testUnknownPageOnlyAffectsItsOwnTab() throws {
-        let ids = [UUID(), UUID()]
+        let ids = (0..<4).map { _ in UUID() }
         let json = """
-        [{"id":"\(ids[0])","historyEntries":[{"page":{"document":{"_0":"甲.md"}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]},
-         {"id":"\(ids[1])","historyEntries":[{"page":{"以后才有的页":{}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]}]
+        [{"id":"\(ids[0])","historyEntries":[{"page":{"document":{"_0":"iCloud://甲.md"}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]},
+         {"id":"\(ids[1])","historyEntries":[{"page":{"以后才有的页":{}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]},
+         {"id":"\(ids[2])","historyEntries":[{"page":{"document":{"_0":"没写在哪一处.md"}},"display":"edit"}],"historyIndex":0,"pathForwardStack":[]},
+         {"id":"\(ids[3])","historyEntries":[{"page":{"document":{"_0":"iCloud://甲.md"}},"display":"edit"}],"historyIndex":0,"pathForwardStack":["没写在哪一处"]}]
         """
         let tabs = try JSONDecoder().decode([BrowserTab].self, from: Data(json.utf8))
-        XCTAssertEqual(tabs, [BrowserTab(id: ids[0], historyEntries: [entry(.document("甲.md"))]), BrowserTab(id: ids[1])])
+        XCTAssertEqual(tabs, [BrowserTab(id: ids[0], historyEntries: [entry(.document("iCloud://甲.md"))])] + ids.dropFirst().map { BrowserTab(id: $0) })
     }
 
     /// 不能预览的文稿怎么都停在编辑着的文稿页：直接要预览、看着预览时改了扩展名。改回来也不自己变回预览。

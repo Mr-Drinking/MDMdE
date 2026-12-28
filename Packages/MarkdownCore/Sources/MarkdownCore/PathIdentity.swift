@@ -2,20 +2,12 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 全工程唯一的路径 NFC 与大小写身份规则（ADR-007 / R6）。
-// 保留磁盘精确大小写；写操作判重、收藏 KVS 键、仅大小写/NFC 外部改动识别等统一经过这里。
+// 全工程唯一的 NFC 与大小写规则（ADR-007 / R6）：一级名字、磁盘地址、收藏的 KVS 键怎样算同一个。
+// 保留磁盘精确大小写。工作区里的路径自己会比，见 `WorkspacePath`。
 
 import Foundation
 
-public struct PathIdentity: Hashable, Codable, Sendable {
-    public let key: String
-    public let caseSensitive: Bool
-
-    public init(_ rawPath: String, caseSensitive: Bool = true) {
-        self.caseSensitive = caseSensitive
-        self.key = Self.canonicalKey(for: rawPath, caseSensitive: caseSensitive)
-    }
-
+public enum PathIdentity {
     public static func nfc(_ raw: String) -> String {
         raw.precomposedStringWithCanonicalMapping
     }
@@ -62,61 +54,11 @@ public struct PathIdentity: Hashable, Codable, Sendable {
         equalsDiskURL(oldURL, newURL, caseSensitive: false)
     }
 
-    /// `candidate` 是否等于 `prefix` 或位于 `prefix/` 之下。
-    public static func matches(_ candidate: String, prefix: String, caseSensitive: Bool = true) -> Bool {
-        let c = canonicalKey(for: candidate, caseSensitive: caseSensitive)
-        let p = canonicalKey(for: prefix, caseSensitive: caseSensitive)
-        guard !p.isEmpty else { return false }
-        return c == p || isInside(c, p)
-    }
-
-    /// `candidate` 是否严格位于 `ancestor/` 之下（不包含 `ancestor` 自身）。
-    public static func isStrictDescendant(_ candidate: String, of ancestor: String, caseSensitive: Bool = true) -> Bool {
-        let c = canonicalKey(for: candidate, caseSensitive: caseSensitive)
-        let a = canonicalKey(for: ancestor, caseSensitive: caseSensitive)
-        guard !a.isEmpty else { return false }
-        return c != a && isInside(c, a)
-    }
-
-    /// 两个都是规范化过的，写法一样字节就一样。按字节比，理由见 `WorkspacePath.components`。
-    private static func isInside(_ key: String, _ ancestor: String) -> Bool {
-        key.utf8.starts(with: (ancestor == "/" ? ancestor : ancestor + "/").utf8)
-    }
-
-    /// 按路径段将 `candidate` 中的 `oldPrefix` 替换为 `newPrefix`，保留后续各段原写法；不匹配返回 nil。
-    public static func rewritten(
-        _ candidate: String,
-        from oldPrefix: String,
-        to newPrefix: String,
-        caseSensitive: Bool = true
-    ) -> String? {
-        guard !oldPrefix.isEmpty else { return nil }
-        let cParts = WorkspacePath.components(of: candidate, omittingEmpty: false).map(String.init)
-        let pParts = WorkspacePath.components(of: oldPrefix, omittingEmpty: false).map(String.init)
-        guard !pParts.isEmpty, cParts.count >= pParts.count else { return nil }
-        for (a, b) in zip(cParts, pParts) {
-            if !equals(a, b, caseSensitive: caseSensitive) { return nil }
-        }
-        let rest = cParts.dropFirst(pParts.count)
-        if rest.isEmpty { return newPrefix }
-        return newPrefix + "/" + rest.joined(separator: "/")
-    }
-
-    /// 按原路径最长前缀只替换一次（防止 A→B、B→C 级联改写）。
-    public static func rewritten(
-        _ candidate: String,
-        using mappings: [String: String],
-        caseSensitive: Bool = true
-    ) -> String? {
-        let indexed = Dictionary(
-            mappings.map { (PathIdentity($0.key, caseSensitive: caseSensitive), $0.value) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        for prefix in [candidate] + WorkspacePath.ancestors(of: candidate) {
-            if let target = indexed[PathIdentity(prefix, caseSensitive: caseSensitive)] {
-                return rewritten(candidate, from: prefix, to: target, caseSensitive: caseSensitive)
-            }
-        }
-        return nil
+    /// 磁盘地址 `candidate` 就是 `folder`，或者在它里面。大小写要一样，写法是 NFC 还是 NFD 不管。
+    public static func isSameOrDescendant(_ candidate: String, of folder: String) -> Bool {
+        let candidate = nfc(candidate), folder = nfc(folder)
+        guard !folder.isEmpty else { return false }
+        // 都规范化过了，写法一样字节就一样。按字节比，理由见 `WorkspacePath.components(of:)`
+        return candidate == folder || candidate.utf8.starts(with: (folder == "/" ? folder : folder + "/").utf8)
     }
 }

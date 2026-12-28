@@ -9,19 +9,19 @@ final class FileTreeRulesTests: XCTestCase {
 
     func testImportedPathUsesActualNameAndPreservesDestinationScope() {
         let name = "稿 2.md"
-        XCTAssertEqual(CreateItemDestination.appDocumentsRoot.logicalPath(for: name), "稿 2.md")
-        XCTAssertEqual(CreateItemDestination.iCloudDocumentsRoot.logicalPath(for: name), "iCloud:稿 2.md")
-        XCTAssertEqual(CreateItemDestination.builtIn("斟酌笔记").logicalPath(for: name), "斟酌笔记/稿 2.md")
-        XCTAssertEqual(CreateItemDestination.iCloudBuiltIn("斟酌笔记").logicalPath(for: name), "iCloud:斟酌笔记/稿 2.md")
-        for folder in ["项目/草稿", "External:项目/草稿", "iCloud:项目/草稿"] {
-            XCTAssertEqual(CreateItemDestination.folder(folder).logicalPath(for: name), "\(folder)/稿 2.md")
+        XCTAssertEqual(CreateItemDestination.appDocumentsRoot.container.appending(name), "稿 2.md")
+        XCTAssertEqual(CreateItemDestination.iCloudDocumentsRoot.container.appending(name), "iCloud://稿 2.md")
+        XCTAssertEqual(CreateItemDestination.builtIn("斟酌笔记").container.appending(name), "斟酌笔记/稿 2.md")
+        XCTAssertEqual(CreateItemDestination.iCloudBuiltIn("斟酌笔记").container.appending(name), "iCloud://斟酌笔记/稿 2.md")
+        for folder: WorkspacePath in ["项目/草稿", "External://项目/草稿", "iCloud://项目/草稿"] {
+            XCTAssertEqual(CreateItemDestination.folder(folder).container.appending(name), "\(folder)/稿 2.md")
         }
     }
 
     // MARK: 行分隔线按较浅层级对齐
 
     func testSeparatorAlignsToShallowerAdjacentDepthAcrossNestedFolders() {
-        let tree: [String: [String]] = [
+        let tree: [WorkspacePath: [WorkspacePath]] = [
             "斟酌笔记": ["斟酌笔记/assets", "斟酌笔记/欢迎.md"],
             "斟酌笔记/assets": ["斟酌笔记/assets/sample.svg"],
             "临时夹": ["临时夹/子目录A", "临时夹/甲.md"],
@@ -30,7 +30,7 @@ final class FileTreeRulesTests: XCTestCase {
             "斟酌（根目录）": ["斟酌（根目录）/散文件.md"],
         ]
         let folders = Set(tree.keys)
-        let expanded: Set<String> = [
+        let expanded: Set<WorkspacePath> = [
             "斟酌笔记",
             "斟酌笔记/assets",
             "临时夹",
@@ -76,7 +76,7 @@ final class FileTreeRulesTests: XCTestCase {
     }
 
     func testCollapsedAndEmptyFoldersAlignWithFollowingShallowerRow() {
-        let tree: [String: [String]] = [
+        let tree: [WorkspacePath: [WorkspacePath]] = [
             "笔记": ["笔记/子目录"],
             "笔记/子目录": ["笔记/子目录/空目录", "笔记/子目录/未展开目录"],
             "笔记/子目录/空目录": [],
@@ -84,7 +84,7 @@ final class FileTreeRulesTests: XCTestCase {
             "第二工作区": [],
         ]
         let folders = Set(tree.keys)
-        let expanded: Set<String> = ["笔记", "笔记/子目录", "笔记/子目录/空目录"]
+        let expanded: Set<WorkspacePath> = ["笔记", "笔记/子目录", "笔记/子目录/空目录"]
 
         let outdents = FileTreeSeparatorRules.outdentLevelsByPath(
             roots: ["笔记", "第二工作区"],
@@ -125,7 +125,7 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("斟酌笔记"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("   "))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("a/b"))
-        XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("a:b"))
+        XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("iCloud:笔记"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName(".hidden"))
         XCTAssertFalse(FileTreeCreateRules.isValidAppRootFolderName("Inbox"))
         XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("外部文稿"))
@@ -138,10 +138,10 @@ final class FileTreeRulesTests: XCTestCase {
         }
         // 去掉虚拟根目录分组后，普通文件夹可用任意非保留名
         XCTAssertTrue(FileTreeCreateRules.isValidAppRootFolderName("斟酌（根目录）"))
-        for name in [" ", "..", ".草稿", " .草稿.md", "a:b", "a/b", "a\0b"] {
+        for name in [" ", "..", ".草稿", " .草稿.md", "a/b", "a\0b"] {
             XCTAssertFalse(FileTreeCreateRules.isValidItemName(name))
         }
-        XCTAssertTrue(FileTreeCreateRules.isValidItemName("草稿.1.md"))
+        for name in ["草稿.1.md", "2026-12-27T12:12.md", "a:b", ":"] { XCTAssertTrue(FileTreeCreateRules.isValidItemName(name), name) }
     }
 
     func testPromptMessageIncludesLongPressHintOnlyWhenRequested() {

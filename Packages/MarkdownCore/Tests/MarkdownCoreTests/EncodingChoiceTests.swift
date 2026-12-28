@@ -38,7 +38,7 @@ final class EncodingChoiceTests: XCTestCase {
         return pool
     }
 
-    private func makeSession(_ id: SessionID = UUID(), path: String = "旧稿.md", at url: URL) -> DocumentSessionCore {
+    private func makeSession(_ id: SessionID = UUID(), path: WorkspacePath = "旧稿.md", at url: URL) -> DocumentSessionCore {
         DocumentSessionCore(id: id, logicalPath: path, document: MemoryDocument(fileURL: url, files: files), files: files, clock: files.clock)
     }
 
@@ -355,14 +355,14 @@ final class EncodingChoiceTests: XCTestCase {
         files.install(bytes, at: url)
         for (index, confirmed) in [true, nil].enumerated() {
             let draft = SessionBackup(
-                id: UUID(), revision: 3, text: "备份里的字\n", logicalPath: "iCloud:旧稿.md", origin: origin,
+                id: UUID(), revision: 3, text: "备份里的字\n", logicalPath: "iCloud://旧稿.md", origin: origin,
                 fingerprint: SessionBackup.digest(bytes), legacyEncoding: "GB18030", detached: false, tabIDs: [], isEncodingConfirmed: confirmed
             )
             let generation = UInt64(index + 1)
             pool = makePool()
             pool.backupOrigin = { _, _ in origin }
             pool.freezeICloudSessions(generation: generation, oldRoot: URL(fileURLWithPath: "/cloud"), activeTabSessionIDs: [])
-            let session = try XCTUnwrap(pool.restore(draft, at: url) { self.makeSession(draft.id, path: "iCloud:旧稿.md", at: url) })
+            let session = try XCTUnwrap(pool.restore(draft, at: url) { self.makeSession(draft.id, path: "iCloud://旧稿.md", at: url) })
             await session.waitForOpening()
             XCTAssertTrue(session.isFrozen)
             _ = await session.backUpNow()?.value

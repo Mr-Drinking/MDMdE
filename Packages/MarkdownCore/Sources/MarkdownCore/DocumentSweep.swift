@@ -10,10 +10,10 @@ import Foundation
 public enum DocumentSweep {
     /// 要看的一篇。打开着的给编辑器里的正文，`text` 为空的要读盘。
     public struct Source: Sendable {
-        public let path: String
+        public let path: WorkspacePath
         public let text: String?
 
-        public init(path: String, text: String?) {
+        public init(path: WorkspacePath, text: String?) {
             self.path = path
             self.text = text
         }
@@ -31,15 +31,15 @@ public enum DocumentSweep {
     ///   - isFirst: 哪些先看，找到的也排在前面，它们之间照路径的先后。前面的都开始读了，才轮到剩下的。
     ///   - size: 一个算 `limit` 里的几个。算 0 个的有多少交多少。
     ///   - time: 最多看这么久，到时限就交出已经找到的、马上结束，不等在读、在看的那几篇。不给就等到都看完。
-    ///   - patience: 一处（`WorkspacePath.location(of:)`）这么久没有回应，在等的都当作读不出；要是开始等以后一篇都没读到，那里剩下的也不再去读。
+    ///   - patience: 一处（`WorkspacePath.location`）这么久没有回应，在等的都当作读不出；要是开始等以后一篇都没读到，那里剩下的也不再去读。
     ///     一直有回应的不算，读得多慢都等：排在后面的要等前面的读完。不给就一直等。两个时限都不算 App 挂起的时候（`AwakeTime`）。
     ///   - read: 读一篇的正文，读不出为空，取消了要马上返回。
     ///   - look: 从一篇的正文里找要的东西。读不出的，正文是空的。
     public static func results<Item: Sendable>(
-        in sources: [Source], startingWith isFirst: @escaping @Sendable (_ path: String) -> Bool = { _ in false },
+        in sources: [Source], startingWith isFirst: @escaping @Sendable (_ path: WorkspacePath) -> Bool = { _ in false },
         limit: Int = .max, counting size: @escaping @Sendable (Item) -> Int = { _ in 1 }, within time: Duration? = nil, patience: Duration? = nil,
-        reading read: @escaping @Sendable (String) async -> String?,
-        looking look: @escaping @Sendable (_ path: String, _ text: String?) async -> [Item]
+        reading read: @escaping @Sendable (WorkspacePath) async -> String?,
+        looking look: @escaping @Sendable (_ path: WorkspacePath, _ text: String?) async -> [Item]
     ) -> AsyncStream<[Item]> {
         AsyncStream { continuation in
             let task = Task { await run(sources, isFirst, limit, size, time, patience, read, look, continuation) }
@@ -70,13 +70,13 @@ public enum DocumentSweep {
     }
 
     private static func run<Item: Sendable>(
-        _ sources: [Source], _ isFirst: @Sendable (String) -> Bool, _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?, _ patience: Duration?,
-        _ read: @escaping @Sendable (String) async -> String?,
-        _ look: @escaping @Sendable (String, String?) async -> [Item], _ results: AsyncStream<[Item]>.Continuation
+        _ sources: [Source], _ isFirst: @Sendable (WorkspacePath) -> Bool, _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?, _ patience: Duration?,
+        _ read: @escaping @Sendable (WorkspacePath) async -> String?,
+        _ look: @escaping @Sendable (WorkspacePath, String?) async -> [Item], _ results: AsyncStream<[Item]>.Continuation
     ) async {
         var timeAwake = AwakeTime(at: .now)
-        let ordered = sources.map { (source: $0, isFirst: isFirst($0.path)) }.sorted {
-            $0.isFirst == $1.isFirst ? $0.source.path.localizedStandardCompare($1.source.path) == .orderedAscending : $0.isFirst
+        let ordered = sources.map { (source: $0, isFirst: isFirst($0.path), order: WorkspacePath.ListingOrder($0.path)) }.sorted {
+            $0.isFirst == $1.isFirst ? $0.order.isBefore($1.order) : $0.isFirst
         }.map(\.source)
         let (events, feed) = AsyncStream<Event<Item>>.makeStream()
         await withTaskGroup(of: Void.self) { group in
@@ -95,7 +95,7 @@ public enum DocumentSweep {
             /// 还没有回应的，各从什么时候开始等；等不及、当作读不出的
             var waiting: [Int: Duration] = [:], givenUp: Set<Int> = []
             /// 每一处最近一次有回应是什么时候；整个不回应的几处
-            var lastAnswers: [String: Duration] = [:], silent: Set<String> = []
+            var lastAnswers: [WorkspacePath: Duration] = [:], silent: Set<WorkspacePath> = []
             func giveUp(on index: Int) {
                 let path = ordered[index].path
                 waiting[index] = nil
@@ -105,7 +105,7 @@ public enum DocumentSweep {
             func giveUpOnSilentPlaces() {
                 guard let patience else { return }
                 for (index, start) in waiting {
-                    let place = WorkspacePath.location(of: ordered[index].path), answer = lastAnswers[place]
+                    let place = ordered[index].path.location, answer = lastAnswers[place]
                     guard timeAwake.elapsed - max(start, answer ?? start) >= patience else { continue }
                     // 开始等它以后，别的有回应的，只是这一篇卡住了
                     if answer.map({ $0 < start }) ?? true { silent.insert(place) }
@@ -118,7 +118,7 @@ public enum DocumentSweep {
                 while next < ordered.count, busy < concurrentReads, total < limit, !Task.isCancelled {
                     let index = next, source = ordered[index]
                     next += 1
-                    if source.text == nil, !silent.isEmpty, silent.contains(WorkspacePath.location(of: source.path)) {
+                    if source.text == nil, !silent.isEmpty, silent.contains(source.path.location) {
                         // 没有真的去读，不占位置
                         reading[index] = now - slowRead
                         giveUp(on: index)
@@ -158,7 +158,7 @@ public enum DocumentSweep {
                         publishNews()
                     case .answered(let index):
                         waiting[index] = nil
-                        lastAnswers[WorkspacePath.location(of: ordered[index].path)] = timeAwake.elapsed
+                        lastAnswers[ordered[index].path.location] = timeAwake.elapsed
                     // 等不及以后才读到的，不算了
                     case .looked(let index, _, isGivenUp: false) where givenUp.contains(index): break
                     case .looked(let index, let items, _):

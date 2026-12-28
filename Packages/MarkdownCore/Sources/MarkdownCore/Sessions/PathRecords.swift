@@ -5,56 +5,52 @@
 import Foundation
 
 /// 按路径给每篇文稿记一样东西：看到哪儿、显不显示行号。文稿改名、移动、删掉时怎么跟都写在这里，几张表是一套规则。
-/// 键不分 NFC、NFD，另外留着路径原来的写法，存盘按它存。
+/// 键不分 NFC、NFD，另外留着路径最近一次的写法，存盘按它存。
 struct PathRecords<Value> {
-    private var entries: [PathIdentity: (path: String, value: Value)] = [:]
+    private var entries: [WorkspacePath: (path: WorkspacePath, value: Value)] = [:]
 
-    init(_ saved: [String: Value] = [:]) {
+    init(_ saved: [WorkspacePath: Value] = [:]) {
         for (path, value) in saved { self[path] = value }
     }
 
     /// 存盘用的样子。
-    var byPath: [String: Value] {
-        var flat: [String: Value] = [:]
+    var byPath: [WorkspacePath: Value] {
+        var flat: [WorkspacePath: Value] = [:]
         flat.reserveCapacity(entries.count)
         for entry in entries.values { flat[entry.path] = entry.value }
         return flat
     }
 
-    subscript(path: String) -> Value? {
-        get { entries[Self.key(path)]?.value }
-        set { entries[Self.key(path)] = newValue.map { (path, $0) } }
+    subscript(path: WorkspacePath) -> Value? {
+        get { entries[path]?.value }
+        set { entries[path] = newValue.map { (path, $0) } }
     }
 
     /// 去掉这些路径的。返回有没有去掉什么。
-    mutating func remove(where isGone: (String) -> Bool) -> Bool {
+    mutating func remove(where isGone: (WorkspacePath) -> Bool) -> Bool {
         let count = entries.count
         entries = entries.filter { !isGone($0.value.path) }
         return entries.count != count
     }
 
     /// 只是大小写或 NFC 写法变了。
-    mutating func respell(_ old: String, as new: String) {
-        guard let entry = entries.removeValue(forKey: Self.key(old)) else { return }
-        entries[Self.key(new)] = (new, entry.value)
+    mutating func respell(_ old: WorkspacePath, as new: WorkspacePath) {
+        guard let entry = entries.removeValue(forKey: old) else { return }
+        entries[new] = (new, entry.value)
     }
 
     /// 改名、移动以后跟过去，文件夹里面的也跟着。返回有没有动过。
-    mutating func follow(_ mappings: [String: String]) -> Bool {
+    mutating func follow(_ mappings: [WorkspacePath: WorkspacePath]) -> Bool {
         let count = entries.count
         let moved = entries.values
-            .compactMap { entry in WorkspacePathMigration.rewritten(entry.path, using: mappings).map { (entry, $0) } }
+            .compactMap { entry in entry.path.rewritten(using: mappings).map { (entry, $0) } }
             .sorted { $0.0.path < $1.0.path }
         // 先全部腾出来再放：一批里可能互相顶替
-        for (entry, _) in moved { entries.removeValue(forKey: Self.key(entry.path)) }
+        for (entry, _) in moved { entries.removeValue(forKey: entry.path) }
         // 真的替换掉一篇时，那一篇的先清过了。还留在新路径上的，是以前在别处删掉、移走的同名文稿的，不能算到搬来的这一篇头上
-        let targets = Set(mappings.values.map(Self.key))
-        entries = entries.filter { _, entry in
-            !([entry.path] + WorkspacePath.ancestors(of: entry.path)).contains { targets.contains(Self.key($0)) }
-        }
-        for (entry, target) in moved { entries[Self.key(target)] = (target, entry.value) }
+        let targets = Set(mappings.values)
+        entries = entries.filter { path, _ in !([path] + path.ancestors).contains(where: targets.contains) }
+        for (entry, target) in moved { entries[target] = (target, entry.value) }
         return !moved.isEmpty || entries.count != count
     }
-
-    private static func key(_ path: String) -> PathIdentity { PathIdentity(path, caseSensitive: true) }
 }

@@ -100,7 +100,7 @@ final class BlockedFileOperationTests: XCTestCase {
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         try Data("外部的原文。\n".utf8).write(to: outside.appending(path: "外.md"))
         let workspace = try await store.mountExternalFolder(url: outside)
-        let doc = "\(workspace.name)/外.md"
+        let doc: WorkspacePath = "\(workspace.path)/外.md"
         try await waitUntil { store.isFile(doc) }
 
         // 外部文件夹里的这一篇有冲突没处理（本机没有改动）
@@ -109,7 +109,7 @@ final class BlockedFileOperationTests: XCTestCase {
         session.hasExternalConflict = true
 
         let entries: [(title: String, run: () -> Void)] = [
-            ("无法移除工作区", { win.removeWorkspace(named: workspace.name) }),
+            ("无法移除工作区", { win.removeWorkspace(at: workspace.path) }),
             ("复制失败", { win.duplicate(path: doc) }),
             ("拷贝失败", { win.copyFileTreeItem(doc) }),
             ("无法共享", { win.shareFileTreeItem(doc) }),
@@ -131,7 +131,7 @@ final class BlockedFileOperationTests: XCTestCase {
             win.pendingErrorAlert = nil
         }
         XCTAssertFalse(session.isClosed)
-        XCTAssertNotNil(store.workspace(named: workspace.name), "外部文件夹没有移除")
+        XCTAssertNotNil(store.workspace(at: workspace.path), "外部文件夹没有移除")
         XCTAssertTrue(store.isFile(doc), "文稿没有挪走")
     }
 
@@ -537,7 +537,7 @@ final class BlockedFileOperationTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     /// 本机有没存的字时，别处存了不一样的内容：进入冲突（本机有改动）。
     private func makeConflict(_ session: DocumentSession, localText: String) async throws {
@@ -600,8 +600,8 @@ extension BlockedFileOperationTests {
         let app = try makeTwoWindowApp()
         let win = app.first
         // 原件放在目标目录外。协调整个父目录会连同原件一起暂停编辑。
-        let path = "慢存.md"
-        try Data("原文\n".utf8).write(to: app.store.documentsDirectoryURL.appending(path: path))
+        let path: WorkspacePath = "慢存.md"
+        try Data("原文\n".utf8).write(to: app.store.documentsDirectoryURL.appending(path: path.inner))
         await app.store.rescanAllWorkspacesAsync()
         win.openFile(path)
         let draft = try await loadedSession(path, in: win)

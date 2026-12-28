@@ -33,36 +33,36 @@ extension WindowModel {
             raw,
             currentDocument: currentDocument,
             lastOpenedFolder: lastOpenedFolder,
-            workspaceNames: store.workspaces.map(\.name),
+            roots: store.workspaces.map(\.path),
             documents: store.files,
             folders: store.folders,
             settings: settingsMap
         )
     }
 
-    func suggestedNewDocumentPath(from raw: String) -> String? {
+    func suggestedNewDocumentPath(from raw: String) -> WorkspacePath? {
         PathResolver.suggestedNewDocumentPath(
             from: raw,
             currentDocument: currentDocument,
             defaultWorkspace: defaultWorkspace,
-            workspaceNames: store.workspaces.map(\.name),
+            roots: store.workspaces.map(\.path),
             documents: store.files,
             folders: store.folders
         )
     }
 
     /// 文件名、路径对得上的文稿。开头写了哪一处的只找那一处，只写了开头的列出那一处的全部。
-    func searchFiles(_ query: String) -> [String] {
+    func searchFiles(_ query: String) -> [WorkspacePath] {
         let input = AddressInput(query)
-        let files: [String]
+        let files: [WorkspacePath]
         switch input.place {
-        case .files(let scope)?: files = store.allFilesSorted.filter { WorkspacePath.displayScope(of: $0) == scope }
+        case .files(let scope)?: files = store.allFilesSorted.filter { $0.scope == scope }
         case .settings?: return []
         case nil:
             guard !input.path.isEmpty else { return [] }
             files = store.allFilesSorted
         }
-        return PathResolver.ranked(files, matching: input.path, name: WorkspacePath.name(of:), path: WorkspacePath.stripScopePrefix)
+        return PathResolver.ranked(files, matching: input.path, name: \.name, path: \.inner)
     }
 
     /// 写了`Settings://`才找设置（作者定），没写的为 nil。

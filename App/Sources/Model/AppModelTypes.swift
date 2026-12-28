@@ -99,8 +99,8 @@ enum QuickOpenMode: Equatable, Hashable, Sendable {
 
 struct UpLevel: Identifiable {
     let title: String
-    let folder: String
-    var id: String { folder }
+    let folder: WorkspacePath
+    var id: WorkspacePath { folder }
 }
 
 struct TabKind {
@@ -112,7 +112,7 @@ typealias TextHit = TextSearch.Hit
 
 struct RenameRequest: Identifiable {
     let id = UUID()
-    let path: String
+    let path: WorkspacePath
     /// 问的是磁盘上的哪一个。读不出标识的（有的提供器不给）为 nil，只认路径。
     var target: DeleteTarget?
 }
@@ -121,22 +121,22 @@ struct RenameRequest: Identifiable {
 struct RemoveWorkspaceRequest: Identifiable {
     let id = UUID()
     let workspaceID: UUID
-    let name: String
+    let path: WorkspacePath
 }
 
 struct MoveRequest: Identifiable, Equatable {
     let id = UUID()
-    let paths: [String]
+    let paths: [WorkspacePath]
 }
 
 struct PendingMoveConflict: Identifiable, Equatable {
     let id = UUID()
     let conflict: MoveConflict
-    let remainingPaths: [String]
+    let remainingPaths: [WorkspacePath]
     /// 是拷贝过来（在此处粘贴拷贝的项目）而不是移动
     var isCopy = false
     /// 每一项各自核对，不能把第一项的同意用于后来才出现的同名文件。
-    var replacementIdentities: [String: ImportDiskIdentity] = [:]
+    var replacementIdentities: [WorkspacePath: ImportDiskIdentity] = [:]
 }
 
 extension PendingMoveConflict {
@@ -151,14 +151,14 @@ extension PendingMoveConflict {
 struct FileClipboardItem: Equatable, Sendable {
     enum Operation: Sendable { case copy, cut }
     let operation: Operation
-    let path: String
+    let path: WorkspacePath
 }
 
 struct PendingDeleteRequest: Identifiable, Equatable {
     let id = UUID()
-    let paths: [String]
+    let paths: [WorkspacePath]
     let isPermanentFallback: Bool
-    let targets: [String: DeleteTarget]
+    let targets: [WorkspacePath: DeleteTarget]
     /// 删的是一整个根文件夹，问法不一样。
     var isRootFolder = false
 
@@ -190,22 +190,18 @@ struct CreateItemRequest: Identifiable, Equatable {
     var names = FolderNames()
 
     var targetsICloud: Bool {
-        switch destination {
-        case .iCloudDocumentsRoot, .iCloudBuiltIn: true
-        case .folder(let path): WorkspacePath.isICloudContainerPath(path)
-        case .appDocumentsRoot, .builtIn: false
-        }
+        destination.container.isInICloud
     }
 }
 
 struct PendingMissingLink: Identifiable, Equatable {
     let id = UUID()
     let rawLink: String
-    /// 写着它的文稿，和它指着的文件、文件夹。都是逻辑路径。
-    var source = "", target = ""
-    let suggestedPath: String?
+    /// 写着它的文稿，和它指着的文件、文件夹。只是写法不对的（`correction`）不用记。
+    var source = WorkspacePath(.local), target = WorkspacePath(.local)
+    let suggestedPath: WorkspacePath?
     /// 精确路径不存在，但工作区里有仅大小写不同的现有文稿或文件夹。
-    var caseMismatchPath: String? = nil
+    var caseMismatchPath: WorkspacePath? = nil
     /// 斟酌自己的地址写得不对，应该写成这个链接：开头写错了，设置各级的名字只差大小写。
     var correction: String? = nil
     /// 链接自己说了怎么打开。没说的照设置
@@ -215,7 +211,7 @@ struct PendingMissingLink: Identifiable, Equatable {
     var names = FolderNames()
 
     var targetsICloud: Bool {
-        (suggestedPath ?? caseMismatchPath).map(WorkspacePath.isICloudContainerPath) == true
+        (suggestedPath ?? caseMismatchPath)?.isInICloud == true
     }
 
     /// 给用户看的写法。预览交过来的是百分号编码的，中文会变成一长串 `%E6…`。
@@ -228,7 +224,7 @@ struct PendingUnsavedClose: Identifiable {
     typealias Reason = UnsavedCloseReason
 
     let id = UUID()
-    let path: String
+    let path: WorkspacePath
     let sessionID: SessionID
     let mutationRevision: Int
     let tabIDs: Set<UUID>
@@ -242,7 +238,7 @@ struct PendingUnsavedClose: Identifiable {
 
 /// 打开文稿的等待只跨一次导航，不能把同名新文件当成用户点过的那一篇。
 struct NavigationDestination {
-    let path: String
+    let path: WorkspacePath
     let url: URL
     let identity: ImportDiskIdentity
     let cloudGeneration: UUID?
@@ -251,7 +247,7 @@ struct NavigationDestination {
 /// 弹窗出现后，文稿可能已经换了位置或被另一篇同名文稿取代。名称可变，身份与批准的版本不变。
 struct PendingDocumentAction: Identifiable {
     let id = UUID()
-    var path: String
+    var path: WorkspacePath
     let sessionID: SessionID
     let revision: Int
     /// 转UTF-8：用户核对的是哪一份字（`textRevision`）。原件在别处换了会重新载入，编辑版本不变，只有它变。
@@ -291,7 +287,7 @@ struct PendingErrorAlert: Identifiable, Equatable {
     let message: String
     /// 文件操作被打开着的文稿挡下时，挡住它的那一篇（`FileOperationBlocked.unsaved`）：提示框上多一个「打开文稿」
     /// （`WindowModel.openBlockingDocument`，修复重构计划 3E-6 第 2 件），按会话找。
-    var blockingDocument: String? = nil
+    var blockingDocument: WorkspacePath? = nil
     var blockingSessionID: SessionID? = nil
 
     /// 和这一条说的是同一件事。
@@ -381,17 +377,17 @@ enum AppVersion {
 }
 
 enum ActiveSheet: Identifiable, Equatable {
-    case outline(String)
-    case stats(String)
+    case outline(WorkspacePath)
+    case stats(WorkspacePath)
     /// 一篇文稿里的断链，和引用它的文稿；图片、附件只有后一样。`tab` 是在哪一页上打开的，从文件列表里打开的为空。
-    case links(String, tab: UUID?)
+    case links(WorkspacePath, tab: UUID?)
     case movePicker(MoveRequest)
 
     var id: String {
         switch self {
-        case .outline(let p): return "outline:\(p)"
-        case .stats(let p): return "stats:\(p)"
-        case .links(let p, _): return "links:\(p)"
+        case .outline(let path): return "outline:\(path.address)"
+        case .stats(let path): return "stats:\(path.address)"
+        case .links(let path, _): return "links:\(path.address)"
         case .movePicker(let req): return "move:\(req.id.uuidString)"
         }
     }

@@ -558,7 +558,7 @@ extension FileCoordinationIntegrationTests {
                 throw CocoaError(.userCancelled)
             }
         })
-        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "要删的")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "要删的")
         let result = try await store.trashOrDelete(paths: [path])
         XCTAssertFalse(isStuck.value, "外面又包了一层协调，和系统自己的互相等")
         XCTAssertEqual(result.deletedPaths, [path])

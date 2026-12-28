@@ -249,14 +249,14 @@ final class FileCoordinationTests: XCTestCase {
         let release = DispatchSemaphore(value: 0), held = Counter()
         let stuck = (0..<100).map { _ in
             Task {
-                try await FileCoordination.coordinate([.reading(file)], lane: "External:停住的") { _ in
+                try await FileCoordination.coordinate([.reading(file)], lane: "External://停住的") { _ in
                     held.add()
                     _ = release.wait(timeout: .now() + 15)
                 }
             }
         }
         for _ in 0..<300 where held.value < 8 { try await Task.sleep(for: .milliseconds(10)) }
-        for (access, lane) in [(.writing(other), nil), (.reading(other), "iCloud://"), (.reading(other), "External:好的")] as [(FileCoordination.Access, String?)] {
+        for (access, lane) in [(.writing(other), nil), (.reading(other), "iCloud://"), (.reading(other), "External://好的")] as [(FileCoordination.Access, String?)] {
             let task = Task { (try? await FileCoordination.coordinate([access], lane: lane) { _ in true }) ?? false }
             let isDone = await task.value(atMost: .seconds(3))
             XCTAssertEqual(isDone, true, lane ?? "保存、新建")

@@ -763,6 +763,11 @@ const addresses = [
   // 照网址拆主机名的话，开头的 @、整个括着的方括号会丢掉，指到别的文件夹去
   ['[甲](iCloud://@收件箱/甲.md)', 'iCloud://@收件箱/甲.md'],
   ['<Local://[归档]/甲.md>', 'Local://[归档]/甲.md'],
+  // 名字里有冒号的相对地址也一样
+  ['[甲](12:@张三.md)', '12:@张三.md'],
+  ['[甲](12:[草稿]/甲.md)', '12:[草稿]/甲.md'],
+  ['[甲](2026-12-27T12:12.md#一)', '2026-12-27T12:12.md#一'],
+  ['![图](12:30.png)', '12:30.png'],
   // 两头的空白去掉，和相对地址一样
   ['[甲](iCloud://笔记/甲.md\u3000)', 'iCloud://笔记/甲.md'],
   ['[甲](< iCloud://@收件箱/甲.md >)', 'iCloud://@收件箱/甲.md'],
@@ -773,7 +778,7 @@ const addresses = [
   ['<svg><a xlink:href="Settings://附件"><text>x</text></a></svg>', null],
   ['[别的 App](obsidian://open)', null],
   ['[少了斜杠](iCloud:/笔记/甲.md)', 'iCloud:/笔记/甲.md'],
-  ['[内部的写法](iCloud:笔记/甲.md)', 'iCloud:笔记/甲.md'],
+  ['[没有斜杠](iCloud:笔记/甲.md)', 'iCloud:笔记/甲.md'],
   ['![图](iCloud:笔记/图.png)', null],
   ['<a href="i Cloud://笔记/甲.md">有空格</a>', null],
   ['[像的](iCloudx://笔记/甲.md)', null],

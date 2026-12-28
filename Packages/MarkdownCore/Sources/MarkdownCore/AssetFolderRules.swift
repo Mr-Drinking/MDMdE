@@ -31,7 +31,7 @@ public struct AssetFolderSetting: Codable, Equatable, Sendable {
 public enum AssetFolderRules {
     public static let defaultFolderName = "assets"
 
-    /// 检查用户填的文件夹名，返回 NFC 规范化并去掉首尾空白后的名字。空的、带「/」「:」、控制符或换行的不行
+    /// 检查用户填的文件夹名，返回 NFC 规范化并去掉首尾空白后的名字。空的、带「/」、控制符或换行的不行
     /// （零宽连接符这类格式字符可以，见 `FileNameCollisionRules.isDisallowedControlScalar`）；
     /// 以「.」开头的也不行：文件面板不显示点开头的文件夹，用户会找不到自己的附件。
     /// 若用于根目录散文件（`forbiddingReservedRootNames == true`），额外禁止与系统保留目录（`Inbox`）撞名。
@@ -43,7 +43,6 @@ public enum AssetFolderRules {
         guard !name.isEmpty,
               !WorkspacePath.isDotName(name),
               !name.hasScalar("/"),
-              !name.hasScalar(":"),
               !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
         else { return nil }
         if forbiddingReservedRootNames && !FileTreeCreateRules.isValidAppRootFolderName(name) {
@@ -55,12 +54,12 @@ public enum AssetFolderRules {
     /// 选附件文件夹并保留磁盘上已有目录的真实大小写（如设置 `assets` 命中已有的 `Assets`）。
     /// 没有任何已有目录时返回配置的 `preferredName` 并标 `needsCreate = true`。
     public static func chooseFolder(
-        documentPath: String,
+        documentPath: WorkspacePath,
         placement: AssetPlacement,
         preferredName: String,
         existingFolderName: (_ levelsUp: Int) -> String?
     ) -> (levelsUp: Int, folderName: String, needsCreate: Bool) {
-        let top = max(WorkspacePath.components(of: documentPath).count - 2, 0)
+        let top = max(documentPath.names.count - 2, 0)
         let order = placement == .nearest ? Array(0...top) : Array((0...top).reversed())
         for level in order {
             if let existing = existingFolderName(level) {
@@ -72,6 +71,6 @@ public enum AssetFolderRules {
 
     /// 插进文稿的相对链接：往上几级就加几个 `../`。
     public static func linkPath(levelsUp: Int, folderName: String, fileName: String) -> String {
-        LinkAddress.encoded(String(repeating: "../", count: max(levelsUp, 0)) + folderName + "/" + fileName)
+        LinkAddress.relative(Array(repeating: "..", count: max(levelsUp, 0)) + [folderName, fileName])
     }
 }

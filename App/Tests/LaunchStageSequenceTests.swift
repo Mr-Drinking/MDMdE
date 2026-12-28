@@ -30,7 +30,7 @@ final class LaunchStageSequenceTests: XCTestCase {
 @MainActor
 private final class LaunchRun {
     private enum Part: CaseIterable { case local, cloud, papers, drive }
-    private struct Item { let path: String; let part: Part; let url: URL; var isGone = false; var draft: String? }
+    private struct Item { let path: WorkspacePath; let part: Part; let url: URL; var isGone = false; var draft: String? }
 
     private(set) var log: [String] = []
     private var random: SplitMix
@@ -47,10 +47,10 @@ private final class LaunchRun {
     /// 启动时盘没插着：等重新授权的时候，没存的字按 R3 的规则恢复成只读页，盘插上以后也不接回去，可以另存副本。
     private var unpluggedAtLaunch: Set<Part> = []
     /// 冻结的时候还记着的、其实已经没有了的云端文稿：同一账号接回来不清，要一直留到下次启动。
-    private var keptByFreeze: Set<String> = []
+    private var keptByFreeze: Set<WorkspacePath> = []
 
-    private var tabs: [UUID: String] = [:]
-    private var closed: Set<String> = []
+    private var tabs: [UUID: WorkspacePath] = [:]
+    private var closed: Set<WorkspacePath> = []
     private var edits = 0
 
     init(seed: UInt64) throws {
@@ -61,12 +61,12 @@ private final class LaunchRun {
             .local: env.documents.appending(path: "斟酌笔记"), .cloud: env.cloudDocuments,
             .papers: try env.makeFolder("外面/资料", [:]), .drive: try env.makeFolder("外面/盘", [:]),
         ]
-        for (part, prefix) in [(Part.local, "斟酌笔记/"), (.cloud, "iCloud:"), (.papers, "External:资料/"), (.drive, "External:盘/")] {
+        for (part, prefix) in [(Part.local, "斟酌笔记/"), (.cloud, "iCloud://"), (.papers, "External://资料/"), (.drive, "External://盘/")] {
             // 连同「本机.md」一共十二篇：最近项目只留十二条，再多就是挤掉的
             for name in part == .local ? ["甲.md", "乙.md"] : ["甲.md", "乙.md", "丙.md"] {
                 let url = folders[part]!.appending(path: name)
                 try Data("# \(name)\n".utf8).write(to: url)
-                items.append(Item(path: prefix + name, part: part, url: url))
+                items.append(Item(path: "\(prefix)\(name)", part: part, url: url))
             }
         }
     }
@@ -109,7 +109,7 @@ private final class LaunchRun {
     private func firstRun() async throws -> String? {
         env.defaults.set(true, forKey: ICloudSyncService.userEnabledDefaultsKey)
         var app: LaunchedApp! = LaunchedApp(env, cloud: gate)
-        guard await wait({ app.store.isFile("iCloud:甲.md") }) else { return "第一次运行接不上iCloud" }
+        guard await wait({ app.store.isFile("iCloud://甲.md") }) else { return "第一次运行接不上iCloud" }
         for part in [Part.papers, .drive] {
             app.window.revealTarget = nil
             app.window.mountFolder(url: folders[part]!, replacingWorkspaceID: nil)
@@ -120,13 +120,13 @@ private final class LaunchRun {
             app.window.openFile(path, inNewTab: true)
             if chance(40) { app.window.toggleFavorite(path) }
             if chance(35), let session = app.window.documentSession(for: path) {
-                guard await wait({ session.isLoaded && session.canEdit }) else { return "第一次运行打不开\(path)" }
-                items[index].draft = "\(path)没存的字"
+                guard await wait({ session.isLoaded && session.canEdit }) else { return "第一次运行打不开\(path.address)" }
+                items[index].draft = "\(path.address)没存的字"
                 session.applyExternalBatchReplacement(items[index].draft!)
                 _ = await session.backUpNow()?.value
             } else if chance(30), let tab = app.window.tabs.first(where: { $0.documentPath == path })?.id {
                 app.window.closeTab(tab)
-                guard await wait({ app.window.recentlyClosed.contains { $0.documentPath == path } }) else { return "第一次运行关不掉\(path)" }
+                guard await wait({ app.window.recentlyClosed.contains { $0.documentPath == path } }) else { return "第一次运行关不掉\(path.address)" }
             }
         }
         app.window.saveTabs()
@@ -147,8 +147,8 @@ private final class LaunchRun {
         return nil
     }
 
-    private var recent: Set<String> = []
-    private var favorites: Set<String> = []
+    private var recent: Set<WorkspacePath> = []
+    private var favorites: Set<WorkspacePath> = []
 
     private func breakDown(_ part: Part, atLaunch: Bool = false) throws {
         let folder = folders[part]!
@@ -232,32 +232,32 @@ private final class LaunchRun {
             // 等重新授权的弹出选择器
             guard app.window.currentDocument == path || app.window.toastMessage != nil || app.shared.sessions.isBusy(path)
                 || app.store.workspaceNeedsReauth(forPath: path) else {
-                throw Broken(text: "点了最近项目 \(path) 没有反应")
+                throw Broken(text: "点了最近项目 \(path.address) 没有反应")
             }
-            return "点最近项目 \(path)：\(app.window.toastMessage ?? "开了")"
+            return "点最近项目 \(path.address)：\(app.window.toastMessage ?? "开了")"
         case 85..<92:
             guard let tab = pick(app.window.recentlyClosed), let path = tab.documentPath else { return nil }
             let known = items.first { $0.path == path }
             app.window.reopenClosedTab(tab.id)
             guard !app.window.recentlyClosed.contains(where: { $0.id == tab.id }) else {
-                if app.store.stage(ofPath: path) == .complete, !app.store.workspaceNeedsReauth(forPath: path) { throw Broken(text: "\(path) 那一份齐了，却重新打不开") }
-                return "重新打开 \(path)，先等着"
+                if app.store.stage(ofPath: path) == .complete, !app.store.workspaceNeedsReauth(forPath: path) { throw Broken(text: "\(path.address) 那一份齐了，却重新打不开") }
+                return "重新打开 \(path.address)，先等着"
             }
             closed.remove(path)
             keptByFreeze.remove(path)
-            guard app.window.currentDocument == path || known?.isGone == true else { throw Broken(text: "重新打开 \(path) 却没开成") }
-            return "重新打开 \(path)"
+            guard app.window.currentDocument == path || known?.isGone == true else { throw Broken(text: "重新打开 \(path.address) 却没开成") }
+            return "重新打开 \(path.address)"
         default:
             // 不变量 2：别处不管怎样，本机的照常
             edits += 1
-            let path = "斟酌笔记/本机.md", text = "改\(edits)"
+            let path: WorkspacePath = "斟酌笔记/本机.md", text = "改\(edits)"
             app.window.openFile(path, inNewTab: true)
             guard app.window.currentDocument == path, await wait({ self.app.window.documentSession(for: path)?.canEdit == true }),
                   let session = app.window.documentSession(for: path), await wait({ session.isLoaded })
             else { throw Broken(text: "本机的文稿打不开") }
             session.applyExternalBatchReplacement(text)
             guard await session.flushSaveIfNeeded(),
-                  try String(contentsOf: env.documents.appending(path: path), encoding: .utf8) == text + "\n"
+                  try String(contentsOf: env.documents.appending(path: path.inner), encoding: .utf8) == text + "\n"
             else { throw Broken(text: "本机的文稿存不进") }
             return "改了本机的文稿"
         }
@@ -269,24 +269,24 @@ private final class LaunchRun {
 
     // MARK: 核对
 
-    private func isRecorded(_ path: String) -> Bool {
+    private func isRecorded(_ path: WorkspacePath) -> Bool {
         app.shared.recent.contains(path) || app.window.recentlyClosed.contains { $0.documentPath == path } || app.window.tabs.contains { $0.documentPath == path }
     }
 
     private func check() -> String? {
-        for path in keptByFreeze where !isRecorded(path) { return "同一账号接回来，却清掉了 \(path)" }
+        for path in keptByFreeze where !isRecorded(path) { return "同一账号接回来，却清掉了 \(path.address)" }
         if Set(app.shared.favorites) != favorites { return "收藏变了：\(favorites.symmetricDifference(app.shared.favorites))" }
         for item in items {
             // 真没有了的，它那一份有过结果才可以去掉
             let mayBeDropped = item.isGone && !unresolved.contains(item.part)
-            if recent.contains(item.path), !mayBeDropped, !app.shared.recent.contains(item.path) { return "最近项目少了 \(item.path)" }
+            if recent.contains(item.path), !mayBeDropped, !app.shared.recent.contains(item.path) { return "最近项目少了 \(item.path.address)" }
             if closed.contains(item.path), !mayBeDropped, !app.window.recentlyClosed.contains(where: { $0.documentPath == item.path }) {
-                return "最近关闭少了 \(item.path)"
+                return "最近关闭少了 \(item.path.address)"
             }
             for (id, path) in tabs where path == item.path && !mayBeDropped {
-                if app.window.tabs.first(where: { $0.id == id })?.documentPath != path { return "标签页少了 \(path)" }
+                if app.window.tabs.first(where: { $0.id == id })?.documentPath != path { return "标签页少了 \(path.address)" }
             }
-            if let draft = item.draft, !isKept(draft, of: item) { return "没存的字丢了：\(item.path)" }
+            if let draft = item.draft, !isKept(draft, of: item) { return "没存的字丢了：\(item.path.address)" }
         }
         return nil
     }
@@ -321,15 +321,15 @@ private final class LaunchRun {
         }
         if let problem = check() { return "都好了以后：\(problem)" }
         for item in items where item.isGone && !keptByFreeze.contains(item.path) {
-            if app.shared.recent.contains(item.path) { return "没有了的还在最近项目里：\(item.path)" }
-            if app.window.recentlyClosed.contains(where: { $0.documentPath == item.path }) { return "没有了的还在最近关闭里：\(item.path)" }
-            if app.window.tabs.contains(where: { $0.documentPath == item.path }) { return "没有了的还开着：\(item.path)" }
+            if app.shared.recent.contains(item.path) { return "没有了的还在最近项目里：\(item.path.address)" }
+            if app.window.recentlyClosed.contains(where: { $0.documentPath == item.path }) { return "没有了的还在最近关闭里：\(item.path.address)" }
+            if app.window.tabs.contains(where: { $0.documentPath == item.path }) { return "没有了的还开着：\(item.path.address)" }
         }
         // 还在的，最近关闭里的都开得回来
         for tab in app.window.recentlyClosed {
             guard let path = tab.documentPath, app.store.isFile(path) else { continue }
             app.window.reopenClosedTab(tab.id)
-            guard app.window.currentDocument == path else { return "都好了，\(path) 却重新打不开：\(app.window.toastMessage ?? "没有提示")" }
+            guard app.window.currentDocument == path else { return "都好了，\(path.address) 却重新打不开：\(app.window.toastMessage ?? "没有提示")" }
         }
         for item in items where !item.isGone {
             let pages = app.window.tabs.filter { $0.documentPath == item.path }
@@ -337,15 +337,15 @@ private final class LaunchRun {
             guard let tab = pages.first(where: { item.draft != nil && app.window.existingSession(for: $0)?.currentText == item.draft }) ?? pages.first
             else { continue }
             guard await wait({ self.app.window.documentSession(for: item.path, tabID: tab.id)?.isLoaded == true }),
-                  let session = app.window.existingSession(for: tab) else { return "打不开 \(item.path)" }
+                  let session = app.window.existingSession(for: tab) else { return "打不开 \(item.path.address)" }
             guard let draft = item.draft else { continue }
-            guard session.currentText == draft else { return "\(item.path) 不是没存的那份：\(session.currentText)" }
+            guard session.currentText == draft else { return "\(item.path.address) 不是没存的那份：\(session.currentText)" }
             if unpluggedAtLaunch.contains(item.part), session.isDetached { continue }
             guard !session.isDetached, !session.hasExternalConflict, await wait({ session.canEdit }) else {
-                return "\(item.path) 接不着写：断开\(session.isDetached) 冲突\(session.hasExternalConflict) 冻结\(session.isFrozen)"
+                return "\(item.path.address) 接不着写：断开\(session.isDetached) 冲突\(session.hasExternalConflict) 冻结\(session.isFrozen)"
             }
             guard await session.flushSaveIfNeeded(), try String(contentsOf: item.url, encoding: .utf8) == draft + "\n" else {
-                return "\(item.path) 存不进"
+                return "\(item.path.address) 存不进"
             }
         }
         if !env.ledger.violations.isEmpty { return "访问没配对：\(env.ledger.violations)" }

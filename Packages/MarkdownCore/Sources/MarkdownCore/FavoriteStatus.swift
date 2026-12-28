@@ -25,7 +25,7 @@ public enum FavoriteStatus: Equatable, Sendable {
 
     /// - Parameters:
     ///   - exists: 文件索引里有这个文件或文件夹。
-    ///   - isInICloud: 在专属 iCloud 容器里（逻辑路径带 `iCloud:`）。
+    ///   - isInICloud: 在专属 iCloud 容器里。
     ///   - stage: 它所在的那一份齐不齐。
     public static func evaluate(exists: Bool, isInICloud: Bool, stage: DataStage) -> FavoriteStatus {
         guard isInICloud else { return exists || !stage.isConclusive ? .available : .missing }

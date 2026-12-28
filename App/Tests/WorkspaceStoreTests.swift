@@ -15,8 +15,8 @@ final class WorkspaceStoreTests: XCTestCase {
             XCTAssertFalse(Thread.isMainThread)
             throw CocoaError(.featureUnsupported)
         })
-        let path = root.lastPathComponent + "/同名.md"
-        let dest = root.lastPathComponent + "/目标"
+        let folder = WorkspacePath(.local, [root.lastPathComponent])
+        let path = folder.appending("同名.md"), dest = folder.appending("目标")
         for copy in [true, false] {
             do {
                 if copy {
@@ -33,7 +33,7 @@ final class WorkspaceStoreTests: XCTestCase {
         }
         let result = try await store.copy(paths: [path], toFolder: dest, conflictPolicy: .keepBoth)
         XCTAssertTrue(result.replacedPaths.isEmpty)
-        XCTAssertEqual(result.mapping[path], dest + "/同名 2.md")
+        XCTAssertEqual(result.mapping[path], dest.appending("同名 2.md"))
     }
 
     func testSuccessfulMoveKeepsTrashedOriginalAndUpdatesPaths() async throws {
@@ -43,9 +43,9 @@ final class WorkspaceStoreTests: XCTestCase {
             try FileManager.default.moveItem(at: url, to: trashed)
         })
         let pool = DocumentSessionPool()
-        let dest = root.lastPathComponent + "/目标"
-        let path = root.lastPathComponent + "/同名.md"
-        let existing = dest + "/同名.md"
+        let folder = WorkspacePath(.local, [root.lastPathComponent])
+        let dest = folder.appending("目标"), path = folder.appending("同名.md")
+        let existing = dest.appending("同名.md")
         let result = try await pool.withClosedDocuments(at: [path, existing]) {
             XCTAssertTrue(pool.isBusy(existing))
             return try await store.move(paths: [path], toFolder: dest, conflictPolicy: .replace)
@@ -67,15 +67,15 @@ final class WorkspaceStoreTests: XCTestCase {
             // 原件已移走之后，来源被其他进程改名。
             try FileManager.default.moveItem(at: source, to: root.appending(path: "改名.md"))
         })
-        let dest = root.lastPathComponent + "/目标"
+        let folder = WorkspacePath(.local, [root.lastPathComponent]), dest = folder.appending("目标")
         do {
-            _ = try await store.copy(paths: [root.lastPathComponent + "/同名.md"], toFolder: dest, conflictPolicy: .replace)
+            _ = try await store.copy(paths: [folder.appending("同名.md")], toFolder: dest, conflictPolicy: .replace)
             XCTFail("来源已经不在原处，拷贝应该失败")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("已移到“最近删除”"))
         }
         XCTAssertEqual(try String(contentsOf: trashed, encoding: .utf8), "旧稿")
-        XCTAssertFalse(store.isFile(dest + "/同名.md"))
+        XCTAssertFalse(store.isFile(dest.appending("同名.md")))
     }
 
     func testFailedReplacementReturnsItemsAlreadyMoved() async throws {
@@ -83,28 +83,27 @@ final class WorkspaceStoreTests: XCTestCase {
         let first = root.appending(path: "甲.md")
         try Data("甲".utf8).write(to: first)
         let store = WorkspaceStore(trashItem: { _ in throw CocoaError(.featureUnsupported) })
-        let dest = root.lastPathComponent + "/目标"
-        let firstPath = root.lastPathComponent + "/甲.md"
-        let conflictPath = root.lastPathComponent + "/同名.md"
+        let folder = WorkspacePath(.local, [root.lastPathComponent]), dest = folder.appending("目标")
+        let firstPath = folder.appending("甲.md"), conflictPath = folder.appending("同名.md")
         do {
             _ = try await store.move(paths: [firstPath, conflictPath], toFolder: dest, conflictPolicy: .replace)
             XCTFail("第二项移不进最近删除，整批应该报错")
         } catch let error as PartialFileOperationError<MoveResult> {
             // 第一项已经移过去，界面要靠这份结果改标签页路径
-            XCTAssertEqual(error.completed.mapping, [firstPath: dest + "/甲.md"])
+            XCTAssertEqual(error.completed.mapping, [firstPath: dest.appending("甲.md")])
             XCTAssertTrue(error.completed.replacedPaths.isEmpty)
             XCTAssertTrue(error.localizedDescription.contains("已停止替换"))
         }
-        XCTAssertTrue(store.isFile(dest + "/甲.md"))
+        XCTAssertTrue(store.isFile(dest.appending("甲.md")))
         XCTAssertFalse(store.isFile(firstPath))
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "旧稿")
     }
 
     func testFileOperationOnBusyPathReportsInsteadOfDoingNothing() async throws {
         let pool = DocumentSessionPool()
-        let folder = "工作区/文件夹"
+        let folder: WorkspacePath = "工作区/文件夹"
         try await pool.withClosedDocuments(at: [folder]) {
-            for path in [folder + "/甲.md", "工作区"] {
+            for path in [folder.appending("甲.md"), "工作区"] {
                 do {
                     try await pool.withClosedDocuments(at: [path]) { XCTFail("正在处理的路径不能再开始另一项操作") }
                     XCTFail("应该报「正在进行另一项文件操作」")
@@ -123,7 +122,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let target = root.appending(path: "原稿.md")
         try Data("原稿".utf8).write(to: target)
         let store = WorkspaceStore(trashItem: { _ in throw CocoaError(.featureUnsupported) })
-        let paths = [root.lastPathComponent]
+        let paths = [WorkspacePath(.local, [root.lastPathComponent])]
         let pending = try await store.trashOrDelete(paths: paths)
         XCTAssertTrue(pending.deletedPaths.isEmpty)
         XCTAssertEqual(pending.needsPermanentConfirmation, paths)
@@ -147,9 +146,9 @@ final class WorkspaceStoreTests: XCTestCase {
         }
 
         let createdFolder = try await store.createFolder(at: .appDocumentsRoot, named: folderName)
-        XCTAssertEqual(createdFolder, folderName)
+        XCTAssertEqual(createdFolder, WorkspacePath(.local, [folderName]))
         XCTAssertTrue(FileManager.default.fileExists(atPath: expectedFolderURL.path))
-        XCTAssertEqual(store.workspace(named: folderName)?.origin, .appDocumentsFolder)
+        XCTAssertEqual(store.workspace(at: createdFolder)?.origin, .appDocumentsFolder)
 
         let createdDoc = try await store.createDocument(at: .appDocumentsRoot, named: fileStem)
         XCTAssertEqual(createdDoc, "\(fileStem).md")
@@ -209,18 +208,18 @@ final class WorkspaceStoreTests: XCTestCase {
         let original = external.appending(path: "笔记.md")
         try Data("外部原件\n".utf8).write(to: original)
         let mounted = try await store.mountExternalFolder(url: external)
-        XCTAssertEqual(mounted.name, WorkspacePath.externalLogicalRoot(forFolderName: "项目"))
-        let path = mounted.name + "/笔记.md"
+        XCTAssertEqual(mounted.path, WorkspacePath(.external, ["项目"]))
+        let path = mounted.path.appending("笔记.md")
         let session = try await loadedSession(path, in: model)
 
         model.requestCreateFromFileTreeToolbar(.folder)
         let destination = try XCTUnwrap(model.createItemRequest?.destination)
         XCTAssertEqual(destination, .appDocumentsRoot)
 
-        // 本机根目录新建同名「项目」使用独立作用域，既不覆盖也不顶掉外部挂载的 External:项目
+        // 本机根目录新建同名「项目」使用独立作用域，既不覆盖也不顶掉外部挂载的「项目」
         let localSameName = try await store.createFolder(at: destination, named: "项目")
         XCTAssertEqual(localSameName, "项目")
-        XCTAssertEqual(store.workspace(named: mounted.name)?.id, mounted.id)
+        XCTAssertEqual(store.workspace(at: mounted.path)?.id, mounted.id)
         XCTAssertTrue(model.documentSession(for: path) === session)
 
         let local = try await store.createDocument(in: localSameName, named: "笔记")
@@ -240,7 +239,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let external = store.documentsDirectoryURL.deletingLastPathComponent().appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: local, to: external)
         let mounted = try await store.mountExternalFolder(url: external)
-        XCTAssertEqual(mounted.name, WorkspacePath.externalLogicalRoot(forFolderName: name))
+        XCTAssertEqual(mounted.path, WorkspacePath(.external, [name]))
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
         model.requestCreateFromFileTreeToolbar(.file)
         let destination = try XCTUnwrap(model.createItemRequest?.destination)
@@ -258,7 +257,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let created = try await store.createFolder(at: .appDocumentsRoot, named: "根文件夹")
         XCTAssertEqual(created, "根文件夹")
         for destination: CreateItemDestination in [.appDocumentsRoot, .folder(created), .builtIn(WorkspaceStore.defaultWorkspaceName)] {
-            for name in [".草稿", "a:b", "a/b"] {
+            for name in [".草稿", "a/b"] {
                 do {
                     _ = try await store.createDocument(at: destination, named: name)
                     XCTFail("不应创建文稿：\(name)")
@@ -292,17 +291,17 @@ final class WorkspaceStoreTests: XCTestCase {
         let persian = "می\u{200C}خواهم"                               // 带 U+200C 的波斯文
 
         let folder = try await store.createFolder(at: .appDocumentsRoot, named: "\(technologist)项目")
-        XCTAssertEqual(Array(folder.unicodeScalars), Array("\(technologist)项目".unicodeScalars))
+        XCTAssertTrue(folder.isSpelledLike(WorkspacePath(.local, ["\(technologist)项目"])))
         let document = try await store.createDocument(in: folder, named: "\(technologist)周报")
-        XCTAssertEqual(Array(document.unicodeScalars), Array("\(folder)/\(technologist)周报.md".unicodeScalars))
+        XCTAssertTrue(document.isSpelledLike(folder.appending("\(technologist)周报.md")))
         XCTAssertTrue(store.isFile(document))
 
         let renamed = try await store.rename(path: document, to: "\(flag).md")
-        XCTAssertEqual(Array(renamed.unicodeScalars), Array("\(folder)/\(flag).md".unicodeScalars))
+        XCTAssertTrue(renamed.isSpelledLike(folder.appending("\(flag).md")))
         let subfolder = try await store.createFolder(in: folder, named: persian)
         XCTAssertTrue(store.isFolder(subfolder))
 
-        let folderURL = store.documentsDirectoryURL.appending(path: folder, directoryHint: .isDirectory)
+        let folderURL = store.documentsDirectoryURL.appending(path: folder.inner, directoryHint: .isDirectory)
         let onDisk = try FileManager.default.contentsOfDirectory(atPath: folderURL.path)
         XCTAssertEqual(
             Set(onDisk.map { Array($0.unicodeScalars) }),
@@ -357,15 +356,15 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: siblingURL, encoding: .utf8), "# 笔记\n\n")
         let target = try await store.createFolder(at: .appDocumentsRoot, named: "拷贝位置")
         let result = try await store.copy(paths: [root], toFolder: target, conflictPolicy: .ask)
-        XCTAssertEqual(result.mapping[root], "\(target)/\(root)")
-        XCTAssertEqual(store.readTextFromDisk(at: "\(target)/\(path)"), "应保存\n")
+        XCTAssertEqual(result.mapping[root], target.appending(root.name))
+        XCTAssertEqual(store.readTextFromDisk(at: target.appending(contentsOf: path.names)), "应保存\n")
         _ = await first.closeDocument()
         _ = await second.closeDocument()
     }
 
     func testTransferWaitsForEditsMadeDuringEarlierSave() async throws {
         let model = try makeWindow()
-        let path = try await model.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "保存")
+        let path = try await model.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "保存")
         let url = try XCTUnwrap(model.store.url(for: path))
         let session = try await loadedSession(path, in: model)
         session.applyExternalBatchReplacement("第一版")
@@ -409,13 +408,13 @@ final class WorkspaceStoreTests: XCTestCase {
         let model = try makeWindow(), store = model.store
         let named = try await store.createFolder(at: .appDocumentsRoot, named: "斟酌（根目录）")
         let loose = try await store.createDocument(at: .appDocumentsRoot, named: "新稿")
-        let path = try XCTUnwrap(model.suggestedNewDocumentPath(from: "\(named)/新稿"))
+        let path = try XCTUnwrap(model.suggestedNewDocumentPath(from: "\(named.name)/新稿"))
         XCTAssertEqual(path, "斟酌（根目录）/新稿.md")
         XCTAssertEqual(store.nearestFolderRow(of: path), .item(named))
         let created = try await store.createDocumentAtFullLogicalPath(path)
         XCTAssertEqual(created, path)
-        XCTAssertEqual(store.url(for: created)?.deletingLastPathComponent().lastPathComponent, named)
-        XCTAssertEqual(Set(store.files.filter { WorkspacePath.name(of: $0) == loose }), [loose, path])
+        XCTAssertEqual(store.url(for: created)?.deletingLastPathComponent().lastPathComponent, named.name)
+        XCTAssertEqual(Set(store.files.filter { $0.name == loose.name }), [loose, path])
     }
 
     func testShareDismissalIsIdempotentAndHandlesLostPresenter() {
@@ -438,12 +437,12 @@ final class WorkspaceStoreTests: XCTestCase {
         let model = try makeWindow(), store = model.store
         let work = try await store.createFolder(at: .appDocumentsRoot, named: "库"), box = try await store.createFolder(in: work, named: "箱")
         for mark in ["\u{200D}", "\u{301}", "\u{FE0F}"] {
-            let old = try await store.createFolder(in: work, named: "\(mark)旧"), name = "\(mark)稿.md", path = "\(old)/\(name)"
+            let old = try await store.createFolder(in: work, named: "\(mark)旧"), name = "\(mark)稿.md", path = old.appending(name)
             let folder = try XCTUnwrap(store.url(for: old))
             try Data("[自己](./\(name))\n".utf8).write(to: folder.appending(path: name))
             try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folder.appending(path: "\(mark)图.png"))
             await store.rescanAllWorkspacesAsync()
-            XCTAssertEqual(store.children(of: old).map { Array(WorkspacePath.name(of: $0).utf8) }.sorted { $0.count < $1.count }, [Array(name.utf8), Array("\(mark)图.png".utf8)])
+            XCTAssertEqual(store.children(of: old).map { Array($0.name.utf8) }.sorted { $0.count < $1.count }, [Array(name.utf8), Array("\(mark)图.png".utf8)])
             XCTAssertEqual(store.candidateFileAddress(for: path)?.lastPathComponent, name)
 
             // 链接指得到自己；预览里的图片读得出
@@ -460,11 +459,11 @@ final class WorkspaceStoreTests: XCTestCase {
             // 文件夹改名、移动以前先存好里面开着的，没存的字跟着走
             session.applyExternalBatchReplacement("没存的字\n")
             model.rename(path: old, to: "\(mark)新")
-            let renamed = "\(work)/\(mark)新", moved = "\(box)/\(mark)新"
-            try await waitUntil { store.isFile("\(renamed)/\(name)") && model.currentDocument == "\(renamed)/\(name)" }
-            XCTAssertEqual(store.readTextFromDisk(at: "\(renamed)/\(name)"), "没存的字\n")
+            let renamed = work.appending("\(mark)新"), moved = box.appending("\(mark)新")
+            try await waitUntil { store.isFile(renamed.appending(name)) && model.currentDocument == renamed.appending(name) }
+            XCTAssertEqual(store.readTextFromDisk(at: renamed.appending(name)), "没存的字\n")
             model.move(paths: [renamed], toFolder: box, policy: .keepBoth)
-            try await waitUntil { store.isFile("\(moved)/\(name)") && model.currentDocument == "\(moved)/\(name)" }
+            try await waitUntil { store.isFile(moved.appending(name)) && model.currentDocument == moved.appending(name) }
             XCTAssertFalse(store.isFolder(old) || store.isFolder(renamed))
             // 不能放进自己里面
             model.cutFileTreeItem(box)
@@ -479,7 +478,7 @@ final class WorkspaceStoreTests: XCTestCase {
     func testCaseOnlyRenameAndCaseInsensitiveCreateCollision() async throws {
         let store = try makeWindow().store
         let root = try await store.createFolder(at: .appDocumentsRoot, named: "notes")
-        let rootRecord = try XCTUnwrap(store.workspace(named: root))
+        let rootRecord = try XCTUnwrap(store.workspace(at: root))
         let customSetting = AssetFolderSetting(placement: .topmost, folderName: "img")
         store.setAssetFolderSetting(customSetting, for: rootRecord)
 
@@ -515,7 +514,7 @@ final class WorkspaceStoreTests: XCTestCase {
 
         let renamedRoot = try await store.rename(path: root, to: "Notes")
         XCTAssertEqual(renamedRoot, "Notes")
-        XCTAssertEqual(store.workspace(named: "Notes")?.id, rootRecord.id)
+        XCTAssertEqual(store.workspace(at: "Notes")?.id, rootRecord.id)
         XCTAssertEqual(store.assetFolderSetting(forDocument: "Notes/Sub/README.md"), customSetting)
 
         // 把别的文稿改名成仅大小写不同的已存在名称：拦截
@@ -614,7 +613,7 @@ final class WorkspaceStoreTests: XCTestCase {
                 model.openMarkdownLink(link, fromDocument: index)
                 XCTAssertNil(model.pendingMissingLocalLink, link)
                 XCTAssertEqual(model.revealTarget, folder, link)
-                XCTAssertEqual(model.expanded, Set([folder] + WorkspacePath.ancestors(of: folder)), link)
+                XCTAssertEqual(model.expanded, Set([folder] + folder.ancestors), link)
                 XCTAssertEqual(model.fileTreeDetent == .medium, !usesSidebar, link)
                 XCTAssertEqual(model.revealSidebarRequestID - requests, usesSidebar ? 1 : 0, link)
                 XCTAssertEqual(model.tabs.map(\.documentPath), [index], link)
@@ -689,7 +688,7 @@ final class WorkspaceStoreTests: XCTestCase {
         try Data("# 本地新稿\n".utf8).write(to: freshFile)
 
         let path = try await store.receiveIncomingFile(url: freshFile)
-        XCTAssertEqual(path, "\(WorkspaceStore.defaultWorkspaceName)/未扫描新稿.md")
+        XCTAssertEqual(path, "\(WorkspaceStore.defaultWorkspacePath)/未扫描新稿.md")
         XCTAssertTrue(FileManager.default.fileExists(atPath: freshFile.path), "原文件必须留在本地工作区")
         XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: path)), freshFile))
     }
@@ -704,7 +703,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: localDocs, iCloudDocumentsDirectoryURL: iCloudDocs)
         // 挂载 Documents 内部嵌套子目录应直接归位所属本地工作区，而不是重复生成外部书签
         let mounted = try await store.mountExternalFolder(url: localDocs.appending(path: "我的项目/深层目录", directoryHint: .isDirectory))
-        XCTAssertEqual(mounted.name, "我的项目")
+        XCTAssertEqual(mounted.path, "我的项目")
         XCTAssertFalse(mounted.isExternalBookmark)
 
         // 挂载空的自有 iCloud/Documents 根目录应抛出明确内置提示，不得挂载成外部书签
@@ -788,7 +787,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let store = try makeWindow().store
         for reserved in ["Inbox", "inbox"] {
             do {
-                _ = try await store.createDocumentAtFullLogicalPath(reserved)
+                _ = try await store.createDocumentAtFullLogicalPath(WorkspacePath(.local, [reserved]))
                 XCTFail("根目录散文稿不应允许保留名 \(reserved)")
             } catch let err as CocoaError {
                 XCTAssertEqual(err.code, .fileWriteInvalidFileName)
@@ -818,16 +817,16 @@ final class WorkspaceStoreTests: XCTestCase {
 
         let ws1 = try await store.mountExternalFolder(url: dir1)
         let ws2 = try await store.mountExternalFolder(url: dir2)
-        XCTAssertNotEqual(ws1.name, ws2.name)
+        XCTAssertNotEqual(ws1.path, ws2.path)
         _ = store.consumeExternalNameChanges().renamed
 
-        let unmounted = await store.unmountExternalWorkspace(named: ws1.name)
+        let unmounted = await store.unmountExternalWorkspace(at: ws1.path)
         XCTAssertTrue(unmounted)
         let shifted = store.consumeExternalNameChanges().renamed
         XCTAssertEqual(shifted.count, 1)
-        XCTAssertEqual(shifted.first?.old, ws2.name)
-        XCTAssertEqual(shifted.first?.new, ws1.name)
-        XCTAssertTrue(store.isFile("\(ws1.name)/b.md"))
+        XCTAssertEqual(shifted.first?.old, ws2.path)
+        XCTAssertEqual(shifted.first?.new, ws1.path)
+        XCTAssertTrue(store.isFile("\(ws1.path)/b.md"))
     }
 
     private func makeConflict() throws -> (root: URL, source: URL, target: URL) {

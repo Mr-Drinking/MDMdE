@@ -33,10 +33,8 @@ extension WindowModel {
                 if batch.internalRewrites[event.path] == nil { cleanupWindowDeletedPrefix(event.path) }
             } else {
                 // 外部删除/移走不关闭已打开的文稿标签页，也不抹掉旧会话的补救框；仅收起指向该路径的待确认弹窗。
-                let matches: (String) -> Bool = {
-                    event.isDirectory
-                        ? PathIdentity.matches($0, prefix: event.path, caseSensitive: true)
-                        : PathIdentity($0, caseSensitive: true) == PathIdentity(event.path, caseSensitive: true)
+                let matches: (WorkspacePath) -> Bool = {
+                    event.isDirectory ? $0.isSameOrDescendant(of: event.path) : $0 == event.path
                 }
                 dismissDialogs(about: matches, keepsUnsavedClose: true)
                 // 没打开过的，页面上已经是「找不到文稿」，卡片不能还摆着它的内容。打开着的内容还在，画面留着
@@ -51,14 +49,14 @@ extension WindowModel {
     }
 
     /// 文稿、文件夹在应用内改名、移走或仅大小写/NFC 变化后，更新本窗口里记着的路径。
-    func rewriteWindowReferences(using mappings: [String: String]) {
-        let rewritten: (String) -> String? = { WorkspacePathMigration.rewritten($0, using: mappings) }
+    func rewriteWindowReferences(using mappings: [WorkspacePath: WorkspacePath]) {
+        let rewritten: (WorkspacePath) -> WorkspacePath? = { $0.rewritten(using: mappings) }
         dismissDialogs(about: { rewritten($0) != nil })
         var updated = tabs
         for i in updated.indices {
             let tab = updated[i]
             let id = sessionIDByTab[tab.id]
-            let current: String?
+            let current: WorkspacePath?
             if let id, let session = sessions.session(id: id), Self.holdsOldPage(session) {
                 // 旧页的名字以会话为准：应用内改名不动它，所在的外部文件夹换了名字时会话池已经换好
                 current = session.logicalPath
@@ -67,11 +65,11 @@ extension WindowModel {
             }
             updated[i].rewriteDocumentPaths(currentDocument: current, rewritten)
         }
-        // 规范等价的路径也要把新的UTF-8写法写回历史。
+        // 规范等价的路径也要把新的写法写回历史。
         let bindings = sessionIDByTab
         for (old, new) in zip(tabs, updated) {
-            // 按字节比：只换了 Unicode 写法的，字符串比较当成一样，磁盘上的文件名却对不上了
-            if let from = old.documentPath, let to = new.documentPath, !from.utf8.elementsEqual(to.utf8) {
+            // 按字节比：只换了 Unicode 写法的，`==` 当成一样，磁盘上的文件名却对不上了
+            if let from = old.documentPath, let to = new.documentPath, !from.isSpelledLike(to) {
                 renameThumbnail(of: old.id, from: old.currentPage, to: new.currentPage)
             }
         }
@@ -83,7 +81,7 @@ extension WindowModel {
             sessionIDByTab[tab.id] = id
         }
         for i in recentlyClosed.indices { recentlyClosed[i].rewriteDocumentPaths(rewritten) }
-        if let mappedLast = rewritten(lastOpenedFolder) { lastOpenedFolder = mappedLast }
+        if let mappedLast = lastOpenedFolder.flatMap(rewritten) { lastOpenedFolder = mappedLast }
         if searchHits.contains(where: { rewritten($0.path) != nil }) {
             searchHits = searchHits.map { $0.moved(to: rewritten($0.path) ?? $0.path) }
             expandedHits = Set(expandedHits.map { rewritten($0) ?? $0 })
@@ -102,7 +100,7 @@ extension WindowModel {
         }
     }
 
-    private func rewrittenSheet(_ sheet: ActiveSheet, rewritten: (String) -> String?) -> ActiveSheet? {
+    private func rewrittenSheet(_ sheet: ActiveSheet, rewritten: (WorkspacePath) -> WorkspacePath?) -> ActiveSheet? {
         switch sheet {
         case .outline(let path):
             return .outline(rewritten(path) ?? path)
@@ -112,11 +110,11 @@ extension WindowModel {
             return .links(rewritten(path) ?? path, tab: tab)
         case .movePicker(let req):
             let mapped = req.paths.map { rewritten($0) ?? $0 }
-            return mapped.elementsEqual(req.paths, by: { $0.utf8.elementsEqual($1.utf8) }) ? sheet : .movePicker(MoveRequest(paths: mapped))
+            return mapped.elementsEqual(req.paths, by: { $0.isSpelledLike($1) }) ? sheet : .movePicker(MoveRequest(paths: mapped))
         }
     }
 
-    private func sheetMatches(_ sheet: ActiveSheet, predicate: (String) -> Bool) -> Bool {
+    private func sheetMatches(_ sheet: ActiveSheet, predicate: (WorkspacePath) -> Bool) -> Bool {
         switch sheet {
         case .outline(let path), .stats(let path), .links(let path, _):
             return predicate(path)
@@ -127,18 +125,18 @@ extension WindowModel {
 
     /// 文稿、文件夹被删掉、被替换掉，或者外部文件夹被移除以后（`SharedAppStore.publishInternalDelete`）清掉本窗口里指着它的引用。
     /// 调用之前这些路径下的会话已经存好关掉（存不进的话那次文件操作会被挡住），所以补救框也没有对象了，一起收起。
-    func cleanupWindowDeletedPrefix(_ prefix: String) {
-        let matches: (String) -> Bool = { WorkspacePathMigration.matches($0, prefix: prefix) }
+    func cleanupWindowDeletedPrefix(_ prefix: WorkspacePath) {
+        let matches: (WorkspacePath) -> Bool = { $0.isSameOrDescendant(of: prefix) }
         dismissDialogs(about: matches)
         dismissDocumentDialogs(where: matches)
         // 整个外部文件夹移除了：没有要存的字的旧页也不留，它的名字马上可能归了后面的同名文件夹，留着就会变成那边的文稿
-        let isWholeExternalFolder = WorkspacePath.isExternalScopePath(prefix) && WorkspacePath.workspace(of: prefix) == prefix
+        let isWholeExternalFolder = prefix.isExternal && prefix.root == prefix
         removeDocumentsFromTabs(keepingCleanOldPages: !isWholeExternalFolder, where: matches)
         recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: matches)
         if let sheet = activeSheet, sheetMatches(sheet, predicate: matches) { activeSheet = nil }
         if let sheet = pendingActiveSheet, sheetMatches(sheet, predicate: matches) { pendingActiveSheet = nil }
         if let item = fileClipboard, matches(item.path) { clearFileClipboard() }
-        if matches(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
+        if lastOpenedFolder.map(matches) == true { lastOpenedFolder = WorkspaceStore.defaultWorkspacePath }
         if searchHits.contains(where: { matches($0.path) }) { searchHits.removeAll { matches($0.path) } }
         restartTextSearchIfRunning()
     }
@@ -154,35 +152,34 @@ extension WindowModel {
     func dismissICloudEditingModalsOnFreeze() {
         pendingQuickLookTask?.cancel()
         dismissICloudDialogs()
-        let isICloud = WorkspacePath.isICloudContainerPath
-        if let item = fileClipboard, isICloud(item.path) { clearFileClipboard() }
-        if case .movePicker(let req) = activeSheet, req.paths.contains(where: isICloud) { activeSheet = nil }
-        if case .movePicker(let req) = pendingActiveSheet, req.paths.contains(where: isICloud) { pendingActiveSheet = nil }
+        if let item = fileClipboard, item.path.isInICloud { clearFileClipboard() }
+        if case .movePicker(let req) = activeSheet, req.paths.contains(where: \.isInICloud) { activeSheet = nil }
+        if case .movePicker(let req) = pendingActiveSheet, req.paths.contains(where: \.isInICloud) { pendingActiveSheet = nil }
     }
 
     /// iCloud 云盘关掉或者换了 Apple 账号以后清掉本窗口里指着云端项目的引用。云端文稿的会话这时已经关掉了。
     func cleanupICloudContainerPaths() {
         dismissICloudEditingModalsOnFreeze()
-        dismissDialogs(about: WorkspacePath.isICloudContainerPath)
+        dismissDialogs(about: \.isInICloud)
         if let sheet = activeSheet, sheetReferencesICloud(sheet) {
             activeSheet = nil
         }
         if let sheet = pendingActiveSheet, sheetReferencesICloud(sheet) {
             pendingActiveSheet = nil
         }
-        removeDocumentsFromTabs(where: WorkspacePath.isICloudContainerPath)
-        recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
-        if WorkspacePath.isICloudContainerPath(lastOpenedFolder) {
-            lastOpenedFolder = WorkspaceStore.defaultWorkspaceName
+        removeDocumentsFromTabs(where: \.isInICloud)
+        recentlyClosed = Self.closedTabs(recentlyClosed, removingDocumentsWhere: \.isInICloud)
+        if lastOpenedFolder?.isInICloud == true {
+            lastOpenedFolder = WorkspaceStore.defaultWorkspacePath
         }
     }
 
     private func sheetReferencesICloud(_ sheet: ActiveSheet) -> Bool {
-        sheetMatches(sheet, predicate: WorkspacePath.isICloudContainerPath)
+        sheetMatches(sheet, predicate: \.isInICloud)
     }
 
     /// 把本窗口各标签页里的这些文稿拿掉（`BrowserTab.removeDocuments`）。当前页因此换成了起始页的标签页，旧截图作废。
-    private func removeDocumentsFromTabs(keepingCleanOldPages: Bool = true, where isGone: (String) -> Bool) {
+    private func removeDocumentsFromTabs(keepingCleanOldPages: Bool = true, where isGone: (WorkspacePath) -> Bool) {
         let before = tabs
         for i in tabs.indices {
             let previousPage = tabs[i].currentPage
@@ -205,7 +202,7 @@ extension WindowModel {
     }
 
     /// 「最近关闭」里停在这些文稿上的整条去掉（重新打开也打不开），其余的把记录里的这些文稿拿掉。
-    private static func closedTabs(_ closed: [BrowserTab], removingDocumentsWhere isGone: (String) -> Bool) -> [BrowserTab] {
+    private static func closedTabs(_ closed: [BrowserTab], removingDocumentsWhere isGone: (WorkspacePath) -> Bool) -> [BrowserTab] {
         closed.compactMap { tab in
             if let path = tab.documentPath, isGone(path) { return nil }
             var copy = tab
@@ -218,14 +215,14 @@ extension WindowModel {
     /// 也去掉。外部文件夹里的说一声；iCloud 里的不说，可能是还没同步下来，也可能是用户把 iCloud 云盘关了。
     /// 已经有会话的那一页不动：从备份恢复的、和原件断开的，页面自己会说原文件怎么了。
     /// `keepsCurrentPage`：当前页停在这一篇上的，留着原来的路径，显示「找不到文稿」。
-    func dropMissingDocuments(keepsCurrentPage: (String) -> Bool = { _ in false }, where isMissing: (String) -> Bool) {
+    func dropMissingDocuments(keepsCurrentPage: (WorkspacePath) -> Bool = { _ in false }, where isMissing: (WorkspacePath) -> Bool) {
         var missingNames: [String] = []
         var updated = tabs
         for i in updated.indices {
             let keepsPage = existingSession(for: tabs[i]) != nil || tabs[i].documentPath.map(keepsCurrentPage) == true
             updated[i].replaceDocumentsWithStartPage(preservingCurrentPage: keepsPage) { path in
                 guard isMissing(path) else { return false }
-                if WorkspacePath.isExternalScopePath(path) { missingNames.append(WorkspacePath.name(of: path)) }
+                if path.isExternal { missingNames.append(path.name) }
                 return true
             }
             // 「前进」栈里还有文件夹
@@ -241,7 +238,7 @@ extension WindowModel {
         if recentlyClosed.contains(where: { $0.documentPath.map(isMissing) == true }) {
             recentlyClosed.removeAll { $0.documentPath.map(isMissing) == true }
         }
-        if isMissing(lastOpenedFolder), !store.isFolder(lastOpenedFolder) { lastOpenedFolder = WorkspaceStore.defaultWorkspaceName }
+        if let folder = lastOpenedFolder, isMissing(folder), !store.isFolder(folder) { lastOpenedFolder = WorkspaceStore.defaultWorkspacePath }
         if let notice = Self.missingDocumentsNotice(missingNames) { showToast(notice) }
     }
 
@@ -254,11 +251,11 @@ extension WindowModel {
         case missing
     }
 
-    func placeholder(for path: String) -> PagePlaceholder {
-        if shared.isReloadingFrozenICloud, WorkspacePath.isICloudContainerPath(path) { return .working }
+    func placeholder(for path: WorkspacePath) -> PagePlaceholder {
+        if shared.isReloadingFrozenICloud, path.isInICloud { return .working }
         if store.isFrozenICloudPath(path) { return shared.isICloudRecoveredAwaitingReload ? .iCloudRecovered : .iCloudUnavailable }
         let stage = store.stage(ofPath: path)
-        if stage == .waiting { return WorkspacePath.isICloudContainerPath(path) ? .connectingICloud : .openingFolder }
+        if stage == .waiting { return path.isInICloud ? .connectingICloud : .openingFolder }
         if shared.scanningBackups || sessions.isBusy(path) { return .working }
         if stage == .incomplete, !store.isFile(path) { return .unreadable }
         return shared.waitingForBackup(of: path) ? .working : .missing
@@ -271,7 +268,7 @@ extension WindowModel {
 
     // MARK: 存取上次的标签页
 
-    private static let tabsKey = "mdmde_openTabs_v1"
+    private static let tabsKey = "mdmde_openTabs_v2"
 
     /// 和 `closeEmptiedPreviewTabs` 一样，用在还没套到窗口上的时候。选中的正好关掉了，就选留下来的那一个：
     /// 没存的字恢复出来时，接在它上面（`bindRecoveredSession`），要在眼前。
@@ -289,10 +286,10 @@ extension WindowModel {
         else { return }
         let scrubbedTabs = saved.tabs.map { tab -> BrowserTab in
             var copy = tab
-            copy.removeDocuments(where: WorkspacePath.isICloudContainerPath)
+            copy.removeDocuments(where: \.isInICloud)
             return copy
         }
-        let scrubbedClosed = closedTabs(saved.recentlyClosed, removingDocumentsWhere: WorkspacePath.isICloudContainerPath)
+        let scrubbedClosed = closedTabs(saved.recentlyClosed, removingDocumentsWhere: \.isInICloud)
         let kept = droppingEmptiedPreviewTabs(scrubbedTabs, from: saved)
         let payload = SavedTabsPayload(tabs: kept.tabs, selectedID: kept.selectedID, recentlyClosed: scrubbedClosed)
         if let encoded = try? JSONEncoder().encode(payload) {
@@ -331,7 +328,7 @@ extension WindowModel {
             // 「前进」栈里找不到的路径留着，到用的时候再看（`tapForward`）
             copy.replaceDocumentsWithStartPage { p in
                 if store.isFile(p) || store.mayStillExist(p) { return false }
-                missingNames.append(WorkspacePath.name(of: p))
+                missingNames.append(p.name)
                 return true
             }
             return copy

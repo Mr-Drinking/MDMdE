@@ -237,7 +237,7 @@ private struct LinkCompletionRow: View {
         switch row.item.kind {
         case .parent: Image(systemName: "arrow.turn.left.up").foregroundStyle(Color.accentColor).accessibilityLabel("上一级")
         case .folder: Image(systemName: "folder").foregroundStyle(Color.accentColor).accessibilityLabel("文件夹")
-        case .file: Image(systemName: WorkspaceStore.isEditableTextFile(row.item.title) ? "doc.text" : "doc").accessibilityHidden(true)
+        case .file: Image(systemName: WorkspaceStore.isEditableTextFile(named: row.item.title) ? "doc.text" : "doc").accessibilityHidden(true)
         case .heading(let level):
             Text("H\(level)").font(.subheadline.weight(.semibold).monospacedDigit()).accessibilityLabel("\(level)级标题")
         case .anchor: Image(systemName: "number").accessibilityLabel("锚点")

@@ -16,7 +16,7 @@ final class DocumentSession: DocumentSessionCore {
 
     /// 链接、提示、保存失败交给哪个窗口处理（多窗口同开同一文稿时，关闭先开的窗口不影响其余窗口的链接、提示与保存错误通知）。
     struct SaveFailure {
-        let path: String
+        let path: WorkspacePath
         let sessionID: SessionID
         let message: String
     }
@@ -190,15 +190,15 @@ final class DocumentSession: DocumentSessionCore {
     @ObservationIgnored private var onShowToast: (String) -> Void
     @ObservationIgnored private var onSaveError: (SaveFailure) -> Void
     /// 所在根文件夹的附件设置（按当前逻辑路径动态查询）。
-    @ObservationIgnored private let assetFolderSetting: (String) -> AssetFolderSetting?
+    @ObservationIgnored private let assetFolderSetting: (WorkspacePath) -> AssetFolderSetting?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     @ObservationIgnored private let imagePasteFormat: () -> ImagePasteFormat
     /// 动态读取当前磁盘上可能存在的 `.文件名.icloud` 占位符 URL（按当前逻辑路径查询）。
-    @ObservationIgnored private let currentPlaceholderURL: (String) -> URL?
+    @ObservationIgnored private let currentPlaceholderURL: (WorkspacePath) -> URL?
     /// 工作区索引层面是否判定该文件当前缺少本地内容（含实时 `NSMetadataQuery` 状态）。
-    @ObservationIgnored private let isCloudOnlyInStore: (String) -> Bool
+    @ObservationIgnored private let isCloudOnlyInStore: (WorkspacePath) -> Bool
     /// 触发并等待 iCloud 按需下载到位（默认接入 `WorkspaceStore.ensureDownloaded` 以与文件树进度同步并去重）。
-    @ObservationIgnored private let downloadCloudFile: ((String) async throws -> URL)?
+    @ObservationIgnored private let downloadCloudFile: ((WorkspacePath) async throws -> URL)?
     /// 串行化同一会话内的并发附件落盘（如同时粘贴多张截屏），避免同秒内竞态生成相同文件名或重复建目录。
     @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
     @ObservationIgnored private let cloudAccountCheck: (() -> ICloudAccountCheck)?
@@ -207,22 +207,22 @@ final class DocumentSession: DocumentSessionCore {
 
     init(
         id: SessionID = SessionID(),
-        logicalPath: String,
+        logicalPath: WorkspacePath,
         fileURL: URL,
-        placeholderURLProvider: ((String) -> URL?)? = nil,
-        isCloudOnlyProvider: ((String) -> Bool)? = nil,
-        downloadCloudFile: ((String) async throws -> URL)? = nil,
+        placeholderURLProvider: ((WorkspacePath) -> URL?)? = nil,
+        isCloudOnlyProvider: ((WorkspacePath) -> Bool)? = nil,
+        downloadCloudFile: ((WorkspacePath) async throws -> URL)? = nil,
         cloudAccountCheck: (() -> ICloudAccountCheck)? = nil,
         cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)? = nil,
         preferences: EditorPreferences,
         onOpenLink: @escaping OpenLink,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (SaveFailure) -> Void,
-        assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
+        assetFolderSetting: @escaping (WorkspacePath) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void
     ) {
-        let initialDocument = MarkdownDocument(fileURL: fileURL, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
+        let initialDocument = MarkdownDocument(fileURL: fileURL, cloudDocument: logicalPath.isInICloud)
         self.document = initialDocument
         self.currentPlaceholderURL = placeholderURLProvider ?? { _ in nil }
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
@@ -256,13 +256,13 @@ final class DocumentSession: DocumentSessionCore {
     }
 
     private func refreshCloudWriteGuard(on doc: MarkdownDocument) {
-        guard doc.cloudDocument || WorkspacePath.isICloudContainerPath(logicalPath),
+        guard doc.cloudDocument || logicalPath.isInICloud,
               let check = cloudAccountCheck?() else { return }
         doc.setCloudWriteGuard { check.isCurrent }
     }
 
     override func makeFreshDocument(at url: URL) -> (document: any SessionDocument, files: any SessionFileSystem)? {
-        let fresh = MarkdownDocument(fileURL: url, cloudDocument: WorkspacePath.isICloudContainerPath(logicalPath))
+        let fresh = MarkdownDocument(fileURL: url, cloudDocument: logicalPath.isInICloud)
         wireDocumentCallbacks(fresh)
         refreshCloudWriteGuard(on: fresh)
         return (fresh, CoordinatedSessionFiles(presenter: fresh))
@@ -488,7 +488,7 @@ final class DocumentSession: DocumentSessionCore {
         controller.onSaveAttachment = { [weak self] source, suggestedName, kind in
             await self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind, preferredWindowID: windowID)
         }
-        controller.documentPath = { [weak self] in self?.logicalPath ?? "" }
+        controller.documentPath = { [weak self] in self?.logicalPath }
         controller.imagePasteFormat = { [weak self] in
             self?.imagePasteFormat() ?? .original
         }
@@ -691,7 +691,7 @@ final class DocumentSession: DocumentSessionCore {
             notifyShowToast(failureMessage, preferredWindowID: preferredWindowID)
             return nil
         }
-        let isRootLooseDoc = WorkspacePath.parent(of: self.logicalPath).isEmpty
+        let isRootLooseDoc = self.logicalPath.parent == nil
         let preferredFolderName = AssetFolderRules.validatedFolderName(
             setting.folderName,
             forbiddingReservedRootNames: isRootLooseDoc
@@ -740,7 +740,7 @@ final class DocumentSession: DocumentSessionCore {
             await previousSave?.value
             guard self.canEdit, !self.isCheckingExternalRemoval else { return .cancelled }
             let doc = self.document
-            let isCloud = WorkspacePath.isICloudContainerPath(logicalPath) || doc.cloudDocument
+            let isCloud = logicalPath.isInICloud || doc.cloudDocument
             let cloudPermit: ICloudImportPermit?
             if isCloud, let permitProvider = self.cloudAttachmentPermitProvider {
                 guard let permit = permitProvider() else { return .cancelled }

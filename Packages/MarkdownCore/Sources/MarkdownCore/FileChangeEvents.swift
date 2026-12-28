@@ -15,7 +15,7 @@ public enum FileChangeKind: Equatable, Sendable {
 }
 
 public struct FileChange: Equatable, Sendable {
-    public let path: String
+    public let path: WorkspacePath
     public let kind: FileChangeKind
     public let isDirectory: Bool
     /// 应用内文件操作产生的变化带操作编号；外部变化为 nil。
@@ -28,7 +28,7 @@ public struct FileChange: Equatable, Sendable {
     public let forceDiskCheck: Bool
 
     public init(
-        path: String,
+        path: WorkspacePath,
         kind: FileChangeKind,
         isDirectory: Bool = false,
         operationID: UUID? = nil,
@@ -51,15 +51,15 @@ public enum RescanScope: Equatable, Sendable {
     case everything
     case local
     case iCloud
-    /// 一个外部文件夹，按它在列表里的名字。
-    case externalFolder(String)
+    /// 一个外部文件夹。
+    case externalFolder(WorkspacePath)
 
-    public func contains(_ path: String) -> Bool {
+    public func contains(_ path: WorkspacePath) -> Bool {
         switch self {
         case .everything: true
-        case .local: !WorkspacePath.isICloudContainerPath(path) && !WorkspacePath.isExternalScopePath(path)
-        case .iCloud: WorkspacePath.isICloudContainerPath(path)
-        case .externalFolder(let name): PathIdentity.matches(path, prefix: name, caseSensitive: true)
+        case .local: path.scope == .local
+        case .iCloud: path.isInICloud
+        case .externalFolder(let folder): path.isSameOrDescendant(of: folder)
         }
     }
 }
@@ -67,16 +67,16 @@ public enum RescanScope: Equatable, Sendable {
 public struct FileChangeBatch: Equatable, Sendable {
     public let changes: [FileChange]
     /// 仅应用内操作（改名、移动、外挂工作区重编号）填充；外部移动永远为空。
-    public let internalRewrites: [String: String]
+    public let internalRewrites: [WorkspacePath: WorkspacePath]
     /// 仅大小写或 NFC/NFD 写法变化（旧路径→新路径），不断开、不重建预览。
-    public let caseOrNFCRenames: [String: String]
+    public let caseOrNFCRenames: [WorkspacePath: WorkspacePath]
     public let isRescan: Bool
     public let rescanScope: RescanScope
 
     public init(
         changes: [FileChange] = [],
-        internalRewrites: [String: String] = [:],
-        caseOrNFCRenames: [String: String] = [:],
+        internalRewrites: [WorkspacePath: WorkspacePath] = [:],
+        caseOrNFCRenames: [WorkspacePath: WorkspacePath] = [:],
         isRescan: Bool = false,
         rescanScope: RescanScope = .everything
     ) {
@@ -95,7 +95,7 @@ public struct FileChangeBatch: Equatable, Sendable {
 
 public enum FileChangeCoalescer {
     private struct Key: Hashable {
-        let identity: PathIdentity
+        let path: WorkspacePath
         let sessionID: SessionID?
         let isInternal: Bool
     }
@@ -109,10 +109,10 @@ public enum FileChangeCoalescer {
         var order: [Key] = []
         var byKey: [Key: FileChange] = [:]
 
-        func removePathDescendants(of folderPath: String, matchingInternal isInternal: Bool) {
+        func removePathDescendants(of folder: WorkspacePath, matchingInternal isInternal: Bool) {
             let dead = order.filter { key in
                 guard key.sessionID == nil, key.isInternal == isInternal, let event = byKey[key] else { return false }
-                return PathIdentity.isStrictDescendant(event.path, of: folderPath, caseSensitive: true)
+                return event.path.isDescendant(of: folder)
             }
             if !dead.isEmpty {
                 let deadSet = Set(dead)
@@ -123,7 +123,7 @@ public enum FileChangeCoalescer {
 
         for event in events {
             let key = Key(
-                identity: PathIdentity(event.path, caseSensitive: true),
+                path: event.path,
                 sessionID: event.sourceSessionID,
                 isInternal: event.operationID != nil
             )
@@ -147,7 +147,7 @@ public enum FileChangeCoalescer {
         }
 
         // 收尾再折叠一次：应对乱序到达的「文件夹已删」后面的子路径事件。
-        let deletedFolders = order.compactMap { key -> (path: String, isInternal: Bool)? in
+        let deletedFolders = order.compactMap { key -> (path: WorkspacePath, isInternal: Bool)? in
             guard key.sessionID == nil, let event = byKey[key], event.kind == .deleted, event.isDirectory else { return nil }
             return (event.path, key.isInternal)
         }
@@ -155,8 +155,7 @@ public enum FileChangeCoalescer {
             order.removeAll { key in
                 guard key.sessionID == nil, let event = byKey[key] else { return false }
                 let drop = deletedFolders.contains { folder in
-                    folder.isInternal == key.isInternal
-                        && PathIdentity.isStrictDescendant(event.path, of: folder.path, caseSensitive: true)
+                    folder.isInternal == key.isInternal && event.path.isDescendant(of: folder.path)
                 }
                 if drop { byKey.removeValue(forKey: key) }
                 return drop
@@ -210,11 +209,11 @@ public enum FileChangeCoalescer {
 
     public struct DiffResult: Equatable, Sendable {
         public let changes: [FileChange]
-        public let caseOrNFCRenames: [String: String]
+        public let caseOrNFCRenames: [WorkspacePath: WorkspacePath]
 
         /// 比较的时候根文件夹叫 `old`，现在列表里叫 `new`。
-        public func renamed(from old: String, to new: String) -> DiffResult {
-            func next(_ path: String) -> String { WorkspacePathMigration.rewritten(path, from: old, to: new) ?? path }
+        public func renamed(from old: WorkspacePath, to new: WorkspacePath) -> DiffResult {
+            func next(_ path: WorkspacePath) -> WorkspacePath { path.rewritten(from: old, to: new) ?? path }
             return DiffResult(
                 changes: changes.map {
                     FileChange(path: next($0.path), kind: $0.kind, isDirectory: $0.isDirectory, forceDiskCheck: $0.forceDiskCheck)
@@ -226,36 +225,37 @@ public enum FileChangeCoalescer {
 
     /// 比较扫描前后的文件与文件夹集合，生成已合并的增量事件；唯一对应的仅大小写/NFC 变化归入 `caseOrNFCRenames`。
     public static func diff(
-        oldFiles: Set<String>,
-        oldFolders: Set<String>,
-        newFiles: Set<String>,
-        newFolders: Set<String>,
-        ignoringDeleted: (String) -> Bool = { _ in false }
+        oldFiles: Set<WorkspacePath>,
+        oldFolders: Set<WorkspacePath>,
+        newFiles: Set<WorkspacePath>,
+        newFolders: Set<WorkspacePath>,
+        ignoringDeleted: (WorkspacePath) -> Bool = { _ in false }
     ) -> DiffResult {
-        // Swift 的 String 比较会把 NFC 和 NFD 当成相等，必须按 UTF-8 字节差集才能识别纯 NFD/NFC 改写。
-        func rawSubtract(_ lhs: Set<String>, _ rhs: Set<String>) -> [String] {
-            let rhsBytes = Set(rhs.map { Data($0.utf8) })
-            return lhs.filter { !rhsBytes.contains(Data($0.utf8)) }
+        // 路径比较时把 NFC 和 NFD 当成相等，必须按 UTF-8 字节差集才能识别纯 NFD/NFC 改写。
+        func bytes(_ path: WorkspacePath) -> Data { Data(path.address.utf8) }
+        func rawSubtract(_ lhs: Set<WorkspacePath>, _ rhs: Set<WorkspacePath>) -> [WorkspacePath] {
+            let rhsBytes = Set(rhs.map(bytes))
+            return lhs.filter { !rhsBytes.contains(bytes($0)) }
         }
         let removedFiles = rawSubtract(oldFiles, newFiles)
         let addedFiles = rawSubtract(newFiles, oldFiles)
         let removedFolders = rawSubtract(oldFolders, newFolders)
         let addedFolders = rawSubtract(newFolders, oldFolders)
 
-        var caseRenames: [String: String] = [:]
+        var caseRenames: [WorkspacePath: WorkspacePath] = [:]
         var matchedRemoved: Set<Data> = []
         var matchedAdded: Set<Data> = []
 
-        func matchCaseOrNFC(removed: [String], added: [String]) {
+        func matchCaseOrNFC(removed: [WorkspacePath], added: [WorkspacePath]) {
             guard !removed.isEmpty, !added.isEmpty else { return }
-            let removedByLoose = Dictionary(grouping: removed) { PathIdentity($0, caseSensitive: false) }
-            let addedByLoose = Dictionary(grouping: added) { PathIdentity($0, caseSensitive: false) }
+            let removedByLoose = Dictionary(grouping: removed, by: \.folded)
+            let addedByLoose = Dictionary(grouping: added, by: \.folded)
             for (looseKey, oldMatches) in removedByLoose {
                 guard oldMatches.count == 1, let newMatches = addedByLoose[looseKey], newMatches.count == 1 else { continue }
                 let oldPath = oldMatches[0]
                 let newPath = newMatches[0]
-                let oldBytes = Data(oldPath.utf8)
-                let newBytes = Data(newPath.utf8)
+                let oldBytes = bytes(oldPath)
+                let newBytes = bytes(newPath)
                 guard oldBytes != newBytes else { continue }
                 caseRenames[oldPath] = newPath
                 matchedRemoved.insert(oldBytes)
@@ -267,16 +267,16 @@ public enum FileChangeCoalescer {
         matchCaseOrNFC(removed: removedFiles, added: addedFiles)
 
         var events: [FileChange] = []
-        for folder in removedFolders.sorted() where !matchedRemoved.contains(Data(folder.utf8)) && !ignoringDeleted(folder) {
+        for folder in removedFolders.sorted() where !matchedRemoved.contains(bytes(folder)) && !ignoringDeleted(folder) {
             events.append(FileChange(path: folder, kind: .deleted, isDirectory: true))
         }
-        for file in removedFiles.sorted() where !matchedRemoved.contains(Data(file.utf8)) && !ignoringDeleted(file) {
+        for file in removedFiles.sorted() where !matchedRemoved.contains(bytes(file)) && !ignoringDeleted(file) {
             events.append(FileChange(path: file, kind: .deleted, isDirectory: false))
         }
-        for folder in addedFolders.sorted() where !matchedAdded.contains(Data(folder.utf8)) {
+        for folder in addedFolders.sorted() where !matchedAdded.contains(bytes(folder)) {
             events.append(FileChange(path: folder, kind: .added, isDirectory: true))
         }
-        for file in addedFiles.sorted() where !matchedAdded.contains(Data(file.utf8)) {
+        for file in addedFiles.sorted() where !matchedAdded.contains(bytes(file)) {
             events.append(FileChange(path: file, kind: .added, isDirectory: false))
         }
         for (_, newPath) in caseRenames.sorted(by: { $0.key < $1.key }) {

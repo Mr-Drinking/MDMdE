@@ -21,7 +21,7 @@ final class TabThumbnailFilesTests: XCTestCase {
 
     private var names: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
 
-    private func content(_ tab: UUID, _ document: String) -> String? {
+    private func content(_ tab: UUID, _ document: WorkspacePath) -> String? {
         files.items(for: [tab: .document(document)])[tab].flatMap { try? String(contentsOf: $0.url, encoding: .utf8) }
     }
 
@@ -99,7 +99,7 @@ final class TabThumbnailFilesTests: XCTestCase {
 
     /// 文件名里看不出是哪一篇，也不会因为路径太长存不下。
     func testLongPathsFitInAFileName() {
-        let path = "Workspace/" + Array(repeating: "很长的文件夹名字", count: 40).joined(separator: "/") + "/稿.md"
+        let path = WorkspacePath(.local, Array(repeating: "很长的文件夹名字", count: 40) + ["稿.md"])
         files.save(Data("甲".utf8), tab: a, page: .document(path), isDark: false)
         XCTAssertEqual(content(a, path), "甲")
         XCTAssertFalse(names.joined().contains("稿"))

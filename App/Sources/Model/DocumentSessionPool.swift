@@ -14,28 +14,37 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
     /// 只记单独设过的，只存本机：设置里的那一项随iCloud同步，管没设过的。
     private static let lineNumbersKey = "mdmde_documentLineNumbers_v1"
 
+    /// 认不出的写法跳过。
+    private static func savedLineNumbers(in defaults: UserDefaults) -> [WorkspacePath: Bool] {
+        (defaults.dictionary(forKey: lineNumbersKey) ?? [:]).reduce(into: [:]) {
+            if let path = WorkspacePath(address: $1.key) { $0[path] = $1.value as? Bool }
+        }
+    }
+
     init(store: WorkspaceStore? = nil, backups: SessionBackups? = nil, fileChanges: FileChangeChannel = FileChangeChannel()) {
         self.store = store
         let defaults = store?.defaults ?? .standard
         let key = Self.snapshotsKey
-        func save(_ snapshots: [String: SavedViewportSnapshot]) {
+        func save(_ snapshots: [WorkspacePath: SavedViewportSnapshot]) {
             if let data = try? JSONEncoder().encode(snapshots) { defaults.set(data, forKey: key) }
         }
-        let snapshots = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([String: SavedViewportSnapshot].self, from: $0) } ?? [:]
+        let snapshots = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([WorkspacePath: SavedViewportSnapshot].self, from: $0) } ?? [:]
         super.init(
             workspace: store,
             files: store?.sessionFiles ?? CoordinatedSessionFiles(),
             backups: backups,
             snapshots: snapshots,
-            lineNumbers: (defaults.dictionary(forKey: Self.lineNumbersKey) ?? [:]).compactMapValues { $0 as? Bool },
+            lineNumbers: Self.savedLineNumbers(in: defaults),
             fileChanges: fileChanges,
             persist: save,
-            persistLineNumbers: { defaults.set($0, forKey: Self.lineNumbersKey) }
+            persistLineNumbers: { lineNumbers in
+                defaults.set(Dictionary(lineNumbers.map { ($0.key.address, $0.value) }) { first, _ in first }, forKey: Self.lineNumbersKey)
+            }
         )
     }
 
     func session(
-        for path: String,
+        for path: WorkspacePath,
         restoring draft: SessionBackup? = nil,
         windowID: UUID? = nil,
         fileURL: URL,
@@ -43,7 +52,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
         onOpenLink: @escaping DocumentSession.OpenLink,
         onShowToast: @escaping (String) -> Void,
         onSaveError: @escaping (DocumentSession.SaveFailure) -> Void,
-        assetFolderSetting: @escaping (String) -> AssetFolderSetting?,
+        assetFolderSetting: @escaping (WorkspacePath) -> AssetFolderSetting?,
         imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
         onFilesChanged: @escaping () -> Void
     ) -> DocumentSession? {

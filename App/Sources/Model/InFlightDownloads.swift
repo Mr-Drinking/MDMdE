@@ -9,13 +9,13 @@
 
 import Foundation
 
-/// 正在进行的按需下载，按逻辑路径记。同一路径的请求共用一个底层的下载任务：
+/// 正在进行的按需下载，按路径记（工作区里的 `WorkspacePath`，预览那边是磁盘地址）。同一路径的请求共用一个底层的下载任务：
 ///   · 后来的请求搭在正在进行的那一次上（`join`），不另开；
 ///   · 等待的人各自可以取消，只是自己不等了；一个不剩，才取消底层的任务；
 ///   · 搭不上的时候另开一次（`start`），顶掉表里原来的那一次。搭不上有两种：原来那一次已经被取消、还没停下来；
 ///     或者这次要等最新版，而原来那一次只求有内容。被顶掉的照常跑完，把结果交给等它的人，
 ///     但它的经过不再报给 `Observer`：这个路径现在算数的是新的那一次。
-final class InFlightDownloads {
+final class InFlightDownloads<Path: Hashable> {
     /// 算数的那一次下载的经过，报给开它的人。都在主线程上调，先后固定：
     /// `succeeded`（有人要求的话接着等 `rescan`）或者 `failed`，然后 `ended`，最后等待的人才拿到结果。
     /// 所以等待的人拿到结果的时候，开它的人已经把自己的状态改完了。
@@ -90,10 +90,10 @@ final class InFlightDownloads {
     }
 
     /// 每个路径现在算数的那一次下载。
-    private var current: [String: Download] = [:]
+    private var current: [Path: Download] = [:]
 
     /// 先从表里撤下，再取消，避免底层在取消后才返回的结果改动新容器的状态。
-    func invalidate(where matches: (String) -> Bool) -> [String] {
+    func invalidate(where matches: (Path) -> Bool) -> [Path] {
         let paths = current.keys.filter(matches)
         for path in paths {
             guard let old = current.removeValue(forKey: path) else { continue }
@@ -105,7 +105,7 @@ final class InFlightDownloads {
 
     /// 搭上这个路径正在进行的那一次下载；搭不上（没有、已经被取消，或者这次要等最新版而它不等）时返回 nil，
     /// 调用方看要不要用 `start` 另开。`rescanOnComplete` 为 true 时，这一次下载成功以后会先重新扫描。
-    func join(path: String, waitForCurrent: Bool, rescanOnComplete: Bool) -> Download? {
+    func join(path: Path, waitForCurrent: Bool, rescanOnComplete: Bool) -> Download? {
         guard let existing = current[path],
               !existing.task.isCancelled,
               !waitForCurrent || existing.waitForCurrent
@@ -117,7 +117,7 @@ final class InFlightDownloads {
     }
 
     /// 只要文件、不用跟着改状态时用：搭得上就搭，搭不上另开一次，等它的结果。
-    func download(path: String, operation: @escaping @Sendable () async throws -> URL) async throws -> URL {
+    func download(path: Path, operation: @escaping @Sendable () async throws -> URL) async throws -> URL {
         let download = join(path: path, waitForCurrent: false, rescanOnComplete: false) ?? start(
             path: path, waitForCurrent: false, rescanOnComplete: false, operation: operation,
             observer: Observer(succeeded: {}, rescan: {}, failed: { _ in }, ended: {})
@@ -128,7 +128,7 @@ final class InFlightDownloads {
     /// 给这个路径新开一次下载，记成它现在算数的那一次。`operation` 是底层的下载，在这个函数返回以后才开始跑，
     /// 所以返回之前 `observer` 里的哪一个都不会被调。
     func start(
-        path: String,
+        path: Path,
         waitForCurrent: Bool,
         rescanOnComplete: Bool,
         operation: @escaping @Sendable () async throws -> URL,

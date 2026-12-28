@@ -500,6 +500,28 @@ final class PreferencesSyncEngineTests: XCTestCase {
         XCTAssertEqual(FavoriteEntryStorage.decode(unknown), .entries([FavoriteEntry(location: .iCloud("甲.md"), isFolder: false, addedAt: 1)]))
     }
 
+    /// 只有本机的认不出：去掉它们，iCloud 的一条不少，同步照常。iCloud 的、认不出是哪种的也有坏的，就是整份读不出：
+    /// 当成只少了本机的，少掉的 iCloud 收藏会被当成在本机取消了，去删云端的。
+    func testUnknownLocalEntriesDoNotHideUnreadableCloudOnes() throws {
+        let good = FavoriteEntry(location: .iCloud("甲.md"), isFolder: false, addedAt: 1, account: accountA)
+        let goodJSON = try XCTUnwrap(String(data: JSONEncoder().encode(good), encoding: .utf8))
+        func decode(_ items: String...) -> FavoriteEntryStorage.Loaded {
+            FavoriteEntryStorage.decode(Data("[\(([goodJSON] + items).joined(separator: ","))]".utf8))
+        }
+        let local = #"{"kind":"workspace","path":"笔记/甲.md","folder":false,"addedAt":2}"#
+        XCTAssertEqual(decode(local), .withoutUnknownLocal([good]))
+        XCTAssertEqual(decode(local, local.replacing("笔记/甲.md", with: "External:资料")), .withoutUnknownLocal([good]))
+        let broken = [
+            #"{"kind":"iCloud","path":5,"folder":false,"addedAt":3}"#, #"{"kind":"iCloud","folder":false,"addedAt":3}"#,
+            #"{"kind":"以后才有的","path":"笔记/乙.md"}"#, #"{"path":"笔记/乙.md"}"#, "{}", "7", #""文字""#, "null",
+        ]
+        for item in broken {
+            XCTAssertEqual(decode(item), .unreadable(recovered: [good]), item)
+            XCTAssertEqual(decode(local, item), .unreadable(recovered: [good]), item)
+            XCTAssertEqual(decode(item, local), .unreadable(recovered: [good]), item)
+        }
+    }
+
     func testReconcilingAccount() {
         let mine = FavoriteEntry(location: .iCloud("我.md"), isFolder: false, addedAt: 1, account: accountA)
         let theirs = FavoriteEntry(location: .iCloud("他.md"), isFolder: false, addedAt: 2, account: accountB)

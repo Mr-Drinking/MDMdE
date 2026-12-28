@@ -181,7 +181,7 @@ final class FormatToggleTests: XCTestCase {
 
     /// 粘贴网址、「拷贝路径」拷的。`|` 是插入点，一对 `|` 之间是选中的字，`@` 是写进去的地址。
     func testPastingALink() {
-        func paste(_ address: String, into marked: String, of document: String = "库/深/稿.md") -> String {
+        func paste(_ address: String, into marked: String, of document: WorkspacePath = "库/深/稿.md") -> String {
             let parts = marked.components(separatedBy: "|"), text = parts.joined() as NSString, start = parts[0].utf16.count
             let selection = NSRange(location: start, length: parts.count > 2 ? parts[1].utf16.count : 0)
             guard let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text as String), of: document) else {
@@ -225,12 +225,12 @@ final class FormatToggleTests: XCTestCase {
             XCTAssertEqual(paste(inside, into: before), after)
         }
         for (document, address, written) in [
-            ("库/稿.md", inside, "图/a%20b'.png"), ("稿.md", "Local://图.png", "图.png"), ("iCloud:库/稿.md", "iCloud://库/图.png", "图.png"),
-            ("External:库/深/稿.md", "External://库/图.png", "../图.png"),
+            ("库/稿.md", inside, "图/a%20b'.png"), ("稿.md", "Local://图.png", "图.png"), ("iCloud://库/稿.md", "iCloud://库/图.png", "图.png"),
+            ("External://库/深/稿.md", "External://库/图.png", "../图.png"),
             // 别的根文件夹里的怎么写都显示不出
-            ("日记/稿.md", inside, inside), ("iCloud:库/稿.md", inside, inside), ("库/稿.md", "Local://图.png", "Local://图.png"), ("External:甲/稿.md", "External://乙/图.png", "External://乙/图.png"),
-        ] {
-            XCTAssertEqual(paste(address, into: "![](|)", of: document), "![](\(written)|)", document)
+            ("日记/稿.md", inside, inside), ("iCloud://库/稿.md", inside, inside), ("库/稿.md", "Local://图.png", "Local://图.png"), ("External://甲/稿.md", "External://乙/图.png", "External://乙/图.png"),
+        ] as [(WorkspacePath, String, String)] {
+            XCTAssertEqual(paste(address, into: "![](|)", of: document), "![](\(written)|)", document.address)
         }
         // 表格里的竖线和插入点的记号撞了，单独写
         let table = "| 甲 |\n| --- |\n| [文字]() |", caret = (table as NSString).range(of: "](").upperBound
@@ -361,15 +361,15 @@ final class FormatToggleTests: XCTestCase {
 final class WorkspaceLogicTests: XCTestCase {
 
     func testPathResolutionVariants() {
-        let workspaces = ["我的笔记", "MDMdE"]
-        let docs: Set<String> = [
+        let workspaces: [WorkspacePath] = ["我的笔记", "MDMdE"]
+        let docs: Set<WorkspacePath> = [
             "我的笔记/日记.md",
             "我的笔记/资料/大纲.md",
             "MDMdE/README.md",
             "MDMdE/docs/scope.md",
             "MDMdE/docs/decisions.md",
         ]
-        let folders: Set<String> = [
+        let folders: Set<WorkspacePath> = [
             "我的笔记",
             "我的笔记/资料",
             "MDMdE",
@@ -378,27 +378,27 @@ final class WorkspaceLogicTests: XCTestCase {
 
         // 完整路径
         XCTAssertEqual(
-            PathResolver.resolve("MDMdE/docs/scope.md", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            PathResolver.resolve("MDMdE/docs/scope.md", currentDocument: nil, lastOpenedFolder: nil, roots: workspaces, documents: docs, folders: folders),
             .document("MDMdE/docs/scope.md")
         )
         // 跨工作区后缀 + 省略 .md
         XCTAssertEqual(
-            PathResolver.resolve("docs/scope", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            PathResolver.resolve("docs/scope", currentDocument: nil, lastOpenedFolder: nil, roots: workspaces, documents: docs, folders: folders),
             .document("MDMdE/docs/scope.md")
         )
         // 相对当前文稿（含 ..）
         XCTAssertEqual(
-            PathResolver.resolve("../README.md", currentDocument: "MDMdE/docs/scope.md", lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            PathResolver.resolve("../README.md", currentDocument: "MDMdE/docs/scope.md", lastOpenedFolder: nil, roots: workspaces, documents: docs, folders: folders),
             .document("MDMdE/README.md")
         )
         // 文件夹定位
         XCTAssertEqual(
-            PathResolver.resolve("/我的笔记/资料/", currentDocument: nil, lastOpenedFolder: nil, workspaceNames: workspaces, documents: docs, folders: folders),
+            PathResolver.resolve("/我的笔记/资料/", currentDocument: nil, lastOpenedFolder: nil, roots: workspaces, documents: docs, folders: folders),
             .folder("我的笔记/资料")
         )
         // 不存在时给出新建建议
         XCTAssertEqual(
-            PathResolver.suggestedNewDocumentPath(from: "docs/new-note", currentDocument: "MDMdE/README.md", defaultWorkspace: "我的笔记", workspaceNames: workspaces, documents: docs, folders: folders),
+            PathResolver.suggestedNewDocumentPath(from: "docs/new-note", currentDocument: "MDMdE/README.md", defaultWorkspace: "我的笔记", roots: workspaces, documents: docs, folders: folders),
             "MDMdE/docs/new-note.md"
         )
     }
@@ -410,33 +410,40 @@ final class WorkspaceLogicTests: XCTestCase {
             ("../../日记/甲.md", "MDMdE/docs/scope.md", "日记/甲.md"), ("../../草稿.md", "MDMdE/docs/scope.md", "草稿.md"), ("../日记", "MDMdE/稿.md", "日记"),
             ("../%E6%97%A5%E8%AE%B0/a%20b.md?x#节", "MDMdE/稿.md", "日记/a b.md"), ("/../日记/甲.md", "MDMdE/docs/scope.md", "日记/甲.md"),
             ("../MDMdE/README.md", "MDMdE/稿.md", "MDMdE/README.md"),
-            ("../日记/甲.md", "iCloud:笔记/稿.md", "iCloud:日记/甲.md"), ("../草稿.md", "iCloud:笔记/稿.md", "iCloud:草稿.md"),
+            ("../日记/甲.md", "iCloud://笔记/稿.md", "iCloud://日记/甲.md"), ("../草稿.md", "iCloud://笔记/稿.md", "iCloud://草稿.md"),
             // 再往上什么都没有；正好停在放着根文件夹的那一层，也说不出是哪个文件夹
-            ("../../../外面.md", "MDMdE/docs/scope.md", nil), ("../外面.md", "草稿.md", nil), ("../外面.md", "iCloud:草稿.md", nil),
-            ("../", "MDMdE/稿.md", nil), ("../..", "MDMdE/docs/scope.md", nil), ("..", "iCloud:笔记/稿.md", nil),
+            ("../../../外面.md", "MDMdE/docs/scope.md", nil), ("../外面.md", "草稿.md", nil), ("../外面.md", "iCloud://草稿.md", nil),
+            ("../", "MDMdE/稿.md", nil), ("../..", "MDMdE/docs/scope.md", nil), ("..", "iCloud://笔记/稿.md", nil),
             // 外部文件夹各在各的地方，绕出去再回来也不行
-            ("../甲.md", "External:资料/深/稿.md", "External:资料/甲.md"), ("../别的/甲.md", "External:资料/稿.md", nil),
-            ("../资料/甲.md", "External:资料/稿.md", nil), ("/../甲.md", "External:资料/深/稿.md", nil),
-        ] as [(String, String, String?)] {
+            ("../甲.md", "External://资料/深/稿.md", "External://资料/甲.md"), ("../别的/甲.md", "External://资料/稿.md", nil),
+            ("../资料/甲.md", "External://资料/稿.md", nil), ("/../甲.md", "External://资料/深/稿.md", nil),
+        ] as [(String, WorkspacePath, WorkspacePath?)] {
             XCTAssertEqual(WorkspacePath.resolveLink(link, from: document), path, "\(document) 里写 \(link)")
         }
     }
 
-    /// 写全的路径从哪一篇里都指到同一个；开头要一字不差（作者定）。
+    /// 写全的路径从哪一篇里都指到同一个；开头要一字不差（作者定）。名字里有冒号的，长得再像开头也只是名字，不会跑到另一处去。
     func testFullAddressesInLinks() {
-        for document in ["MDMdE/docs/scope.md", "草稿.md", "iCloud:笔记/稿.md", "External:资料/稿.md"] {
+        for document: WorkspacePath in ["MDMdE/docs/scope.md", "草稿.md", "iCloud://笔记/稿.md", "External://资料/稿.md"] {
             for (link, path) in [
-                ("Local://笔记/甲.md", "笔记/甲.md"), ("Local://草稿.md", "草稿.md"), ("iCloud://笔记/甲.md#节", "iCloud:笔记/甲.md"), ("iCloud://笔记", "iCloud:笔记"),
-                ("iCloud://%E7%AC%94%E8%AE%B0/a%20b%23.md?x", "iCloud:笔记/a b#.md"), ("External://资料/深/甲", "External:资料/深/甲"),
-                (" iCloud:///笔记//深/./../甲.md ", "iCloud:笔记/甲.md"), ("iCloud://笔记/../日记/甲.md", "iCloud:日记/甲.md"),
+                ("Local://笔记/甲.md", "笔记/甲.md"), ("Local://草稿.md", "草稿.md"), ("iCloud://笔记/甲.md#节", "iCloud://笔记/甲.md"), ("iCloud://笔记", "iCloud://笔记"),
+                ("iCloud://%E7%AC%94%E8%AE%B0/a%20b%23.md?x", "iCloud://笔记/a b#.md"), ("External://资料/深/甲", "External://资料/深/甲"),
+                (" iCloud:///笔记//深/./../甲.md ", "iCloud://笔记/甲.md"), ("iCloud://笔记/../日记/甲.md", "iCloud://日记/甲.md"),
                 // 没有写是哪一个；从最上面再往上
                 ("iCloud://", nil), ("Local:///", nil), ("iCloud://..", nil), ("iCloud://../笔记/甲.md", nil),
-                // 大小写不对的，只有一个冒号的（那是内部的写法），冒号写成百分号编码的，跟着另一处的开头的
+                // 大小写不对的，少了斜杠的，别的网址
                 ("icloud://笔记/甲.md", nil), ("LOCAL://笔记/甲.md", nil), ("iCloud:笔记/甲.md", nil), ("iCloud:/笔记/甲.md", nil),
-                ("iCloud%3A//笔记/甲.md", nil), ("iCloud%3A笔记/甲.md", nil), ("Local://iCloud:笔记/甲.md", nil), ("Local://iCloud%3A笔记/甲.md", nil),
-                ("Local://External%3A资料/甲.md", nil), ("Local://笔记/a%3Ab.md", nil), ("Settings://附件", nil), ("https://笔记/甲.md", nil),
-            ] as [(String, String?)] {
+                ("Settings://附件", nil), ("https://笔记/甲.md", nil), ("a:b.md", nil),
+                ("Local://iCloud:笔记/甲.md", WorkspacePath(.local, ["iCloud:笔记", "甲.md"])), ("Local://iCloud%3A笔记/甲.md", WorkspacePath(.local, ["iCloud:笔记", "甲.md"])),
+                ("iCloud://External%3A资料/甲.md", WorkspacePath(.iCloud, ["External:资料", "甲.md"])), ("Local://笔记/2026-12-27T12:12.md", WorkspacePath(.local, ["笔记", "2026-12-27T12:12.md"])),
+            ] as [(String, WorkspacePath?)] {
                 XCTAssertEqual(WorkspacePath.resolveLink(link, from: document), path, "\(document) 里写 \(link)")
+            }
+            for (link, names) in [
+                ("2026-12-27T12:12.md", ["2026-12-27T12:12.md"]), ("a%3Ab.md", ["a:b.md"]), ("./a:b.md", ["a:b.md"]), ("日记/12:30.md", ["日记", "12:30.md"]),
+                ("iCloud%3A笔记/甲.md", ["iCloud:笔记", "甲.md"]), ("Local%3A//笔记/甲.md", ["Local:", "笔记", "甲.md"]),
+            ] {
+                XCTAssertEqual(WorkspacePath.resolveLink(link, from: document), document.container.appending(contentsOf: names), "\(document) 里写 \(link)")
             }
         }
     }
@@ -462,7 +469,7 @@ final class WorkspaceLogicTests: XCTestCase {
 
     /// 开头改对了，后面的名字只差大小写的也一起改对，照着写就打得开。没有的、认不出的不动。
     func testCorrectionsReachTheRealName() {
-        let id = UUID(), files: Set<String> = ["iCloud:Notes/README.md", "iCloud:Notes/a b.md", "Work/甲.md", "真有／斜杠.md"], folders: Set<String> = ["iCloud:Notes", "Work"]
+        let id = UUID(), files: Set<WorkspacePath> = ["iCloud://Notes/README.md", "iCloud://Notes/a b.md", "Work/甲.md", "真有／斜杠.md"], folders: Set<WorkspacePath> = ["iCloud://Notes", "Work"]
         let settings = SettingsMap(folders: [.init(target: .folder(id), name: "Work", section: "本地工作区")])
         let cases = [
             "iCloud://notes/readme.md?x#节": "iCloud://Notes/README.md?x#节", "iCloud://notes/readme": "iCloud://Notes/README.md", "iCloud://NOTES/A%20B.md": "iCloud://Notes/a%20b.md",
@@ -490,8 +497,8 @@ final class WorkspaceLogicTests: XCTestCase {
     func testCorrectedPart() {
         for (written, actual, part) in [
             ("库/readme.md", "库/README.md", "README.md"), ("库/readme", "库/README.md", "README.md"), ("库/Docs/a.md", "库/docs/a.md", "docs/a.md"),
-            ("Work/甲.md", "work/甲.md", "work/甲.md"), ("iCloud:Work/甲.md", "iCloud:work/甲.md", "work/甲.md"), ("iCloud:readme.md", "iCloud:README.md", "README.md"), ("库", "库", "库"),
-        ] {
+            ("Work/甲.md", "work/甲.md", "work/甲.md"), ("iCloud://Work/甲.md", "iCloud://work/甲.md", "work/甲.md"), ("iCloud://readme.md", "iCloud://README.md", "README.md"), ("库", "库", "库"),
+        ] as [(WorkspacePath, WorkspacePath, String)] {
             XCTAssertEqual(WorkspacePath.correctedPart(of: written, as: actual), part)
         }
     }
@@ -526,40 +533,43 @@ final class WorkspaceLogicTests: XCTestCase {
     /// 图片、音视频还是只读得到自己根文件夹里的：写到外面去的，网页里也读不到（ADR-003「对不可信文稿设防」）。
     func testMediaStaysInItsRootFolder() {
         for (link, document, path) in [
-            ("图/a.png", "库/稿.md", "库/图/a.png"), ("../图.png", "库/文/稿.md", "库/图.png"), ("/图.png", "iCloud:库/文/稿.md", "iCloud:库/图.png"),
+            ("图/a.png", "库/稿.md", "库/图/a.png"), ("../图.png", "库/文/稿.md", "库/图.png"), ("/图.png", "iCloud://库/文/稿.md", "iCloud://库/图.png"),
             ("库/图.png", "散.md", "库/图.png"),
             ("../日记/图.png", "库/稿.md", nil), ("../../图.png", "库/文/稿.md", nil), ("/../日记/图.png", "库/文/稿.md", nil), ("../库/图.png", "库/稿.md", nil),
-            ("../图.png", "散.md", nil), ("../图.png", "External:资料/稿.md", nil),
-            ("Local://库/图.png", "库/稿.md", nil), ("iCloud://库/图.png", "iCloud:库/稿.md", nil),
-        ] as [(String, String, String?)] {
+            ("../图.png", "散.md", nil), ("../图.png", "External://资料/稿.md", nil),
+            ("Local://库/图.png", "库/稿.md", nil), ("iCloud://库/图.png", "iCloud://库/稿.md", nil),
+        ] as [(String, WorkspacePath, WorkspacePath?)] {
             XCTAssertEqual(WorkspacePath.resolveLink(link, from: document, isMedia: true), path, "\(document) 里写 \(link)")
         }
     }
 
     /// 拷贝出来的写全的路径，编码以后就是一个链接，指回原来那个，从哪一篇里都一样。
     func testShownPathsWorkAsLinks() {
-        for path in ["草稿.md", "笔记/甲 乙.md", "笔记/100%/c#.md", "iCloud:日记/2026？/a(1).md", "iCloud:草稿.md", "External:资料/cafe\u{301}/[图].md", "External:资料"] {
-            let link = LinkAddress.encoded(WorkspacePath.displayPath(of: path))
-            for document in ["库/文/稿.md", "散.md", "iCloud:库/稿.md", "External:别的/稿.md"] { XCTAssertEqual(WorkspacePath.resolveLink(link, from: document), path, link) }
+        for path: WorkspacePath in [
+            "草稿.md", "笔记/甲 乙.md", "笔记/100%/c#.md", "iCloud://日记/2026？/a(1).md", "iCloud://草稿.md", "External://资料/cafe\u{301}/[图].md", "External://资料",
+            "Local://iCloud:笔记/甲.md", "iCloud://a:b/12:30.md",
+        ] {
+            let link = LinkAddress.encoded(path.address)
+            for document: WorkspacePath in ["库/文/稿.md", "散.md", "iCloud://库/稿.md", "External://别的/稿.md"] { XCTAssertEqual(WorkspacePath.resolveLink(link, from: document), path, link) }
         }
     }
 
     /// 别处、别的根文件夹里的，点了也是一字不差才打开，只差大小写的说出真名；没有的，建得出来才建议新建。
     func testMatchingAcrossPlaces() {
-        let files: Set<String> = ["笔记/稿.md", "日记/README.md", "草稿.md", "iCloud:笔记/README.md", "External:资料/手册.md"]
-        let folders: Set<String> = ["笔记", "日记", "日记/Docs", "iCloud:笔记", "iCloud:笔记/Docs", "External:资料"]
+        let files: Set<WorkspacePath> = ["笔记/稿.md", "日记/README.md", "草稿.md", "iCloud://笔记/README.md", "External://资料/手册.md"]
+        let folders: Set<WorkspacePath> = ["笔记", "日记", "日记/Docs", "iCloud://笔记", "iCloud://笔记/Docs", "External://资料"]
         for (link, expected) in [
-            ("../日记/README", .exact("日记/README.md")), ("../草稿.md", .exact("草稿.md")), ("iCloud://笔记/README.md", .exact("iCloud:笔记/README.md")),
-            ("External://资料/手册#节", .exact("External:资料/手册.md")), ("../日记/", .folder("日记")), ("../日记", .folder("日记")), ("iCloud://笔记", .folder("iCloud:笔记")),
-            ("../日记/readme.md", .caseMismatch(actualPath: "日记/README.md")), ("iCloud://笔记/readme", .caseMismatch(actualPath: "iCloud:笔记/README.md")),
-            ("iCloud://笔记/docs/", .caseMismatch(actualPath: "iCloud:笔记/Docs")),
+            ("../日记/README", .exact("日记/README.md")), ("../草稿.md", .exact("草稿.md")), ("iCloud://笔记/README.md", .exact("iCloud://笔记/README.md")),
+            ("External://资料/手册#节", .exact("External://资料/手册.md")), ("../日记/", .folder("日记")), ("../日记", .folder("日记")), ("iCloud://笔记", .folder("iCloud://笔记")),
+            ("../日记/readme.md", .caseMismatch(actualPath: "日记/README.md")), ("iCloud://笔记/readme", .caseMismatch(actualPath: "iCloud://笔记/README.md")),
+            ("iCloud://笔记/docs/", .caseMismatch(actualPath: "iCloud://笔记/Docs")),
             // 这几篇在别处才有，不去别处找
-            ("Local://笔记/README.md", .missing(suggestedPath: "笔记/README.md")), ("iCloud://草稿.md", .missing(suggestedPath: "iCloud:草稿.md")),
-            ("../日记/docs/新稿", .missing(suggestedPath: "日记/Docs/新稿.md")), ("iCloud://笔记/docs/新稿.md", .missing(suggestedPath: "iCloud:笔记/Docs/新稿.md")),
-            ("../新稿", .missing(suggestedPath: "新稿.md")), ("External://资料/新稿.md", .missing(suggestedPath: "External:资料/新稿.md")),
+            ("Local://笔记/README.md", .missing(suggestedPath: "笔记/README.md")), ("iCloud://草稿.md", .missing(suggestedPath: "iCloud://草稿.md")),
+            ("../日记/docs/新稿", .missing(suggestedPath: "日记/Docs/新稿.md")), ("iCloud://笔记/docs/新稿.md", .missing(suggestedPath: "iCloud://笔记/Docs/新稿.md")),
+            ("../新稿", .missing(suggestedPath: "新稿.md")), ("External://资料/新稿.md", .missing(suggestedPath: "External://资料/新稿.md")),
             // 没有这个根文件夹；外部文件夹外面没有地方放；写的是文件夹；开头写错了
             ("../没有的/新稿.md", .missing(suggestedPath: nil)), ("iCloud://资料/新稿.md", .missing(suggestedPath: nil)), ("External://新稿.md", .missing(suggestedPath: nil)),
-            ("iCloud://没有的/", .missing(suggestedPath: nil)), ("icloud://笔记/README.md", .missing(suggestedPath: nil)), ("iCloud://笔记/a%3Ab.md", .missing(suggestedPath: nil)),
+            ("iCloud://没有的/", .missing(suggestedPath: nil)), ("icloud://笔记/README.md", .missing(suggestedPath: nil)), ("iCloud://笔记/a%3Ab.md", .missing(suggestedPath: "iCloud://笔记/a:b.md")),
         ] as [(String, LocalLinkMatch)] {
             XCTAssertEqual(LocalLinkMatch.resolve(link, from: "笔记/稿.md", files: files, folders: folders), expected, link)
         }
@@ -569,7 +579,7 @@ final class WorkspaceLogicTests: XCTestCase {
             ("2026.12.26", "2026.12.26.md"), ("版本1.2", "版本1.2.md"), ("第3.5节#一", "第3.5节.md"), ("www.a.com", "www.a.com.md"), ("甲", "甲.md"), ("说明.TXT", "说明.TXT"), ("甲.ts", "甲.ts"),
             ("图.svg", nil), ("图.PNG", nil), ("附录.pdf", nil), ("信.rtf", nil), ("片.mov", nil), ("表.xlsx", nil),
         ] as [(String, String?)] {
-            XCTAssertEqual(LocalLinkMatch.resolve(link, from: "笔记/稿.md", files: files, folders: folders), .missing(suggestedPath: name.map { "笔记/" + $0 }), link)
+            XCTAssertEqual(LocalLinkMatch.resolve(link, from: "笔记/稿.md", files: files, folders: folders), .missing(suggestedPath: name.map { "笔记/\($0)" }), link)
         }
     }
 
@@ -601,12 +611,12 @@ final class WorkspaceLogicTests: XCTestCase {
     }
 
     func testLocalLinkMatchDistinguishesExactCaseMismatchAndMissing() {
-        let files: Set<String> = [
+        let files: Set<WorkspacePath> = [
             "MDMdE/README.md",
             "MDMdE/Docs/Note.MD",
             "MDMdE/Docs/Guide.md",
         ]
-        let folders: Set<String> = [
+        let folders: Set<WorkspacePath> = [
             "MDMdE",
             "MDMdE/Docs",
         ]
@@ -651,20 +661,20 @@ final class WorkspaceLogicTests: XCTestCase {
 
     /// 指着文件夹的各种写法。以 `/` 收尾的只认文件夹；别的先看文稿，有同名的挨着时（`甲.md` 和 `甲`），是省了 `.md` 的那一篇。
     func testLinksToFolders() {
-        let files: Set<String> = ["库/稿.md", "库/甲.md", "库/甲/乙.md", "库.md"], folders: Set<String> = ["库", "库/甲", "库/甲/a b", "库/Docs"]
+        let files: Set<WorkspacePath> = ["库/稿.md", "库/甲.md", "库/甲/乙.md", "库.md"], folders: Set<WorkspacePath> = ["库", "库/甲", "库/甲/a b", "库/Docs"]
         for (link, source, folder) in [
             ("甲/", "库/稿.md", "库/甲"), ("./甲/", "库/稿.md", "库/甲"), ("%E7%94%B2/", "库/稿.md", "库/甲"), ("甲%2F", "库/稿.md", "库/甲"), ("甲/#节", "库/稿.md", "库/甲"),
             ("甲/?plain=1", "库/稿.md", "库/甲"), ("甲/a%20b", "库/稿.md", "库/甲/a b"), ("甲/.", "库/稿.md", "库/甲"), ("Docs", "库/稿.md", "库/Docs"),
             // 根文件夹旁边有一篇同名的散文稿，也不是它
             ("..", "库/甲/乙.md", "库"), ("../", "库/甲/乙.md", "库"), ("./", "库/稿.md", "库"), (".", "库/甲/乙.md", "库/甲"), ("/", "库/甲/乙.md", "库"), ("库/", "库.md", "库"),
-        ] {
+        ] as [(String, WorkspacePath, WorkspacePath)] {
             XCTAssertEqual(LocalLinkMatch.resolve(link, from: source, files: files, folders: folders), .folder(folder), link)
         }
         XCTAssertEqual(LocalLinkMatch.resolve("甲", from: "库/稿.md", files: files, folders: folders), .exact("库/甲.md"))
         XCTAssertEqual(LocalLinkMatch.resolve("甲#节", from: "库/稿.md", files: files, folders: folders), .exact("库/甲.md"))
         XCTAssertEqual(LocalLinkMatch.resolve("甲.md", from: "库/稿.md", files: files, folders: folders), .exact("库/甲.md"))
         // 只差大小写的先说真名，和文稿一样
-        for (link, beside, actual) in [("docs/", "库/docs.md", "库/Docs"), ("docs/", "库/DOCS.md", "库/Docs"), ("docs", "库/DOCS.md", "库/DOCS.md"), ("docs", "库/别的.md", "库/Docs")] {
+        for (link, beside, actual) in [("docs/", "库/docs.md", "库/Docs"), ("docs/", "库/DOCS.md", "库/Docs"), ("docs", "库/DOCS.md", "库/DOCS.md"), ("docs", "库/别的.md", "库/Docs")] as [(String, WorkspacePath, WorkspacePath)] {
             XCTAssertEqual(LocalLinkMatch.resolve(link, from: "库/稿.md", files: files.union([beside]), folders: folders), .caseMismatch(actualPath: actual), "\(link) \(beside)")
         }
         // 没有这个文件夹的，旁边有同名的文稿也不是它，也不建议新建一篇
@@ -675,16 +685,16 @@ final class WorkspaceLogicTests: XCTestCase {
     }
 
     func testSuggestedNewDocumentPathCanonicalizesExistingAncestorsAndUppercaseExtension() {
-        let workspaces = ["MDMdE"]
-        let docs: Set<String> = ["MDMdE/Docs/Scope.md"]
-        let folders: Set<String> = ["MDMdE", "MDMdE/Docs"]
+        let workspaces: [WorkspacePath] = ["MDMdE"]
+        let docs: Set<WorkspacePath> = ["MDMdE/Docs/Scope.md"]
+        let folders: Set<WorkspacePath> = ["MDMdE", "MDMdE/Docs"]
 
         XCTAssertEqual(
             PathResolver.suggestedNewDocumentPath(
                 from: "mdmde/docs/Draft.MD",
                 currentDocument: nil,
                 defaultWorkspace: "MDMdE",
-                workspaceNames: workspaces,
+                roots: workspaces,
                 documents: docs,
                 folders: folders
             ),

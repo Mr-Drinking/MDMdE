@@ -12,8 +12,8 @@
 - 系统框架的行为看不懂时，在自己的代码里下断点看调用栈里的方法名，或者对框架方法下符号断点。
 - App数据容器的绝对地址会变，不要存进偏好或磁盘留到下次启动比。iOS 27.3模拟器上每次`simctl install`（同版本重装、升级、降级都算）都换一个目录名，
   里面的文件原样搬过去，inode和时间不变；真机更新App时变不变**未验证**。苹果DTS说iOS一直是这样，什么时候变没有文档，不该用绝对地址记自家容器里的东西
-  （开发者论坛713793、741964）。自家容器里的存逻辑路径或文件名；备份里已经存了绝对地址，读回来先换成现在的（`SessionBackup.relocated`）。
-  换算时问文件索引，不要拿`Documents`加逻辑路径拼：根文件夹重名、用了保留名时逻辑名字会加序号（磁盘上的`inbox`叫`inbox 2`）。
+  （开发者论坛713793、741964）。自家容器里的存工作区里的路径（`WorkspacePath`）或文件名；备份里已经存了绝对地址，读回来先换成现在的（`SessionBackup.relocated`）。
+  换算时问文件索引，不要拿`Documents`加路径拼：根文件夹重名、用了保留名时列表里的名字会加序号（磁盘上的`inbox`叫`inbox 2`）。
   测试把整个容器目录改个名再启动（`BackupRecoveryTests.testDraftStaysEditableAfterTheContainerMoves`）。
 - SwiftUI 的 `.onChange` 在这一轮 `body` 算完、`UIViewRepresentable.updateUIView` 已经拿到新属性之后才跑：在 `onChange` 里改的
   `@State` 要到下一轮才进得了 `updateUIView`。同一个标签页换文稿那一帧，预览拿到的是「新文稿 + 上一篇的行号」，已经加载好的页面当场就按它排了。
@@ -32,9 +32,12 @@
     认Markdown标记一律按码元，和预览用的markdown-it一致（`BlockParser`）。
     链接里的`#`、`?`也是：「## ⚙️ 设置」的锚点以U+FE0F开头，HTML里照原样写时和`#`凑成一个`Character`，`split(separator: "#")`、`hasPrefix("#")`都认不出
     （`String.split(atFirst:)`按Unicode标量切）。
-    路径里的`/`、`iCloud:`也一样：名字以单独的附标、零宽连接符、变体选择符开头的（键盘打不出，从别处拷来才有），`split(separator: "/")`切不开、`hasPrefix(文件夹 + "/")`认不出，
-    结果是整个文件夹改名、移动时漏掉它，里面开着的稿没先存好。切路径用`WorkspacePath.components`，看在不在文件夹里用`PathIdentity.isStrictDescendant`，都按字节比。
+    路径里的`/`也一样：名字以单独的附标、零宽连接符、变体选择符开头的（键盘打不出，从别处拷来才有），`split(separator: "/")`切不开、`hasPrefix(文件夹 + "/")`认不出，
+    结果是整个文件夹改名、移动时漏掉它，里面开着的稿没先存好。工作区里的路径不写成文字，用`WorkspacePath`；链接、磁盘地址这类本来就是文字的，切用`WorkspacePath.components(of:)`，
+    看在不在文件夹里用`PathIdentity.isSameOrDescendant`，都按字节比。
   - 半个代理项只有系统字符串留得住，写成UTF-8、换成Swift原生串都变成U+FFFD。测这种情形要用`NSString(characters:length:)`造。
+- 名字里的`:`：`lastPathComponent`、`contentsOfDirectory`给的是`:`，系统的显示名（`localizedName`、`FileManager.displayName`）写成`/`，反过来磁盘上也不会有`/`。拿显示名当文件夹的名字，要先换回来
+  （`ExternalFolderNaming`），不然路径断成两截。
 - 等一件异步的事办完，不要用 `.onChange(of:)` 盯一个布尔值：界面刷新之前变真又变回假的，看不到；几件事共用这个值时，别的事没完它就一直是真，一直等不到。
   用 `Observations` 直接等要的那个事实，它先给现在的值，之后变了再给（`PageSwipe.turnPage` 等标签页存完盘，`testPageComesBackOnScreenWhenLeavingIsRefused`）。
 - `NSUbiquitousKeyValueStore` 的 `InitialSyncChange` 按文档是「首次从 iCloud 下载之前的本地写入被丢弃了」才发的，每个账号在一台设备上只来一次。

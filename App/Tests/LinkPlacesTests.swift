@@ -46,7 +46,7 @@ final class LinkPlacesTests: XCTestCase {
 
     /// 点一下，等它到磁盘上看完。`toast` 是这一下该出的轻提示，没有的为空。
     private func tap(
-        _ link: String, from source: String = "笔记/稿.md", in app: App, expecting toast: String? = nil, file: StaticString = #filePath, line: UInt = #line
+        _ link: String, from source: WorkspacePath = "笔记/稿.md", in app: App, expecting toast: String? = nil, file: StaticString = #filePath, line: UInt = #line
     ) async {
         app.window.toastMessage = nil
         app.window.openMarkdownLink(link, fromDocument: source, inNewTab: true)
@@ -64,20 +64,20 @@ final class LinkPlacesTests: XCTestCase {
     /// 从哪一处的文稿里点，都打开写着的那一篇，不会错开成别处同名的。
     func testLinksOpenDocumentsInOtherPlaces() async throws {
         let app = try await makeApp()
-        for source in ["笔记/稿.md", "散.md", "iCloud:笔记/云.md", "External:资料/手册.md"] {
+        for source in ["笔记/稿.md", "散.md", "iCloud://笔记/云.md", "External://资料/手册.md"] as [WorkspacePath] {
             for (link, target) in [
-                ("Local://笔记/README.md", "笔记/README.md"), ("iCloud://%E7%AC%94%E8%AE%B0/README", "iCloud:笔记/README.md"), ("Local://散", "散.md"),
-                ("External://资料/手册.md", "External:资料/手册.md"), ("Local://日记/甲.md", "日记/甲.md"),
-            ] {
+                ("Local://笔记/README.md", "笔记/README.md"), ("iCloud://%E7%AC%94%E8%AE%B0/README", "iCloud://笔记/README.md"), ("Local://散", "散.md"),
+                ("External://资料/手册.md", "External://资料/手册.md"), ("Local://日记/甲.md", "日记/甲.md"),
+            ] as [(String, WorkspacePath)] {
                 await tap(link, from: source, in: app)
-                XCTAssertEqual(app.window.currentDocument, target, "\(source) 里点 \(link)")
+                XCTAssertEqual(app.window.currentDocument, target, "\(source.address) 里点 \(link)")
             }
         }
         for (link, source, target) in [
             ("../日记/甲.md", "笔记/稿.md", "日记/甲.md"), ("../散.md", "笔记/稿.md", "散.md"), ("../笔记/README.md", "日记/甲.md", "笔记/README.md"),
-        ] {
+        ] as [(String, WorkspacePath, WorkspacePath)] {
             await tap(link, from: source, in: app)
-            XCTAssertEqual(app.window.currentDocument, target, "\(source) 里点 \(link)")
+            XCTAssertEqual(app.window.currentDocument, target, "\(source.address) 里点 \(link)")
         }
         XCTAssertTrue(app.window.dialogs.all.isEmpty)
         // 带着标题的，载入以后去找那个标题
@@ -88,7 +88,7 @@ final class LinkPlacesTests: XCTestCase {
     /// 指着文件夹的在文件列表里展开，页面不动。
     func testLinksToFoldersInOtherPlaces() async throws {
         let app = try await makeApp()
-        for (link, folder) in [("../日记/", "日记"), ("../日记", "日记"), ("iCloud://笔记/", "iCloud:笔记"), ("External://资料", "External:资料")] {
+        for (link, folder) in [("../日记/", "日记"), ("../日记", "日记"), ("iCloud://笔记/", "iCloud://笔记"), ("External://资料", "External://资料")] as [(String, WorkspacePath)] {
             app.window.revealTarget = nil
             await tap(link, in: app)
             XCTAssertEqual(app.window.revealTarget, folder, link)
@@ -96,8 +96,8 @@ final class LinkPlacesTests: XCTestCase {
         }
         // 放着根文件夹的那一层，展开那一节
         for (link, source, section) in [
-            ("../", "笔记/稿.md", WorkspaceSection.workspace), ("Local://", "iCloud:笔记/云.md", .workspace), ("iCloud://", "笔记/稿.md", .iCloud), ("External://", "笔记/稿.md", .external),
-        ] {
+            ("../", "笔记/稿.md", .workspace), ("Local://", "iCloud://笔记/云.md", .workspace), ("iCloud://", "笔记/稿.md", .iCloud), ("External://", "笔记/稿.md", .external),
+        ] as [(String, WorkspacePath, WorkspaceSection)] {
             for isExpanded in [false, true] {
                 app.window.setLocationSectionExpanded(section, isExpanded)
                 app.window.fileTreeDetent = WindowModel.collapsedFileSheetDetent
@@ -106,7 +106,7 @@ final class LinkPlacesTests: XCTestCase {
                 XCTAssertTrue(app.window.isLocationSectionExpanded(section), link)
                 XCTAssertEqual(app.window.fileTreeDetent, .medium, link)
                 // 列表长的时候要滚到那里才看得见，本来就展开着的也一样
-                XCTAssertEqual(app.window.revealTarget.map(WorkspacePath.displayScope), section.displayScope, link)
+                XCTAssertEqual(app.window.revealTarget.map(\.scope), section.scope, link)
                 XCTAssertTrue(app.window.dialogs.all.isEmpty, link)
             }
         }
@@ -151,11 +151,11 @@ final class LinkPlacesTests: XCTestCase {
     func testCaseHasToMatch() async throws {
         let app = try await makeApp()
         for (link, message, button, target) in [
-            ("iCloud://笔记/readme.md", "链接“iCloud://笔记/readme.md”的大小写与文稿“README.md”不一致。", "打开“README.md”", "iCloud:笔记/README.md"),
+            ("iCloud://笔记/readme.md", "链接“iCloud://笔记/readme.md”的大小写与文稿“README.md”不一致。", "打开“README.md”", "iCloud://笔记/README.md"),
             ("../日记/甲.MD", "链接“../日记/甲.MD”的大小写与文稿“甲.md”不一致。", "打开“甲.md”", "日记/甲.md"),
             // 根文件夹里面的，照旧提一句别处会怎样
             ("readme.md", "链接“readme.md”的大小写与文稿“README.md”不一致，在GitHub等区分大小写的环境中会失效。", "打开“README.md”", "笔记/README.md"),
-        ] {
+        ] as [(String, String, String, WorkspacePath)] {
             await tap(link, in: app)
             let request = try XCTUnwrap(app.window.pendingMissingLocalLink, link)
             XCTAssertEqual(alert(in: app), ["链接大小写不一致", message, button, "好"])
@@ -174,7 +174,7 @@ final class LinkPlacesTests: XCTestCase {
         await tap("External://ziliao/手册.md", in: app)
         XCTAssertEqual(alert(in: app)?[1], "链接“External://ziliao/手册.md”的大小写与文稿“Ziliao/手册.md”不一致。")
         await tap("External://ziliao/没有.md", in: app)
-        XCTAssertEqual(app.window.pendingMissingLocalLink?.suggestedPath, "External:Ziliao/没有.md")
+        XCTAssertEqual(app.window.pendingMissingLocalLink?.suggestedPath, "External://Ziliao/没有.md")
         XCTAssertEqual(alert(in: app)?.first, "找不到文稿")
         await tap("External://ziliao/没有/", in: app)
         XCTAssertEqual(alert(in: app)?.first, "找不到文件夹")
@@ -187,12 +187,12 @@ final class LinkPlacesTests: XCTestCase {
         try makeFolder(app.env, "Documents/Work", ["a b.md": ""])
         await app.store.rescanAllWorkspacesAsync()
         for (link, correct, target) in [
-            ("icloud://笔记/README.md", "iCloud://笔记/README.md", "iCloud:笔记/README.md"), ("LOCAL://散", "Local://散", "散.md"),
-            ("iCloud：//笔记/README.md", "iCloud://笔记/README.md", "iCloud:笔记/README.md"),
-            ("external%EF%BC%9A//%E8%B5%84%E6%96%99/%E6%89%8B%E5%86%8C.md", "External://资料/手册.md", "External:资料/手册.md"),
-            ("iCloud：／／笔记/README.md", "iCloud://笔记/README.md", "iCloud:笔记/README.md"), ("iCloud:/笔记/云.md", "iCloud://笔记/云.md", "iCloud:笔记/云.md"),
-            ("icloud://笔记/readme.md", "iCloud://笔记/README.md", "iCloud:笔记/README.md"), ("local://work/A%20B.md", "Local://Work/a%20b.md", "Work/a b.md"),
-        ] {
+            ("icloud://笔记/README.md", "iCloud://笔记/README.md", "iCloud://笔记/README.md"), ("LOCAL://散", "Local://散", "散.md"),
+            ("iCloud：//笔记/README.md", "iCloud://笔记/README.md", "iCloud://笔记/README.md"),
+            ("external%EF%BC%9A//%E8%B5%84%E6%96%99/%E6%89%8B%E5%86%8C.md", "External://资料/手册.md", "External://资料/手册.md"),
+            ("iCloud：／／笔记/README.md", "iCloud://笔记/README.md", "iCloud://笔记/README.md"), ("iCloud:/笔记/云.md", "iCloud://笔记/云.md", "iCloud://笔记/云.md"),
+            ("icloud://笔记/readme.md", "iCloud://笔记/README.md", "iCloud://笔记/README.md"), ("local://work/A%20B.md", "Local://Work/a%20b.md", "Work/a b.md"),
+        ] as [(String, String, WorkspacePath)] {
             await tap(link, in: app)
             let request = try XCTUnwrap(app.window.pendingMissingLocalLink, link)
             XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“\(LinkAddress.readable(link))”应为“\(correct)”。", "打开", "好"])
@@ -209,17 +209,18 @@ final class LinkPlacesTests: XCTestCase {
         let app = try await makeApp()
         for (link, path, file) in [
             ("../日记/新/稿", "日记/新/稿.md", "Documents/日记/新/稿.md"), ("../新散.md", "新散.md", "Documents/新散.md"),
-            ("iCloud://笔记/新稿.md", "iCloud:笔记/新稿.md", "Cloud/笔记/新稿.md"), ("iCloud://新云散", "iCloud:新云散.md", "Cloud/新云散.md"),
-            ("External://资料/新稿.md", "External:资料/新稿.md", "外面/资料/新稿.md"), ("Local://日记/云.md", "日记/云.md", "Documents/日记/云.md"),
-        ] {
+            ("iCloud://笔记/新稿.md", "iCloud://笔记/新稿.md", "Cloud/笔记/新稿.md"), ("iCloud://新云散", "iCloud://新云散.md", "Cloud/新云散.md"),
+            ("External://资料/新稿.md", "External://资料/新稿.md", "外面/资料/新稿.md"), ("Local://日记/云.md", "日记/云.md", "Documents/日记/云.md"),
+            ("会议10:30.md", "笔记/会议10:30.md", "Documents/笔记/会议10:30.md"), ("iCloud://笔记/a%3Ab", "iCloud://笔记/a:b.md", "Cloud/笔记/a:b.md"),
+        ] as [(String, WorkspacePath, String)] {
             let before = app.files()
             await tap(link, in: app)
             let request = try XCTUnwrap(app.window.pendingMissingLocalLink, link)
             XCTAssertEqual(request.suggestedPath, path)
             XCTAssertEqual(
                 WindowDialog.missingLink(request).message(in: app.window),
-                "链接“\(link)”指向的文稿"
-                    + (link.hasPrefix("iCloud") ? "可能尚未从iCloud同步，或已被删除。" : link.hasPrefix("..") ? "不存在或已被移动。" : "不在这台设备上，或已被移动。")
+                "链接“\(LinkAddress.decoded(link))”指向的文稿"
+                    + (link.hasPrefix("iCloud") ? "可能尚未从iCloud同步，或已被删除。" : link.contains("://") ? "不在这台设备上，或已被移动。" : "不存在或已被移动。")
             )
             app.window.confirmMissingLink(request)
             try await waitUntil(link) { app.window.currentDocument == path }
@@ -235,12 +236,11 @@ final class LinkPlacesTests: XCTestCase {
             await tap(link, in: app)
             XCTAssertEqual(alert(in: app), [title, message, "好"])
         }
-        // 够不着的，说的是真的原因：走到外面去了，还是名字里有冒号（文件也许就在旁边）
+        // 够不着的，说的是真的原因
         for (link, reason) in [
-            ("../%E5%A4%96%E9%9D%A2.md", "指向“资料”文件夹外面，无法访问"), ("会议10:30.md", "里的名称带有冒号，无法打开"),
-            ("iCloud://笔记/a%3Ab.md", "里的名称带有冒号，无法打开"), ("?x=1", "指向的位置无法访问"),
+            ("../%E5%A4%96%E9%9D%A2.md", "指向“资料”文件夹外面，无法访问"), ("?x=1", "指向的位置无法访问"),
         ] {
-            await tap(link, from: "External:资料/手册.md", in: app)
+            await tap(link, from: "External://资料/手册.md", in: app)
             XCTAssertEqual(alert(in: app), ["无法打开链接", "链接“\(link.removingPercentEncoding ?? link)”\(reason)。", "好"])
         }
         // 不是文字的不给新建
@@ -250,7 +250,7 @@ final class LinkPlacesTests: XCTestCase {
         }
         // 外部文件夹外面没有地方放，真走到新建这一步也不会落到本地
         do {
-            _ = try await app.store.createDocumentAtFullLogicalPath("External:新稿.md")
+            _ = try await app.store.createDocumentAtFullLogicalPath("External://新稿.md")
             XCTFail("建出来了")
         } catch {}
         XCTAssertEqual(app.files(), before)
@@ -291,7 +291,7 @@ final class LinkPlacesTests: XCTestCase {
     /// 设置的各级一样按选项、按菜单里指定的打开。没有这一级的、大小写不对的留在原处，说一声。
     func testLinksToSettings() async throws {
         let app = try await makeApp(), window = app.window
-        let folder = try XCTUnwrap(app.store.workspace(named: "日记"))
+        let folder = try XCTUnwrap(app.store.workspace(at: "日记"))
         for (link, place) in [
             ("Settings://", SettingsPlace.main), ("Settings://%E9%99%84%E4%BB%B6", .attachments), ("Settings://附件/日记/", .assetFolder(.folder(folder.id))),
             ("Settings://关于斟酌/法律信息/GPL-3.0", .legalText(.gpl)),

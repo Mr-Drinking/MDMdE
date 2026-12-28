@@ -12,7 +12,7 @@ import XCTest
 /// 看的是编辑器里行号栏真的在不在。记录怎么跟着文稿走在包里测（`DocumentLineNumbersTests`）。
 @MainActor
 final class DocumentLineNumbersTests: XCTestCase {
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     /// 这个窗口里，这一篇的编辑器此刻有没有行号栏。编辑器还没有才建，已经有的直接读：
     /// 再取一次会顺手套上最新的偏好，看不出改的那一刻有没有跟着变。
@@ -84,7 +84,7 @@ final class DocumentLineNumbersTests: XCTestCase {
         _ = try await loadedSession(path, in: app.win)
         app.win.toggleLineNumbers()
         app.win.rename(path: path, to: "乙.md")
-        let renamed = folder + "/乙.md"
+        let renamed = folder.appending("乙.md")
         try await waitUntil("改名") { app.win.currentDocument == renamed }
         let moved = try await loadedSession(renamed, in: app.win)
         XCTAssertTrue(try showsGutter(moved, in: app.win))

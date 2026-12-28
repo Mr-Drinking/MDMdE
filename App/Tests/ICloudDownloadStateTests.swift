@@ -16,7 +16,7 @@ import XCTest
 
 @MainActor
 final class ICloudDownloadStateTests: XCTestCase {
-    private let folder = "iCloud:随笔"
+    private let folder: WorkspacePath = "iCloud://随笔"
 
     // MARK: - 共用一次下载
 
@@ -64,7 +64,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         let env = try makeEnvironment()
         try writePlaceholder(for: "云端稿.md", in: env)
         let gate = DownloadGate()
-        let store = makeStore(env, gate: gate), path = "\(folder)/云端稿.md"
+        let store = makeStore(env, gate: gate), path = folder.appending("云端稿.md")
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
         window.requestDownloadICloudItem(path)
@@ -88,7 +88,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         let env = try makeEnvironment()
         try writePlaceholder(for: "云端稿.md", in: env)
         let gate = DownloadGate()
-        let store = makeStore(env, gate: gate), path = "\(folder)/云端稿.md"
+        let store = makeStore(env, gate: gate), path = folder.appending("云端稿.md")
         let window = WindowModel(shared: SharedAppStore(store: store, defaults: env.defaults), isPrimaryWindow: false)
         window.requestRename(path)
         let download = Task { try await store.ensureDownloaded(path: path) }
@@ -107,7 +107,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         try writePlaceholder(for: "云端稿.md", in: env)
         let gate = DownloadGate()
         let store = makeStore(env, gate: gate)
-        let path = "\(folder)/云端稿.md"
+        let path: WorkspacePath = "\(folder)/云端稿.md"
         XCTAssertEqual(store.syncStatus(for: path), .notDownloaded)
 
         let first = Task { try await store.ensureDownloaded(path: path) }
@@ -169,7 +169,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         try writePlaceholder(for: "云端稿.md", in: env)
         let gate = DownloadGate()
         let store = makeStore(env, gate: gate)
-        let path = "\(folder)/云端稿.md"
+        let path: WorkspacePath = "\(folder)/云端稿.md"
 
         let early = Task { try await store.ensureDownloaded(path: path) }
         early.cancel()
@@ -196,7 +196,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         // 底层的下载收到取消以后过一会儿才停下来
         gate.endsWhenCancelled = false
         let store = makeStore(env, gate: gate)
-        let path = "\(folder)/云端稿.md"
+        let path: WorkspacePath = "\(folder)/云端稿.md"
 
         let first = Task { try await store.ensureDownloaded(path: path) }
         try await waitUntil("下载开始") { gate.callCount == 1 }
@@ -230,7 +230,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         try writePlaceholder(for: "云端稿.md", in: env)
         let gate = DownloadGate()
         let store = makeStore(env, gate: gate)
-        let path = "\(folder)/云端稿.md"
+        let path: WorkspacePath = "\(folder)/云端稿.md"
 
         let ordinary = Task { try await store.ensureDownloaded(path: path) }
         try await waitUntil("普通的下载开始") { gate.callCount == 1 }
@@ -269,8 +269,8 @@ final class ICloudDownloadStateTests: XCTestCase {
         try writePlaceholder(for: "乙.md", in: env)
         let gate = DownloadGate()
         let store = makeStore(env, gate: gate)
-        let first = "\(folder)/甲.md"
-        let second = "\(folder)/乙.md"
+        let first: WorkspacePath = "\(folder)/甲.md"
+        let second: WorkspacePath = "\(folder)/乙.md"
 
         // 不要求重新扫描（批量下载时每个文件都这样，最后统一扫一次）
         let quiet = Task { try await store.ensureDownloaded(path: first, rescanOnComplete: false) }
@@ -311,7 +311,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         try writeFile("已有.md", in: env)
         let gate = DownloadGate()
         let store = makeStore(env, gate: gate)
-        let path = "\(folder)/已有.md"
+        let path: WorkspacePath = "\(folder)/已有.md"
         let key = try metadataKey(for: path, in: store)
         let outdated = ICloudItemAvailability(syncStatus: .outdated, isMissingLocalContent: false, canRequestDownload: true)
 
@@ -378,9 +378,9 @@ final class ICloudDownloadStateTests: XCTestCase {
         try writeFile("丙.md", in: env)
         let gate = DownloadGate()
         let store = makeStore(env, gate: gate)
-        let first = "\(folder)/甲.md"
-        let second = "\(folder)/乙.md"
-        let third = "\(folder)/丙.md"
+        let first: WorkspacePath = "\(folder)/甲.md"
+        let second: WorkspacePath = "\(folder)/乙.md"
+        let third: WorkspacePath = "\(folder)/丙.md"
         let metadata = [
             try metadataKey(for: first, in: store):
                 ICloudItemAvailability(syncStatus: .notDownloaded, isMissingLocalContent: true, canRequestDownload: true),
@@ -409,7 +409,7 @@ final class ICloudDownloadStateTests: XCTestCase {
             // 元数据还是旧的那一份，没有重新扫描，也没有新的元数据
             XCTAssertEqual(store.syncStatus(for: path), .current, "下完以后不等元数据刷新")
             XCTAssertFalse(store.isCloudOnlyFile(path))
-            XCTAssertEqual(store.readTextFromDisk(at: path), "# \(WorkspacePath.name(of: path))\n")
+            XCTAssertEqual(store.readTextFromDisk(at: path), "# \(path.name)\n")
         }
         XCTAssertEqual(store.syncStatus(for: third), .uploading, "别的文件的记录不动")
         XCTAssertEqual(store.syncStatus(for: folder), .uploading)
@@ -421,7 +421,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         let env = try makeEnvironment()
         try writeFile("已有.md", in: env)
         let store = makeStore(env, gate: DownloadGate())
-        let path = "\(folder)/已有.md"
+        let path: WorkspacePath = "\(folder)/已有.md"
         let key = try metadataKey(for: path, in: store)
         store.applyMetadataAvailability([
             key: ICloudItemAvailability(syncStatus: .error, isMissingLocalContent: true, canRequestDownload: true),
@@ -445,15 +445,14 @@ final class ICloudDownloadStateTests: XCTestCase {
     /// 每个文件夹的徽标都等于它下面所有文件现在的状态合起来：汇总和文件的状态没有对不上的时候。
     private func assertFolderBadgesMatchFiles(_ store: WorkspaceStore, file: StaticString = #filePath, line: UInt = #line) {
         for folder in store.folders.sorted() {
-            let prefix = folder + "/"
-            let descendants = store.files.filter { $0.hasPrefix(prefix) }.map { store.availability(for: $0) }
+            let descendants = store.files.filter { $0.isDescendant(of: folder) }.map { store.availability(for: $0) }
             let expectedStatus = descendants.map(\.syncStatus).reduce(.current, ICloudItemSyncStatus.merged)
             let expectedDownloadable = descendants.contains {
                 ($0.canRequestDownload || $0.isMissingLocalContent) && $0.syncStatus != .downloading
             }
-            XCTAssertEqual(store.syncStatus(for: folder), expectedStatus, "“\(folder)”的徽标", file: file, line: line)
+            XCTAssertEqual(store.syncStatus(for: folder), expectedStatus, "“\(folder.address)”的徽标", file: file, line: line)
             XCTAssertEqual(
-                store.canRequestDownload(for: folder), expectedDownloadable, "“\(folder)”能不能立即下载", file: file, line: line
+                store.canRequestDownload(for: folder), expectedDownloadable, "“\(folder.address)”能不能立即下载", file: file, line: line
             )
         }
     }
@@ -476,7 +475,7 @@ final class ICloudDownloadStateTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(40))
     }
 
-    private func metadataKey(for path: String, in store: WorkspaceStore) throws -> String {
+    private func metadataKey(for path: WorkspacePath, in store: WorkspaceStore) throws -> String {
         ICloudSyncService.normalizedPathKey(for: try XCTUnwrap(store.url(for: path)))
     }
 
@@ -534,7 +533,7 @@ extension ICloudDownloadStateTests {
         let gate = DownloadGate()
         gate.endsWhenCancelled = false
         let store = makeStore(old, gate: gate)
-        let path = "\(folder)/云端稿.pdf"
+        let path: WorkspacePath = "\(folder)/云端稿.pdf"
         let first = Task { try await store.ensureDownloaded(path: path) }
         try await waitUntil("开始下载") { gate.callCount == 1 }
         await store.updateICloudState(.loading)

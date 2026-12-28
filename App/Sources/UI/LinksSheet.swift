@@ -9,7 +9,7 @@ import MarkdownCore
 import SwiftUI
 
 struct LinksSheet: View {
-    let path: String
+    let path: WorkspacePath
     /// 在哪一页上打开的。从文件列表里打开的为空：那时当前页就算也叫这个名字，也可能是和原件断开的旧页，不看它
     let tabID: UUID?
     @Environment(WindowModel.self) private var model
@@ -32,7 +32,7 @@ struct LinksSheet: View {
                 if isOldPage {
                     ContentUnavailableView("无法检查链接", systemImage: "link", description: Text("原文件不可用。"))
                 } else if showsNothing {
-                    let none = canSearch ? ["没有文稿引用“\(WorkspacePath.name(of: path))”。"] : []
+                    let none = canSearch ? ["没有文稿引用“\(path.name)”。"] : []
                     ContentUnavailableView(
                         canSearch ? "没有引用" : "无法查找引用", systemImage: "doc.text.magnifyingglass",
                         description: Text((none + notSearched).joined(separator: "\n"))
@@ -40,7 +40,7 @@ struct LinksSheet: View {
                 }
             }
             .navigationTitle("链接与引用")
-            .navigationSubtitle(WorkspacePath.name(of: path))
+            .navigationSubtitle(path.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -55,7 +55,7 @@ struct LinksSheet: View {
     // MARK: - 断链
 
     /// 预览里点得动的才算链接，不能预览的没有。
-    private var checksLinks: Bool { WorkspacePath.isMarkdownFile(path) }
+    private var checksLinks: Bool { path.isMarkdown }
 
     private var brokenLinks: some View {
         Section {
@@ -85,12 +85,12 @@ struct LinksSheet: View {
 
     private var referencingDocuments: some View {
         let links = panel.references.links
-        let names = Dictionary(grouping: Set(links.map(\.path)), by: WorkspacePath.name(of:))
+        let names = Dictionary(grouping: Set(links.map(\.path)), by: \.name)
         return Section {
             ForEach(Array(links.enumerated()), id: \.offset) { _, item in
-                let name = WorkspacePath.name(of: item.path)
+                let name = item.path.name
                 // 有几篇同名时写全路径，分得清是哪一篇
-                row(item.excerpt, names[name]?.count == 1 ? name : model.displayPath(of: item.path), line: item.link.line) {
+                row(item.excerpt, names[name]?.count == 1 ? name : item.path.address, line: item.link.line) {
                     model.openFile(item.path, atOneBasedLine: item.link.line + 1)
                 }
             }
@@ -164,19 +164,24 @@ struct LinksSheet: View {
 
 extension LinkCheck.BrokenLink {
     /// 面板上写的原因。`documentPath`：写着这个链接的文稿。
-    func explanation(in documentPath: String) -> String {
-        let name = WorkspacePath.name(of: target)
+    func explanation(in documentPath: WorkspacePath) -> String {
+        // 指着设置的没有路径
+        let path: WorkspacePath?, name: String
+        switch target {
+        case .path(let target): (path, name) = (target, target.name)
+        case .setting(let setting): (path, name) = (nil, setting)
+        }
         switch reason {
         case .noFile:
             // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`
-            return WorkspacePath.isICloudContainerPath(target) ? "找不到“\(name)”，可能尚未从iCloud同步" : "找不到“\(name)”"
-        case .wrongCase(let actual): return "大小写不一致，应为“\(WorkspacePath.correctedPart(of: target, as: actual))”"
+            return path?.isInICloud == true ? "找不到“\(name)”，可能尚未从iCloud同步" : "找不到“\(name)”"
+        case .wrongCase(let actual): return "大小写不一致，应为“\(WorkspacePath.correctedPart(of: path ?? actual, as: actual))”"
         case .misspelled(let correct): return "链接写法有误，应为“\(LinkAddress.readable(correct))”"
-        case .noSetting: return "设置里没有“\(target)”"
+        case .noSetting: return "设置里没有“\(name)”"
         case .ambiguousSetting(let titles): return "有\(titles.count)个同名的文件夹，应写成\(titles.map { "“\($0)”" }.joined(separator: "或"))"
         case .fullAddressInMedia: return "图片、音频和视频只能用所在根文件夹里的，应写相对路径"
         case .noAnchor(let id):
-            return target == documentPath ? "此文件里没有标题“\(id)”" : "“\(name)”里没有标题“\(id)”"
+            return path == documentPath ? "此文件里没有标题“\(id)”" : "“\(name)”里没有标题“\(id)”"
         }
     }
 }

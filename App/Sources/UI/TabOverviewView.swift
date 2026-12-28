@@ -20,7 +20,7 @@ struct OverviewPicture {
     enum Content {
         case shot(UIImage)
         /// 没有合用的截图，画个替身：起始页跟着 `StartPageView` 画，打开着的文稿画开头的字，没打开过的不去读盘、只写名字，设置也只写名字。
-        case startPage(recent: [String])
+        case startPage(recent: [WorkspacePath])
         case text(String, isEditing: Bool)
         case name(String, symbol: String)
     }
@@ -595,7 +595,7 @@ struct TabThumbnailPreview: View {
                     Text("最近项目").font(.title3.bold())
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(recent, id: \.self) { path in
-                            Label(WorkspacePath.name(of: path), systemImage: "doc.text")
+                            Label(path.name, systemImage: "doc.text")
                                 .lineLimit(1)
                         }
                     }

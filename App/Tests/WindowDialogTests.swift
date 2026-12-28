@@ -19,7 +19,7 @@ final class WindowDialogTests: XCTestCase {
         let app = try makeApp()
         for (deletes, swapped) in [(true, false), (true, true), (false, false), (false, true)] {
             let path = try await app.store.createDocument(in: folder, named: "\(deletes ? "删" : "改")\(swapped ? "换过" : "自己存")")
-            let url = try XCTUnwrap(app.store.url(for: path)), new = "\(folder)/新名\(swapped).md"
+            let url = try XCTUnwrap(app.store.url(for: path)), new = folder.appending("新名\(swapped).md")
             app.second.openFile(path)
             let session = try await loadedSession(path, in: app.second)
             if deletes { app.first.requestDelete([path]) } else { app.first.requestRename(path) }
@@ -79,7 +79,7 @@ final class WindowDialogTests: XCTestCase {
     func testEachConflictAndFallbackIsAskedSeparately() async throws {
         let app = try makeApp(canTrash: false)
         let win = app.first, target = try await app.store.createFolder(in: folder, named: "目标")
-        var sources: [String] = []
+        var sources: [WorkspacePath] = []
         for name in ["甲", "乙", "丙", "丁"] {
             sources.append(try await app.store.createDocument(in: folder, named: name))
             if sources.count <= 2 { _ = try await app.store.createDocument(in: target, named: name) }
@@ -91,10 +91,10 @@ final class WindowDialogTests: XCTestCase {
             win.confirmDelete(request)
         }
         try await waitUntil { win.dialogs.all.count == 4 }
-        func conflict(_ source: String) -> PendingMoveConflict? {
+        func conflict(_ source: WorkspacePath) -> PendingMoveConflict? {
             win.dialogs.all.lazy.compactMap { if case .moveConflict(let request) = $0, request.conflict.sourcePath == source { request } else { nil } }.first
         }
-        func fallback(_ path: String) -> PendingDeleteRequest? {
+        func fallback(_ path: WorkspacePath) -> PendingDeleteRequest? {
             win.dialogs.all.lazy.compactMap { if case .delete(let request) = $0, request.isPermanentFallback, request.paths == [path] { request } else { nil } }.first
         }
         // 从后往前答，答案各归各的
@@ -158,7 +158,7 @@ final class WindowDialogTests: XCTestCase {
         }
 
         // 中间被别人换过：不算同一篇，重新问
-        let target = "\(folder)/目标移动", existing = "\(target)/移动.md"
+        let target = folder.appending("目标移动"), existing = target.appending("移动.md")
         let source = try await app.store.createDocument(in: folder, named: "移动")
         app.second.openFile(existing)
         let session = try await loadedSession(existing, in: app.second)
@@ -177,7 +177,7 @@ final class WindowDialogTests: XCTestCase {
     /// 按钮上写的是什么就做什么：新建、改名、删除、同名冲突三个、补救框三个，照标题按，看磁盘上的结果。
     func testButtonsDoWhatTheySay() async throws {
         let app = try makeApp(), win = app.first
-        func text(_ path: String) -> String? { app.store.isFile(path) ? app.store.readTextFromDisk(at: path) : nil }
+        func text(_ path: WorkspacePath) -> String? { app.store.isFile(path) ? app.store.readTextFromDisk(at: path) : nil }
         win.requestCreateDocument(in: folder)
         XCTAssertTrue(win.press("创建", input: "新写的"))
         try await waitUntil { app.store.isFile("\(folder)/新写的.md") }
@@ -192,7 +192,7 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertTrue(win.press("删除"))
         try await waitUntil { !app.store.isFile("\(folder)/改了名.md") }
 
-        func texts(in path: String) throws -> [String] {
+        func texts(in path: WorkspacePath) throws -> [String] {
             try FileManager.default.contentsOfDirectory(at: XCTUnwrap(app.store.url(for: path)), includingPropertiesForKeys: nil)
                 .map { try String(contentsOf: $0, encoding: .utf8) }.sorted()
         }
@@ -226,11 +226,11 @@ final class WindowDialogTests: XCTestCase {
             if !isClosed { await session.discardAndCloseDocument() }
         }
 
-        let conflicted = try await app.store.createDocument(in: folder, named: "有冲突"), legacy = "\(folder)/旧编码.md"
-        try XCTUnwrap("旧编码的字\n".data(using: Self.gb18030)).write(to: app.store.documentsDirectoryURL.appending(path: legacy))
+        let conflicted = try await app.store.createDocument(in: folder, named: "有冲突"), legacy = folder.appending("旧编码.md")
+        try XCTUnwrap("旧编码的字\n".data(using: Self.gb18030)).write(to: app.store.documentsDirectoryURL.appending(path: legacy.inner))
         await app.store.rescanAllWorkspacesAsync()
         for (path, title, dialog) in [(conflicted, "重新载入", WindowDialog.conflictReload), (legacy, "转为UTF-8并编辑", WindowDialog.utf8Convert)]
-            as [(String, String, (PendingDocumentAction) -> WindowDialog)] {
+            as [(WorkspacePath, String, (PendingDocumentAction) -> WindowDialog)] {
             win.openFile(path, inNewTab: true)
             let session = try await loadedSession(path, in: win)
             if path == conflicted {
@@ -279,7 +279,7 @@ final class WindowDialogTests: XCTestCase {
             XCTAssertNil(app.shared.sessions.session(id: first.sessionID))
             XCTAssertTrue(win.discardedCloseBindings.isEmpty)
             XCTAssertFalse(session.isClosed)
-            XCTAssertEqual(session.currentText, "乙没存的字\n".replacingOccurrences(of: "乙", with: second.path.contains("乙") ? "乙" : "甲"))
+            XCTAssertEqual(session.currentText, "乙没存的字\n".replacingOccurrences(of: "乙", with: second.path.name.contains("乙") ? "乙" : "甲"))
         }
     }
 
@@ -320,7 +320,7 @@ final class WindowDialogTests: XCTestCase {
         XCTAssertEqual(session.currentText, "没存的字\n")
 
         // 转UTF-8：另一个窗口里转了
-        let legacy = "\(folder)/旧编码.md"
+        let legacy: WorkspacePath = "\(folder)/旧编码.md"
         try XCTUnwrap("中文内容，转码前只读。\n".data(using: Self.gb18030)).write(to: XCTUnwrap(app.store.url(for: folder)).appending(path: "旧编码.md"))
         await app.store.rescanAllWorkspacesAsync()
         app.second.openFile(legacy)
@@ -530,7 +530,7 @@ final class WindowDialogTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
     private static let gb18030 = String.Encoding(
         rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
     )
@@ -579,7 +579,7 @@ private final class TargetRun {
     private struct Ask {
         let id: UUID
         let window: UUID
-        let path: String
+        let path: WorkspacePath
         let deletes: Bool
         let session: SessionID?
         let answer: (WindowModel) -> Void
@@ -594,9 +594,9 @@ private final class TargetRun {
     private var app: WindowDialogTests.App
     private var random: SplitMix
     private(set) var log: [String] = []
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
     /// 路径 → 磁盘上该是什么内容。
-    private var files: [String: String] = [:]
+    private var files: [WorkspacePath: String] = [:]
     private var trashed: Set<String> = []
     private var asks: [Ask] = []
     private var closed: [WindowModel] = []
@@ -610,11 +610,11 @@ private final class TargetRun {
     }
 
     private func text() -> String { serial += 1; return "内容\(serial)\n" }
-    private func url(_ path: String) -> URL { app.store.documentsDirectoryURL.appending(path: path) }
+    private func url(_ path: WorkspacePath) -> URL { app.store.documentsDirectoryURL.appending(path: path.inner) }
     private func window(_ id: UUID) -> WindowModel? { ([app.first, app.second] + closed).first { $0.windowID == id } }
 
     /// 多数时候挑正问着的那几个，不然碰不到「问着的时候它变了」。
-    private func somePath() -> String? {
+    private func somePath() -> WorkspacePath? {
         let asked = Set(asks.filter(\.isOpen).map(\.path)).intersection(files.keys).sorted()
         return (Int.random(in: 0..<3, using: &random) > 0 ? asked.randomElement(using: &random) : nil) ?? files.keys.sorted().randomElement(using: &random)
     }
@@ -654,9 +654,9 @@ private final class TargetRun {
         case 12, 13:
             guard let path, let session = await openSession(path) else { return nil }
             let new = text()
-            log.append("\(path)自己存成\(new.dropLast())")
+            log.append("\(path.address)自己存成\(new.dropLast())")
             session.applyExternalBatchReplacement(new)
-            guard await session.flushSaveIfNeeded() else { return "\(path)存不进去" }
+            guard await session.flushSaveIfNeeded() else { return "\(path.address)存不进去" }
             files[path] = new
             // 删除连内容一起认，后来才打开的会话存的盘不知道来历；改名只认文件
             markStale(path) { $0.deletes && $0.session != session.id }
@@ -665,7 +665,7 @@ private final class TargetRun {
         case 14, 15:
             guard let path else { return nil }
             let new = text(), replaces = Bool.random(using: &random)
-            log.append("\(path)在外面\(replaces ? "换成了" : "改成了")\(new.dropLast())")
+            log.append("\(path.address)在外面\(replaces ? "换成了" : "改成了")\(new.dropLast())")
             if replaces {
                 try Data(new.utf8).write(to: url(path), options: .atomic)
             } else {
@@ -684,7 +684,7 @@ private final class TargetRun {
             }
         case 16:
             guard let path, files.count > 1 else { return nil }
-            log.append("\(path)在外面被删了")
+            log.append("\(path.address)在外面被删了")
             try FileManager.default.removeItem(at: url(path))
             files[path] = nil
             markStale(path) { _ in true }
@@ -697,8 +697,8 @@ private final class TargetRun {
             closed.append(app.first)
             app.first = WindowModel(shared: app.shared, isPrimaryWindow: false)
         default:
-            let path = "\(folder)/新\(serial).md", new = text()
-            log.append("外面放进来\(path)，\(new.dropLast())")
+            let path: WorkspacePath = "\(folder)/新\(serial).md", new = text()
+            log.append("外面放进来\(path.address)，\(new.dropLast())")
             try Data(new.utf8).write(to: url(path))
             files[path] = new
             return await rescan()
@@ -706,14 +706,14 @@ private final class TargetRun {
         return nil
     }
 
-    private func markStale(_ path: String, where changes: (Ask) -> Bool) {
+    private func markStale(_ path: WorkspacePath, where changes: (Ask) -> Bool) {
         for index in asks.indices where asks[index].path == path && changes(asks[index]) { asks[index].isStale = true }
     }
 
-    private func ask(_ path: String, deletes: Bool, in win: WindowModel) {
+    private func ask(_ path: WorkspacePath, deletes: Bool, in win: WindowModel) {
         if deletes { win.requestDelete([path]) } else { win.requestRename(path) }
         guard let dialog = win.dialogs.all.last else { return }
-        log.append("\(win === app.first ? "一" : "二")号窗口问\(deletes ? "删" : "改")\(path)")
+        log.append("\(win === app.first ? "一" : "二")号窗口问\(deletes ? "删" : "改")\(path.address)")
         // 同一种只留一个
         for index in asks.indices where asks[index].window == win.windowID && asks[index].deletes == deletes { asks[index].isOpen = false }
         let name = "改\(serial).md"
@@ -727,19 +727,19 @@ private final class TargetRun {
     }
 
     /// 答一个问过的，早就有了结果的、窗口关了的也去按一下。`path`：刚变了的那一个，抢在重扫前面按。
-    private func answer(about path: String? = nil) async -> String? {
+    private func answer(about path: WorkspacePath? = nil) async -> String? {
         let open = asks.indices.filter { asks[$0].isOpen && (path == nil || asks[$0].path == path) }
         if path != nil, open.isEmpty { return nil }
         guard let index = (Int.random(in: 0..<4, using: &random) > 0 ? open.randomElement(using: &random) : nil) ?? asks.indices.randomElement(using: &random)
         else { return nil }
         let ask = asks[index], win = window(ask.window)
         guard Int.random(in: 0..<4, using: &random) > 0 else {
-            log.append("取消\(ask.deletes ? "删" : "改")\(ask.path)")
+            log.append("取消\(ask.deletes ? "删" : "改")\(ask.path.address)")
             win?.cancelDialog(ask.id)
             asks[index].isOpen = false
             return nil
         }
-        log.append("确认\(ask.deletes ? "删" : "改")\(ask.path)\(ask.isOpen ? "" : "（早就有结果了）")\(ask.isStale ? "（目标变了）" : "")")
+        log.append("确认\(ask.deletes ? "删" : "改")\(ask.path.address)\(ask.isOpen ? "" : "（早就有结果了）")\(ask.isStale ? "（目标变了）" : "")")
         guard let win else { return nil }
         // 目标变了的，应用内别的操作带出来的重扫可能已经把它撤下了
         let isAsking = ask.isOpen && win.dialogs.all.contains { $0.id == ask.id }
@@ -771,7 +771,7 @@ private final class TargetRun {
         return nil
     }
 
-    private func openSession(_ path: String) async -> DocumentSession? {
+    private func openSession(_ path: WorkspacePath) async -> DocumentSession? {
         if let session = app.shared.sessions.existingSession(for: path), session.isLoaded { return session }
         guard app.store.isFile(path) else { return nil }
         app.second.openFile(path)
@@ -794,12 +794,12 @@ private final class TargetRun {
                 let queued = win.dialogs.all.map(\.id)
                 return queued == expected.filter { !changed.contains($0) || queued.contains($0) }
             }) else {
-                let names = Dictionary(uniqueKeysWithValues: asks.map { ($0.id, "\($0.deletes ? "删" : "改")\($0.path)") })
+                let names = Dictionary(uniqueKeysWithValues: asks.map { ($0.id, "\($0.deletes ? "删" : "改")\($0.path.address)") })
                 return "\(win === app.first ? "一" : "二")号窗口排着\(win.dialogs.all.map { names[$0.id] ?? "别的" })，该是\(expected.map { names[$0] ?? "" })"
             }
         }
         for (path, contents) in files where (try? String(contentsOf: url(path), encoding: .utf8)) != contents {
-            return "\(path)里该是\(contents.dropLast())，是\((try? String(contentsOf: url(path), encoding: .utf8)) ?? "没有")"
+            return "\(path.address)里该是\(contents.dropLast())，是\((try? String(contentsOf: url(path), encoding: .utf8)) ?? "没有")"
         }
         let names = (try? FileManager.default.contentsOfDirectory(at: app.trash, includingPropertiesForKeys: nil)) ?? []
         let gone = Set(names.compactMap { try? String(contentsOf: $0, encoding: .utf8) })

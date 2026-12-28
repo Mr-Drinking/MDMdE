@@ -632,7 +632,7 @@ final class WindowDialogPresentationTests: XCTestCase {
     /// 弹窗轮到的时候，它问的文件已经在外面换成了另一个，没有任何通知：不出了，直接下一个。
     func testStaleQuestionIsSkippedWhenItsTurnComes() async throws {
         try await launch()
-        let path = "笔记/甲.md", url = try XCTUnwrap(app.store.url(for: path))
+        let path: WorkspacePath = "笔记/甲.md", url = try XCTUnwrap(app.store.url(for: path))
         let first = ask("先问")
         model.requestDelete([path])
         let last = ask("后问")

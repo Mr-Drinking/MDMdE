@@ -17,11 +17,12 @@ import Foundation
 ///   · 深层末项 → 更浅的后续行：较浅的是下一行，分隔线向左回退到下一行的层级；
 ///   · 分区末行：下方没有相邻行，偏移为 0（由系统隐藏末行分隔线）。
 public enum FileTreeSeparatorRules {
-    public struct VisibleRow: Equatable, Sendable {
-        public let path: String
+    /// 一行。`path` 只拿来认是哪一行：文件树里是路径，大纲里是标题的键。
+    public struct VisibleRow<Path: Hashable>: Equatable {
+        public let path: Path
         public let depth: Int
 
-        public init(path: String, depth: Int) {
+        public init(path: Path, depth: Int) {
             self.path = path
             self.depth = depth
         }
@@ -29,15 +30,15 @@ public enum FileTreeSeparatorRules {
 
     /// 把一个分区内当前展开可见的行按显示顺序展平，根工作区深度为 0，每嵌套一层加 1。
     public static func visibleRows(
-        roots: [String],
-        expanded: Set<String>,
-        isFolder: (String) -> Bool,
-        children: (String) -> [String],
-        canExpandRoot: (String) -> Bool = { _ in true }
-    ) -> [VisibleRow] {
-        var result: [VisibleRow] = []
+        roots: [WorkspacePath],
+        expanded: Set<WorkspacePath>,
+        isFolder: (WorkspacePath) -> Bool,
+        children: (WorkspacePath) -> [WorkspacePath],
+        canExpandRoot: (WorkspacePath) -> Bool = { _ in true }
+    ) -> [VisibleRow<WorkspacePath>] {
+        var result: [VisibleRow<WorkspacePath>] = []
 
-        func appendChildren(of folder: String, depth: Int) {
+        func appendChildren(of folder: WorkspacePath, depth: Int) {
             for child in children(folder) {
                 result.append(VisibleRow(path: child, depth: depth))
                 if isFolder(child), expanded.contains(child) {
@@ -56,8 +57,8 @@ public enum FileTreeSeparatorRules {
     }
 
     /// 每行下方分隔线应当对齐的目标层级（相邻两行里较浅的那个）。
-    public static func separatorDepthByPath(for rows: [VisibleRow]) -> [String: Int] {
-        var result: [String: Int] = [:]
+    public static func separatorDepthByPath<Path>(for rows: [VisibleRow<Path>]) -> [Path: Int] {
+        var result: [Path: Int] = [:]
         result.reserveCapacity(rows.count)
         for index in rows.indices {
             let current = rows[index]
@@ -68,9 +69,9 @@ public enum FileTreeSeparatorRules {
     }
 
     /// 每行下方分隔线相对该行自身缩进需要向左回退的层级数（0 表示留在当前行文字左缘）。
-    public static func outdentLevelsByPath(for rows: [VisibleRow]) -> [String: Int] {
+    public static func outdentLevelsByPath<Path>(for rows: [VisibleRow<Path>]) -> [Path: Int] {
         let depths = separatorDepthByPath(for: rows)
-        var result: [String: Int] = [:]
+        var result: [Path: Int] = [:]
         result.reserveCapacity(rows.count)
         for row in rows {
             let target = depths[row.path] ?? row.depth
@@ -81,12 +82,12 @@ public enum FileTreeSeparatorRules {
 
     /// 一步算出分区内每行下方分隔线的左移层级数。
     public static func outdentLevelsByPath(
-        roots: [String],
-        expanded: Set<String>,
-        isFolder: (String) -> Bool,
-        children: (String) -> [String],
-        canExpandRoot: (String) -> Bool = { _ in true }
-    ) -> [String: Int] {
+        roots: [WorkspacePath],
+        expanded: Set<WorkspacePath>,
+        isFolder: (WorkspacePath) -> Bool,
+        children: (WorkspacePath) -> [WorkspacePath],
+        canExpandRoot: (WorkspacePath) -> Bool = { _ in true }
+    ) -> [WorkspacePath: Int] {
         let rows = visibleRows(
             roots: roots,
             expanded: expanded,
@@ -108,9 +109,9 @@ public enum DefaultCreateLocation: String, CaseIterable, Identifiable, Sendable 
 
 /// 新建文稿/文件夹的目标位置。
 public enum CreateItemDestination: Equatable, Sendable {
-    /// 已存在的逻辑文件夹（例如「斟酌笔记」、子文件夹或外部文件夹）。
-    case folder(String)
-    /// 工具栏指定的本机内置目录，不能按显示名查找同名的外部工作区。
+    /// 已存在的文件夹（例如「斟酌笔记」、子文件夹或外部文件夹）。
+    case folder(WorkspacePath)
+    /// 工具栏指定的本机内置目录。
     case builtIn(String)
     /// 工具栏指定的 iCloud 内置目录（`iCloud Container/Documents/斟酌笔记`）。
     case iCloudBuiltIn(String)
@@ -119,13 +120,14 @@ public enum CreateItemDestination: Equatable, Sendable {
     /// 专属 iCloud 容器文稿根目录（`iCloud Container/Documents/`）：iCloud「斟酌笔记」不存在时落到这里。
     case iCloudDocumentsRoot
 
-    /// 用实际落盘的名称构造索引路径。指定目录已包含作用域，内置目录只带名称。
-    public func logicalPath(for name: String) -> String {
+    /// 放进哪一层：一个文件夹，或者放着根文件夹、散文件的那一节自己。新建出来的路径由它往下接落盘的名字。
+    public var container: WorkspacePath {
         switch self {
-        case .appDocumentsRoot: name
-        case .iCloudDocumentsRoot: WorkspacePath.iCloudLogicalRoot(forFolderName: name)
-        case .builtIn(let folder), .folder(let folder): "\(folder)/\(name)"
-        case .iCloudBuiltIn(let folder): "\(WorkspacePath.iCloudLogicalRoot(forFolderName: folder))/\(name)"
+        case .folder(let folder): folder
+        case .builtIn(let name): WorkspacePath(.local, [name])
+        case .iCloudBuiltIn(let name): WorkspacePath(.iCloud, [name])
+        case .appDocumentsRoot: WorkspacePath(.local)
+        case .iCloudDocumentsRoot: WorkspacePath(.iCloud)
         }
     }
 }
@@ -153,7 +155,6 @@ public enum FileTreeCreateRules {
         return !name.isEmpty
             && !WorkspacePath.isDotName(name)
             && !name.hasScalar("/")
-            && !name.hasScalar(":")
             && !name.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar)
     }
 
@@ -175,20 +176,13 @@ public enum FileTreeCreateRules {
     ) -> String {
         let locationPrefix: String
         switch destination {
-        case .builtIn(let folder):
-            locationPrefix = "在“\(WorkspacePath.name(of: folder))”中创建"
-        case .iCloudBuiltIn(let folder):
-            locationPrefix = "在iCloud的“\(WorkspacePath.name(of: folder))”中创建"
+        case .builtIn(let name):
+            locationPrefix = "在“\(name)”中创建"
+        case .iCloudBuiltIn(let name):
+            locationPrefix = "在iCloud的“\(name)”中创建"
         case .folder(let folder):
-            let displayName = WorkspacePath.name(of: folder)
-            if WorkspacePath.isICloudContainerPath(folder),
-               WorkspacePath.relative(folder).isEmpty,
-               !displayName.contains("iCloud")
-            {
-                locationPrefix = "在iCloud的“\(displayName)”中创建"
-            } else {
-                locationPrefix = "在“\(displayName)”中创建"
-            }
+            let isICloudRoot = folder.isInICloud && folder.parent == nil && !folder.name.contains("iCloud")
+            locationPrefix = "在\(isICloudRoot ? "iCloud的" : "")“\(folder.name)”中创建"
         case .appDocumentsRoot:
             locationPrefix = "在根目录中创建"
         case .iCloudDocumentsRoot:

@@ -36,13 +36,13 @@ final class ExternalFolderNamingTests: XCTestCase {
         for device in ["iPhone", "iPad"] {
             XCTAssertEqual(
                 name(nil, "File Provider Storage", on: device),
-                WorkspaceDisplayScope.external.sectionTitle(localDeviceName: device)
+                WorkspaceScope.external.sectionTitle(localDeviceName: device)
             )
         }
-        XCTAssertEqual(WorkspaceDisplayScope.external.sectionTitle(localDeviceName: "iPhone"), "我的iPhone")
-        XCTAssertEqual(WorkspaceDisplayScope.external.sectionTitle(localDeviceName: "iPad"), "我的iPad")
-        XCTAssertEqual(WorkspaceDisplayScope.workspace.sectionTitle(localDeviceName: "iPhone"), "本地工作区")
-        XCTAssertEqual(WorkspaceDisplayScope.iCloud.sectionTitle(localDeviceName: "iPad"), "iCloud工作区")
+        XCTAssertEqual(WorkspaceScope.external.sectionTitle(localDeviceName: "iPhone"), "我的iPhone")
+        XCTAssertEqual(WorkspaceScope.external.sectionTitle(localDeviceName: "iPad"), "我的iPad")
+        XCTAssertEqual(WorkspaceScope.local.sectionTitle(localDeviceName: "iPhone"), "本地工作区")
+        XCTAssertEqual(WorkspaceScope.iCloud.sectionTitle(localDeviceName: "iPad"), "iCloud工作区")
     }
 
     /// 别的照原来的取法：iCloud云盘、空名字、先看显示名再看目录名，认目录名要一字不差。
@@ -69,30 +69,38 @@ final class ExternalFolderNamingTests: XCTestCase {
         XCTAssertEqual(name(nil, "我的iPhone"), "我的iPhone")
     }
 
+    /// 系统的显示名把磁盘上的冒号写成斜杠：换回来，不然路径断成两截。早先存下的还写着斜杠，列出来时也换，换了再去重。
+    func testColonsAreKeptAsOnDisk() {
+        XCTAssertEqual(name("10/30 资料", "10:30 资料"), "10:30 资料")
+        XCTAssertEqual(name(nil, "10:30 资料"), "10:30 资料")
+        XCTAssertEqual(ExternalFolderNaming.listedName(for: "10/30 资料"), "10:30 资料")
+        XCTAssertEqual(listed([("10:30 资料", nil), ("10/30 资料", nil), ("a/b/c", nil)]), ["10:30 资料", "10:30 资料 2", "a:b:c"])
+    }
+
     // MARK: 地址栏：根文件夹也叫「我的iPhone」
 
-    /// 文件面板里叫「我的iPhone」的那一行，逻辑路径是 `External:我的iPhone/…`，写成`External://我的iPhone/…`。
+    /// 文件面板里叫「我的iPhone」的那一行，路径是`External://我的iPhone/…`。
     /// 「我的iPhone」就是根文件夹的名字，写不写开头都不会当成分区去掉，别的文件夹里有同名文稿也不会认错。
     func testAddressOfTheRootNamedLikeTheDeviceRoundTrips() {
         for device in ["iPhone", "iPad"] {
-            let rootName = WorkspaceDisplayScope.external.sectionTitle(localDeviceName: device)
-            let root = WorkspacePath.externalLogicalRoot(forFolderName: rootName)
-            let doc = "\(root)/a.md"
-            let nested = "\(root)/\(rootName)/a.md"
+            let rootName = WorkspaceScope.external.sectionTitle(localDeviceName: device)
+            let root = WorkspacePath(.external, [rootName])
+            let doc = root.appending("a.md")
+            let nested = root.appending(rootName).appending("a.md")
             // 「资料」排在前面，也有一篇 a.md
-            let workspaceNames = ["斟酌笔记", "External:资料", root]
-            let documents: Set<String> = ["斟酌笔记/a.md", "External:资料/a.md", doc, "\(root)/b.md", nested]
-            let folders: Set<String> = ["斟酌笔记", "External:资料", root, "\(root)/\(rootName)"]
-            func resolve(_ raw: String, from current: String? = nil) -> PathResolution {
+            let roots: [WorkspacePath] = ["斟酌笔记", "External://资料", root]
+            let documents: Set<WorkspacePath> = ["斟酌笔记/a.md", "External://资料/a.md", doc, "\(root)/b.md", nested]
+            let folders: Set<WorkspacePath> = ["斟酌笔记", "External://资料", root, "\(root)/\(rootName)"]
+            func resolve(_ raw: String, from current: WorkspacePath? = nil) -> PathResolution {
                 PathResolver.resolve(
-                    raw, currentDocument: current, lastOpenedFolder: nil, workspaceNames: workspaceNames, documents: documents, folders: folders
+                    raw, currentDocument: current, lastOpenedFolder: nil, roots: roots, documents: documents, folders: folders
                 )
             }
 
-            XCTAssertEqual(WorkspacePath.displayPath(of: doc), "External://\(rootName)/a.md")
+            XCTAssertEqual(doc.address, "External://\(rootName)/a.md")
             for head in ["External://", ""] {
-                for current in [nil, "斟酌笔记/a.md", "External:资料/a.md"] {
-                    XCTAssertEqual(resolve("\(head)\(rootName)/a.md", from: current), .document(doc), "\(head)，从\(current ?? "起始页")")
+                for current: WorkspacePath? in [nil, "斟酌笔记/a.md", "External://资料/a.md"] {
+                    XCTAssertEqual(resolve("\(head)\(rootName)/a.md", from: current), .document(doc), "\(head)，从\(current?.address ?? "起始页")")
                     XCTAssertEqual(resolve("\(head)\(rootName)/a", from: current), .document(doc))
                     XCTAssertEqual(resolve("\(head)\(rootName)", from: current), .folder(root))
                     XCTAssertEqual(resolve("\(head)\(rootName)/\(rootName)/a.md", from: current), .document(nested))
@@ -101,7 +109,7 @@ final class ExternalFolderNamingTests: XCTestCase {
             // 不存在的：建在这个根文件夹里
             XCTAssertEqual(
                 PathResolver.suggestedNewDocumentPath(
-                    from: "External://\(rootName)/新稿.md", currentDocument: nil, defaultWorkspace: "斟酌笔记", workspaceNames: workspaceNames,
+                    from: "External://\(rootName)/新稿.md", currentDocument: nil, defaultWorkspace: "斟酌笔记", roots: roots,
                     documents: documents, folders: folders
                 ),
                 "\(root)/新稿.md"

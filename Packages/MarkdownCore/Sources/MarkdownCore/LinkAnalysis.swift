@@ -124,10 +124,10 @@ public enum LinkDestination: Equatable, Sendable {
     case external
     /// 本篇里的位置，`#` 后面那一段。
     case here(fragment: String)
-    /// 工作区里的一个路径（逻辑路径），也许还有 `#` 后面那一段。
-    case path(String, fragment: String?)
+    /// 工作区里的一个文件、文件夹，也许还有 `#` 后面那一段。
+    case path(WorkspacePath, fragment: String?)
     /// 放着根文件夹的那一层：只写了 `iCloud://`，或者 `../` 正好走到那里。
-    case section(WorkspaceDisplayScope)
+    case section(WorkspaceScope)
     /// 设置里的一级，`Settings://` 后面写的（`SettingsMap.match(_:)`）。
     case settings(String)
     /// 斟酌自己的地址，开头写错了，改对开头是这个链接（`AddressInput.corrected`）。后面的名字对不对见 `corrections(of:)`。
@@ -138,9 +138,9 @@ public enum LinkDestination: Equatable, Sendable {
     /// 指着 iCloud 里的一处，开头写错的照改对了的算。
     public var isInICloud: Bool {
         switch self {
-        case .path(let path, _): WorkspacePath.isICloudContainerPath(path)
+        case .path(let path, _): path.isInICloud
         case .section(let scope): scope == .iCloud
-        case .misspelled(let corrected): LinkDestination(href: corrected, in: "").isInICloud
+        case .misspelled(let corrected): LinkDestination(href: corrected).isInICloud
         case .external, .here, .settings, .unreachable: false
         }
     }
@@ -149,7 +149,8 @@ public enum LinkDestination: Equatable, Sendable {
     public static func fragment(of href: String) -> String? { href.split(atFirst: "#").after }
 
     /// 点链接、断链检查、反向链接都照它认，路径见 `WorkspacePath.resolveLink`。
-    public init(href: String, in documentPath: String, isMedia: Bool = false) {
+    /// - Parameter documentPath: 写在哪一篇里。写全的地址从哪一篇里看都一样，可以不给。
+    public init(href: String, in documentPath: WorkspacePath = WorkspacePath(.local), isMedia: Bool = false) {
         let (place, fragment) = href.split(atFirst: "#"), address = AddressInput(link: href)
         if place.isEmpty {
             self = .here(fragment: fragment ?? "")
@@ -170,7 +171,9 @@ public enum LinkDestination: Equatable, Sendable {
 
     /// 开头改对了的链接（`misspelled`），后面的名字只差大小写的、斜杠也打成全角的一起改对，照着写就打得开。写对了的、没有的不在里面。
     /// 一次给一批，索引只过一遍。
-    public static func corrections(of links: Set<String>, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> [String: String] {
+    public static func corrections(
+        of links: Set<String>, files: Set<WorkspacePath>, folders: Set<WorkspacePath>, settings: SettingsMap
+    ) -> [String: String] {
         let found = caseCorrections(of: links, files: files, folders: folders, settings: settings)
         // 名字里真有 `／` 的先照原样找，找不到的才当成打错了
         let narrowed = Dictionary(uniqueKeysWithValues: links.subtracting(found.keys).filter {
@@ -183,23 +186,25 @@ public enum LinkDestination: Equatable, Sendable {
         return found.merging(narrowed.mapValues { corrected[$0] ?? $0 }) { first, _ in first }
     }
 
-    private static func isListed(_ link: String, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> Bool {
-        switch LinkDestination(href: link, in: "") {
+    private static func isListed(_ link: String, files: Set<WorkspacePath>, folders: Set<WorkspacePath>, settings: SettingsMap) -> Bool {
+        switch LinkDestination(href: link) {
         case .path(let path, _): LocalLinkMatch.listed(LocalLinkMatch.names(writtenAs: path, in: link), writtenAs: link, files: files, folders: folders) != nil
         case .settings(let path): if case .exact = settings.match(path) { true } else { false }
         case .external, .here, .section, .misspelled, .unreachable: false
         }
     }
 
-    private static func caseCorrections(of links: Set<String>, files: Set<String>, folders: Set<String>, settings: SettingsMap) -> [String: String] {
+    private static func caseCorrections(
+        of links: Set<String>, files: Set<WorkspacePath>, folders: Set<WorkspacePath>, settings: SettingsMap
+    ) -> [String: String] {
         /// 换掉写错的路径，`#`、`?` 后面的留着
         func rewrite(_ link: String, to address: String) -> String {
             let rest = String(String.UnicodeScalarView(link.unicodeScalars.drop { $0 != "#" && $0 != "?" }))
             return LinkAddress.encoded(address) + (WorkspacePath.isFolderLink(link) ? "/" : "") + rest
         }
-        var found: [String: String] = [:], unlisted: [String: [String]] = [:]
+        var found: [String: String] = [:], unlisted: [String: [WorkspacePath]] = [:]
         for link in links {
-            switch LinkDestination(href: link, in: "") {
+            switch LinkDestination(href: link) {
             case .settings(let path):
                 if case .caseMismatch(let place) = settings.match(path) { found[link] = LinkAddress.encoded(settings.path(to: place)) }
             case .path(let path, _):
@@ -212,7 +217,7 @@ public enum LinkDestination: Equatable, Sendable {
         let actualFolders = LocalLinkMatch.caseVariants(of: Set(unlisted.values.map { $0[0] }), in: folders)
         for (link, names) in unlisted {
             guard let actual = LocalLinkMatch.caseVariant(of: names, writtenAs: link, files: actualFiles, folders: actualFolders) else { continue }
-            found[link] = rewrite(link, to: WorkspacePath.displayPath(of: actual))
+            found[link] = rewrite(link, to: actual.address)
         }
         return found
     }

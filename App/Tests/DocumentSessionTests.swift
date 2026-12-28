@@ -503,7 +503,7 @@ final class DocumentSessionTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
 
-        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "远端删除测试")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "远端删除测试")
         let url = try XCTUnwrap(store.url(for: path))
         win.openFile(path)
         let session = try await loadedSession(path, in: win)
@@ -584,7 +584,7 @@ final class DocumentSessionTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
 
-        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "外移测试")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "外移测试")
         let url = try XCTUnwrap(store.url(for: path))
         win.openFile(path)
         let session = try await loadedSession(path, in: win)
@@ -1023,8 +1023,8 @@ final class DocumentSessionTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: defaults)
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
 
-        let conflictPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "有冲突")
-        let otherPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "另一篇")
+        let conflictPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "有冲突")
+        let otherPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "另一篇")
         win.openFile(conflictPath)
         let session = try XCTUnwrap(win.documentSession(for: conflictPath))
         try await waitUntil { session.isLoaded }
@@ -1075,7 +1075,7 @@ final class DocumentSessionTests: XCTestCase {
         let legacyURL = try XCTUnwrap(store.url(for: otherPath)).deletingLastPathComponent().appending(path: "旧编码.md")
         try XCTUnwrap("旧编码正文。\n".data(using: .utf16)).write(to: legacyURL)
         await store.rescanAllWorkspacesAsync()
-        let legacyPath = "\(WorkspaceStore.defaultWorkspaceName)/旧编码.md"
+        let legacyPath: WorkspacePath = "\(WorkspaceStore.defaultWorkspacePath)/旧编码.md"
         win.openFile(legacyPath)
         let legacy = try XCTUnwrap(win.documentSession(for: legacyPath))
         try await waitUntil { legacy.isLoaded }
@@ -1108,8 +1108,8 @@ final class DocumentSessionTests: XCTestCase {
     func testLeaveAfterMovingOutPromptsInsteadOfDiscarding() async throws {
         let env = try makeWindowEnvironment("leaveMovedOut")
         let (store, shared, win) = (env.store, env.shared, env.win)
-        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
-        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "乙")
         let urlA = try XCTUnwrap(store.url(for: pathA))
         let originalA = try String(contentsOf: urlA, encoding: .utf8)
 
@@ -1172,9 +1172,9 @@ final class DocumentSessionTests: XCTestCase {
     func testLeavingDeletedDocumentWithoutChangesOrAfterDiscard() async throws {
         let env = try makeWindowEnvironment("leaveDeleted")
         let (store, shared, win) = (env.store, env.shared, env.win)
-        let cleanPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "没改过")
-        let dirtyPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "改过")
-        let otherPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "另一篇")
+        let cleanPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "没改过")
+        let dirtyPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "改过")
+        let otherPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "另一篇")
 
         // 没有改动：原件被删后直接离开，不弹框，会话照常清掉
         win.openFile(cleanPath)
@@ -1195,7 +1195,7 @@ final class DocumentSessionTests: XCTestCase {
         try await shared.sessions.withClosedDocuments(at: [cleanPath]) {}
 
         // 没有改动的已删文稿直接关标签页：不弹框，也不进「最近关闭」
-        let closedCleanPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "没改过二")
+        let closedCleanPath = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "没改过二")
         win.openFile(closedCleanPath, inNewTab: true)
         let closedClean = try XCTUnwrap(win.documentSession(for: closedCleanPath))
         try await waitUntil { closedClean.isLoaded }
@@ -1243,10 +1243,10 @@ final class DocumentSessionTests: XCTestCase {
     func testSwitchTabDuringSaveDoesNotOverwriteNewTab() async throws {
         let env = try makeWindowEnvironment("switchDuringSave")
         let (store, win) = (env.store, env.win)
-        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
-        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
-        let pathC = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "丙")
-        let pathD = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "丁")
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "乙")
+        let pathC = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "丙")
+        let pathD = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "丁")
 
         win.openFile(pathA)
         let sessionA = try XCTUnwrap(win.documentSession(for: pathA))
@@ -1305,7 +1305,7 @@ final class DocumentSessionTests: XCTestCase {
     func testDeletionRightAfterSaveLandsDoesNotPromptOrBlock() async throws {
         let env = try makeWindowEnvironment("deletedAfterSave")
         let (store, shared, win) = (env.store, env.shared, env.win)
-        let folder = WorkspaceStore.defaultWorkspaceName
+        let folder = WorkspaceStore.defaultWorkspacePath
         let pathA = try await store.createDocument(in: folder, named: "甲")
         let pathB = try await store.createDocument(in: folder, named: "乙")
         let pathC = try await store.createDocument(in: folder, named: "丙")
@@ -1352,7 +1352,7 @@ final class DocumentSessionTests: XCTestCase {
     func testNoPromptForTabClosedWhileLeaving() async throws {
         let env = try makeWindowEnvironment("closedWhileLeaving")
         let (store, win) = (env.store, env.win)
-        let folder = WorkspaceStore.defaultWorkspaceName
+        let folder = WorkspaceStore.defaultWorkspacePath
         let pathA = try await store.createDocument(in: folder, named: "甲")
         let pathB = try await store.createDocument(in: folder, named: "乙")
 
@@ -1376,7 +1376,7 @@ final class DocumentSessionTests: XCTestCase {
     func testDocumentDeletedWhileClosingOthersIsNotRecordedAsRecentlyClosed() async throws {
         let env = try makeWindowEnvironment("deletedWhileClosing")
         let (store, win) = (env.store, env.win)
-        let folder = WorkspaceStore.defaultWorkspaceName
+        let folder = WorkspaceStore.defaultWorkspacePath
         // 存盘按路径排序依次进行：先存的那篇落盘时，后一篇的原件被删
         let pathFirst = try await store.createDocument(in: folder, named: "a先存")
         let pathSecond = try await store.createDocument(in: folder, named: "b后删")
@@ -1408,8 +1408,8 @@ final class DocumentSessionTests: XCTestCase {
     /// 第一篇已放弃后 SwiftUI 重算页面时，不应从原址借一篇新稿给待关闭的页。
     func testBatchCloseDoesNotReopenTheAlreadyDiscardedPage() async throws {
         let (_, _, store, _, win) = try makeWindowEnvironment("closeTombstone")
-        let a = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "a甲")
-        let b = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "b乙")
+        let a = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "a甲")
+        let b = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "b乙")
         win.openFile(a)
         let first = try XCTUnwrap(win.documentSession(for: a))
         let firstTab = win.selectedID
@@ -1433,7 +1433,7 @@ final class DocumentSessionTests: XCTestCase {
     /// 保存失败的文稿仍可编辑。弹框批准旧版本后，不得一并放弃新输入。
     func testEditableSaveFailurePromptsAgainAfterNewInput() async throws {
         let (_, _, store, _, win) = try makeWindowEnvironment("rescueAfterTyping")
-        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
         win.openFile(path)
         let draft = try XCTUnwrap(win.documentSession(for: path))
         try await waitUntil { draft.isLoaded }
@@ -1462,7 +1462,7 @@ final class DocumentSessionTests: XCTestCase {
     /// 确认取消以后，从旧界面重送同一请求不可放弃原稿。
     func testCancelledUnsavedCloseCannotBeConsumed() async throws {
         let (_, _, store, _, win) = try makeWindowEnvironment("cancelRemedy")
-        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
+        let path = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
         win.openFile(path)
         let session = try XCTUnwrap(win.documentSession(for: path))
         try await waitUntil { session.isLoaded }
@@ -1510,7 +1510,7 @@ final class DocumentSessionTests: XCTestCase {
 
     private func openSession(
         _ url: URL,
-        path: String = "笔记/审计.md",
+        path: WorkspacePath = "笔记/审计.md",
         assetSetting: AssetFolderSetting? = .standard,
         onShowToast: @escaping (String) -> Void = { _ in }
     ) async -> DocumentSession {
@@ -1694,8 +1694,8 @@ extension DocumentSessionTests {
     func testReviewBatchConflict() async throws {
         let env = try makeWindowEnvironment("batchConflict")
         let (store, win) = (env.store, env.win)
-        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
-        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "乙")
         win.openFile(pathA)
         let first = try XCTUnwrap(win.documentSession(for: pathA))
         win.newTab(page: .document(pathB), animated: false)
@@ -1726,8 +1726,8 @@ extension DocumentSessionTests {
     func testReviewBatchLostText() async throws {
         let env = try makeWindowEnvironment("batchLostText")
         let (store, win) = (env.store, env.win)
-        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲")
-        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙")
+        let pathA = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
+        let pathB = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "乙")
         win.openFile(pathA)
         let first = try XCTUnwrap(win.documentSession(for: pathA))
         win.newTab(page: .document(pathB), animated: false)
@@ -1885,7 +1885,7 @@ extension DocumentSessionTests {
     func testPlaceholderMoveStaysPausedUntilOriginalAddressReturns() async throws {
         let (directory, url) = try makeDocument()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let session = await openSession(url, path: "iCloud:笔记/审计.md")
+        let session = await openSession(url, path: "iCloud://笔记/审计.md")
         session.applyExternalBatchReplacement("保留")
         let hidden = ICloudPlaceholder.placeholderURL(forRealURL: url)
         try await WorkspaceStore.coordinatedMoveItem(from: url, to: hidden)

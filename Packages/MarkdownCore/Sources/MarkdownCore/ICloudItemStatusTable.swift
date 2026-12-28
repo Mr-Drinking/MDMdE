@@ -18,22 +18,21 @@ import Foundation
 /// 文件的状态是查的时候现合的（`fileAvailability`）；文件夹的汇总存着（`folderAvailability`），上面任何一样变了都重算，
 /// 所以读到的汇总总是等于这时它下面各个文件的状态合起来。
 ///
-/// 路径都是工作区的逻辑路径（`iCloud:随笔/甲.md`）。实时元数据按另一种键记（规范化的磁盘路径），
-/// 逻辑路径和这种键的对应由扫描给出。
+/// 实时元数据按另一种键记（规范化的磁盘路径），工作区里的路径和这种键的对应由扫描给出。
 public struct ICloudItemStatusTable: Equatable, Sendable {
     // 扫描结果，整份换上
-    private var files: Set<String> = []
-    private var placeholderURLByLogicalPath: [String: URL] = [:]
+    private var files: Set<WorkspacePath> = []
+    private var placeholderURLs: [WorkspacePath: URL] = [:]
     /// 只记不是「本机已是最新」的文件；下载成功、失败和收到元数据时逐条改。
-    private var diskAvailabilityByLogicalPath: [String: ICloudItemAvailability] = [:]
-    private var metadataKeyByLogicalPath: [String: String] = [:]
+    private var diskAvailability: [WorkspacePath: ICloudItemAvailability] = [:]
+    private var metadataKeys: [WorkspacePath: String] = [:]
     // 实时元数据，按元数据的键记
     private var metadataAvailabilityByKey: [String: ICloudItemAvailability] = [:]
     // App 发起、还没撤下的下载
-    private var activeDownloadPaths: Set<String> = []
+    private var activeDownloadPaths: Set<WorkspacePath> = []
     // 文件夹的汇总，由 `rebuildFolderSummary` 整份重算
-    private var folderSyncStatusByPath: [String: ICloudItemSyncStatus] = [:]
-    private var foldersWithDownloadableItems: Set<String> = []
+    private var folderSyncStatusByPath: [WorkspacePath: ICloudItemSyncStatus] = [:]
+    private var foldersWithDownloadableItems: Set<WorkspacePath> = []
 
     public init() {}
 
@@ -41,20 +40,20 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
 
     /// 换上一次扫描的结果。正在进行的下载和实时元数据不动：它们不是扫出来的。
     /// - Parameters:
-    ///   - files: 索引里所有文件的逻辑路径。汇总只算这里面有的。
-    ///   - placeholderURLs: 在磁盘上还是占位文件的那些，逻辑路径对占位文件的地址。
+    ///   - files: 索引里所有的文件。汇总只算这里面有的。
+    ///   - placeholderURLs: 在磁盘上还是占位文件的那些，各自的占位文件在哪。
     ///   - diskAvailability: 磁盘属性给出的状态，只含不是「本机已是最新」的文件。
-    ///   - metadataKeys: 逻辑路径对实时元数据的键。只有 iCloud 容器里的文件有。
+    ///   - metadataKeys: 各个文件在实时元数据里的键。只有 iCloud 容器里的文件有。
     public mutating func replaceScanResults(
-        files: Set<String>,
-        placeholderURLs: [String: URL],
-        diskAvailability: [String: ICloudItemAvailability],
-        metadataKeys: [String: String]
+        files: Set<WorkspacePath>,
+        placeholderURLs: [WorkspacePath: URL],
+        diskAvailability: [WorkspacePath: ICloudItemAvailability],
+        metadataKeys: [WorkspacePath: String]
     ) {
         self.files = files
-        placeholderURLByLogicalPath = placeholderURLs
-        diskAvailabilityByLogicalPath = diskAvailability
-        metadataKeyByLogicalPath = metadataKeys
+        self.placeholderURLs = placeholderURLs
+        self.diskAvailability = diskAvailability
+        self.metadataKeys = metadataKeys
         rebuildFolderSummary()
     }
 
@@ -66,18 +65,18 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
     /// 不然徽标会卡在那里直到下一次扫描。磁盘那边记着缺内容的不清。
     public mutating func replaceMetadata(_ availabilities: [String: ICloudItemAvailability]) {
         metadataAvailabilityByKey = availabilities
-        let stalePaths = diskAvailabilityByLogicalPath.compactMap { logicalPath, onDisk -> String? in
+        let stalePaths = diskAvailability.compactMap { path, onDisk -> WorkspacePath? in
             guard onDisk.syncStatus == .uploading || onDisk.syncStatus == .outdated || onDisk.syncStatus == .error,
                   !onDisk.isMissingLocalContent,
-                  let key = metadataKeyByLogicalPath[logicalPath],
+                  let key = metadataKeys[path],
                   let live = availabilities[key],
                   live.syncStatus == .current,
                   !live.isMissingLocalContent
             else { return nil }
-            return logicalPath
+            return path
         }
-        for logicalPath in stalePaths {
-            diskAvailabilityByLogicalPath.removeValue(forKey: logicalPath)
+        for path in stalePaths {
+            diskAvailability.removeValue(forKey: path)
         }
         rebuildFolderSummary()
     }
@@ -91,18 +90,18 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
     // MARK: - App 发起的下载
 
     /// 给这个文件发起了一次下载。从现在到 `downloadDidEnd`，它算在下载中，不管磁盘和元数据怎么说。
-    public mutating func downloadDidStart(at logicalPath: String) {
-        activeDownloadPaths.insert(logicalPath)
+    public mutating func downloadDidStart(at path: WorkspacePath) {
+        activeDownloadPaths.insert(path)
         rebuildFolderSummary()
     }
 
     /// 下载成功了。不等下一次扫描和元数据刷新：占位的记录、磁盘那边的旧状态马上取下，
     /// 元数据里还说它缺内容、下载中、出错或云端有更新的，先当成已是最新。别的状态（上传中、有冲突）留着。
     /// 这一步以后它仍然算在下载中，直到 `downloadDidEnd`（中间可能隔着一次重新扫描）。
-    public mutating func downloadDidSucceed(at logicalPath: String) {
-        diskAvailabilityByLogicalPath.removeValue(forKey: logicalPath)
-        placeholderURLByLogicalPath.removeValue(forKey: logicalPath)
-        if let key = metadataKeyByLogicalPath[logicalPath],
+    public mutating func downloadDidSucceed(at path: WorkspacePath) {
+        diskAvailability.removeValue(forKey: path)
+        placeholderURLs.removeValue(forKey: path)
+        if let key = metadataKeys[path],
            let live = metadataAvailabilityByKey[key],
            live.isMissingLocalContent || live.syncStatus == .downloading || live.syncStatus == .error || live.syncStatus == .outdated
         {
@@ -119,17 +118,17 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
     /// - Parameter availabilityOnDisk: 现在去磁盘上查这个文件的状态；索引里已经没有它的地址时交回 nil，当作本机没有内容。
     ///   表里记着它是占位文件时不调用（占位文件还在，本机就没有内容）。
     public mutating func downloadDidFail(
-        at logicalPath: String,
+        at path: WorkspacePath,
         wasCancelled: Bool,
         availabilityOnDisk: () -> ICloudItemAvailability?
     ) {
         let missingLocally = ICloudItemAvailability(syncStatus: .notDownloaded, isMissingLocalContent: true, canRequestDownload: true)
-        let onDisk = placeholderURLByLogicalPath[logicalPath] != nil ? missingLocally : (availabilityOnDisk() ?? missingLocally)
+        let onDisk = placeholderURLs[path] != nil ? missingLocally : (availabilityOnDisk() ?? missingLocally)
         let stillMissingLocally = onDisk.isMissingLocalContent
         let statusAfterCancel: ICloudItemSyncStatus = stillMissingLocally
             ? .notDownloaded
             : (onDisk.syncStatus == .outdated ? .outdated : .current)
-        diskAvailabilityByLogicalPath[logicalPath] = ICloudItemAvailability(
+        diskAvailability[path] = ICloudItemAvailability(
             syncStatus: wasCancelled ? statusAfterCancel : .error,
             isMissingLocalContent: stillMissingLocally,
             canRequestDownload: !wasCancelled || stillMissingLocally || statusAfterCancel == .outdated,
@@ -139,8 +138,8 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
     }
 
     /// 这个文件的下载撤下了（成功、失败之后）。它不再算在下载中，状态回到磁盘和元数据说的。
-    public mutating func downloadDidEnd(at logicalPath: String) {
-        activeDownloadPaths.remove(logicalPath)
+    public mutating func downloadDidEnd(at path: WorkspacePath) {
+        activeDownloadPaths.remove(path)
         rebuildFolderSummary()
     }
 
@@ -148,20 +147,20 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
 
     /// 一个文件现在的状态：磁盘扫到的和实时元数据报的合起来；App 正在下它的话一律是下载中，不能再点「立即下载」。
     /// 表里没有记录的文件（普通的本机文件）是 `.localCurrent`。
-    public func fileAvailability(for logicalPath: String) -> ICloudItemAvailability {
-        let onDisk = diskAvailabilityByLogicalPath[logicalPath] ?? .localCurrent
+    public func fileAvailability(for path: WorkspacePath) -> ICloudItemAvailability {
+        let onDisk = diskAvailability[path] ?? .localCurrent
         let combined: ICloudItemAvailability
-        if let key = metadataKeyByLogicalPath[logicalPath],
+        if let key = metadataKeys[path],
            let live = metadataAvailabilityByKey[key]
         {
             combined = ICloudItemAvailability.merged(onDisk, live)
         } else {
             combined = onDisk
         }
-        if activeDownloadPaths.contains(logicalPath) {
+        if activeDownloadPaths.contains(path) {
             return ICloudItemAvailability(
                 syncStatus: .downloading,
-                isMissingLocalContent: combined.isMissingLocalContent || placeholderURLByLogicalPath[logicalPath] != nil,
+                isMissingLocalContent: combined.isMissingLocalContent || placeholderURLs[path] != nil,
                 canRequestDownload: false,
                 downloadProgress: combined.downloadProgress
             )
@@ -171,36 +170,36 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
 
     /// 一个文件夹的汇总：它下面（各级）文件的状态里最要紧的那一个，和里面有没有可以「立即下载」的文件。
     /// 文件夹自己没有「缺内容」和进度。
-    public func folderAvailability(for logicalPath: String) -> ICloudItemAvailability {
+    public func folderAvailability(for path: WorkspacePath) -> ICloudItemAvailability {
         ICloudItemAvailability(
-            syncStatus: folderSyncStatusByPath[logicalPath] ?? .current,
+            syncStatus: folderSyncStatusByPath[path] ?? .current,
             isMissingLocalContent: false,
-            canRequestDownload: foldersWithDownloadableItems.contains(logicalPath),
+            canRequestDownload: foldersWithDownloadableItems.contains(path),
             downloadProgress: nil
         )
     }
 
     /// 这个文件在磁盘上还是占位文件的话，占位文件的地址。下载成功以后马上是 nil，不等下一次扫描。
-    public func placeholderURL(for logicalPath: String) -> URL? {
-        placeholderURLByLogicalPath[logicalPath]
+    public func placeholderURL(for path: WorkspacePath) -> URL? {
+        placeholderURLs[path]
     }
 
     // MARK: - 文件夹的汇总
 
     private mutating func rebuildFolderSummary() {
-        var statusByFolder: [String: ICloudItemSyncStatus] = [:]
-        var downloadableFolders: Set<String> = []
+        var statusByFolder: [WorkspacePath: ICloudItemSyncStatus] = [:]
+        var downloadableFolders: Set<WorkspacePath> = []
 
         // 只过可能不是「已是最新」的文件：普通的本机文件不在这几张表里，不用一个个看
-        var candidatePaths = Set(diskAvailabilityByLogicalPath.keys)
+        var candidatePaths = Set(diskAvailability.keys)
         candidatePaths.formUnion(activeDownloadPaths)
-        candidatePaths.formUnion(placeholderURLByLogicalPath.keys)
+        candidatePaths.formUnion(placeholderURLs.keys)
         if !metadataAvailabilityByKey.isEmpty {
-            for (logicalPath, key) in metadataKeyByLogicalPath {
+            for (path, key) in metadataKeys {
                 if let live = metadataAvailabilityByKey[key],
                    live.syncStatus != .current || live.isMissingLocalContent || live.canRequestDownload
                 {
-                    candidatePaths.insert(logicalPath)
+                    candidatePaths.insert(path)
                 }
             }
         }
@@ -210,7 +209,7 @@ public struct ICloudItemStatusTable: Equatable, Sendable {
             let status = availability.syncStatus
             let canDownload = availability.canRequestDownload || availability.isMissingLocalContent
             guard status != .current || canDownload else { continue }
-            for ancestor in WorkspacePath.ancestors(of: path) {
+            for ancestor in path.ancestors {
                 if status != .current {
                     statusByFolder[ancestor] = statusByFolder[ancestor].map { ICloudItemSyncStatus.merged($0, status) } ?? status
                 }

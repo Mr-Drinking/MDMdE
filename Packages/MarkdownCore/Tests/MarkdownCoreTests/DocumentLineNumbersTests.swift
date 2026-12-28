@@ -16,8 +16,8 @@ final class DocumentLineNumbersTests: XCTestCase {
         let files: MemoryFileSystem
         let channel = FileChangeChannel()
         /// 存盘的那一份，重开时从这里读。
-        private(set) var saved: [String: Bool] = [:]
-        private(set) var places: [String: SavedViewportSnapshot] = [:]
+        private(set) var saved: [WorkspacePath: Bool] = [:]
+        private(set) var places: [WorkspacePath: SavedViewportSnapshot] = [:]
         private(set) var pool: SessionPool<DocumentSessionCore>!
 
         init() {
@@ -33,7 +33,7 @@ final class DocumentLineNumbersTests: XCTestCase {
             )
         }
 
-        func open(_ path: String) async throws -> DocumentSessionCore {
+        func open(_ path: WorkspacePath) async throws -> DocumentSessionCore {
             let url = try XCTUnwrap(files.candidateFileAddress(for: path))
             if !files.fileExists(at: url) { files.install("原文\n", at: url) }
             let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
@@ -68,9 +68,9 @@ final class DocumentLineNumbersTests: XCTestCase {
         XCTAssertEqual(w.saved, ["笔记/甲.md": true, "笔记/乙.md": false], "当场存下，不等关稿；没设过的不记")
 
         w.relaunch()
-        for (path, expected) in [("笔记/甲.md", true), ("笔记/乙.md", false), ("笔记/丙.md", nil)] as [(String, Bool?)] {
+        for (path, expected) in [("笔记/甲.md", true), ("笔记/乙.md", false), ("笔记/丙.md", nil)] as [(WorkspacePath, Bool?)] {
             let session = try await w.open(path)
-            XCTAssertEqual(session.showsLineNumbers, expected, path)
+            XCTAssertEqual(session.showsLineNumbers, expected, path.address)
         }
         w.pool.setShowsLineNumbers(false, for: try await w.open("笔记/甲.md"))
         XCTAssertEqual(w.saved["笔记/甲.md"], false, "改回去的也记")
@@ -94,7 +94,7 @@ final class DocumentLineNumbersTests: XCTestCase {
 
     func testTheChoiceFollowsRenamesMovesAndDeletions() async throws {
         let w = World()
-        for (path, shows) in [("旧/甲.md", true), ("旧/深/乙.md", false), ("旧名/丙.md", true), ("删/丁.md", true)] {
+        for (path, shows) in [("旧/甲.md", true), ("旧/深/乙.md", false), ("旧名/丙.md", true), ("删/丁.md", true)] as [(WorkspacePath, Bool)] {
             w.pool.setShowsLineNumbers(shows, for: try await w.open(path))
         }
         // 文件夹改名，里面的跟着；名字只是开头一样的不动
@@ -108,8 +108,8 @@ final class DocumentLineNumbersTests: XCTestCase {
         w.channel.publish(FileChangeBatch(changes: [FileChange(path: "旧名/丙.md", kind: .deleted)]))
         XCTAssertEqual(w.saved, ["新/甲.MD": true, "新/深/乙.md": false, "旧名/丙.md": true])
         // 关掉iCloud云盘、换了账号，云端的都清掉
-        w.pool.setShowsLineNumbers(true, for: try await w.open("iCloud:戊.md"))
-        w.pool.forgetRecords(matching: WorkspacePath.isICloudContainerPath)
+        w.pool.setShowsLineNumbers(true, for: try await w.open("iCloud://戊.md"))
+        w.pool.forgetRecords(matching: \.isInICloud)
         XCTAssertEqual(w.saved, ["新/甲.MD": true, "新/深/乙.md": false, "旧名/丙.md": true])
     }
 
@@ -134,15 +134,15 @@ final class DocumentLineNumbersTests: XCTestCase {
         for accountChanged in [false, true] {
             let what = "换号\(accountChanged)"
             let w = World()
-            let session = try await w.open("iCloud:甲.md"), local = try await w.open("乙.md")
+            let session = try await w.open("iCloud://甲.md"), local = try await w.open("乙.md")
             w.pool.setShowsLineNumbers(false, for: local)
             w.freeze(session)
             w.pool.setShowsLineNumbers(true, for: session)
-            if accountChanged { w.pool.forgetRecords(matching: WorkspacePath.isICloudContainerPath) }
+            if accountChanged { w.pool.forgetRecords(matching: \.isInICloud) }
             let outcomes = await w.reload(accountChanged: accountChanged)
             XCTAssertEqual(outcomes[session.id], .reloadedClean, what)
             XCTAssertEqual(session.showsLineNumbers, accountChanged ? nil : true, what)
-            XCTAssertEqual(w.saved, accountChanged ? ["乙.md": false] : ["iCloud:甲.md": true, "乙.md": false], what)
+            XCTAssertEqual(w.saved, accountChanged ? ["乙.md": false] : ["iCloud://甲.md": true, "乙.md": false], what)
             XCTAssertEqual(local.showsLineNumbers, false, what)
         }
     }
@@ -150,7 +150,7 @@ final class DocumentLineNumbersTests: XCTestCase {
     /// 改名、移动到一个以前有过同名文稿的位置：带着自己的过去，自己没设过的也不接着用别人的。
     func testMovedDocumentsIgnoreLeftoversAtTheNewPath() async throws {
         let w = World()
-        for path in ["旧.md", "夹/旧.md"] { w.pool.setShowsLineNumbers(false, for: try await w.open(path)) }
+        for path: WorkspacePath in ["旧.md", "夹/旧.md"] { w.pool.setShowsLineNumbers(false, for: try await w.open(path)) }
         w.pool.setShowsLineNumbers(true, for: try await w.open("设过.md"))
         w.relaunch()
         w.channel.publish(FileChangeBatch(internalRewrites: ["设过.md": "旧.md"]))
@@ -174,12 +174,12 @@ final class DocumentLineNumbersTests: XCTestCase {
 
     /// NFC、NFD是同一篇，存的是最后一次的写法。
     func testRecordsTreatUnicodeSpellingsAsOneDocument() throws {
-        let composed = "caf\u{E9}.md", decomposed = "cafe\u{301}.md"
+        let composed: WorkspacePath = "caf\u{E9}.md", decomposed: WorkspacePath = "cafe\u{301}.md"
         var records = PathRecords([composed: true])
         XCTAssertEqual(records[decomposed], true)
         records.respell(composed, as: decomposed)
         XCTAssertEqual(records.byPath.count, 1)
         let path = try XCTUnwrap(records.byPath.keys.first)
-        XCTAssertTrue(path.utf8.elementsEqual(decomposed.utf8))
+        XCTAssertTrue(path.isSpelledLike(decomposed))
     }
 }

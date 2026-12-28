@@ -178,20 +178,22 @@ final class RichTextAndStatsTests: XCTestCase {
         XCTAssertFalse(html.contains("javascript:"))
     }
 
-    /// 浏览器解析网址时会删掉其中的 Tab 和换行、首尾的 C0 控制符（WHATWG URL 规范），`isSafeHref` 见到任何 ASCII 控制符都不放行。
-    /// `[文字](地址)` 里带 C0 控制符的，`InlineParser` 不当链接，走不到 `isSafeHref`，所以直接测它；
+    /// 浏览器解析网址时会删掉其中的 Tab 和换行、首尾的 C0 控制符（WHATWG URL 规范），`href(for:)` 见到任何控制符、换行都不放行。
+    /// `[文字](地址)` 里带 C0 控制符的，`InlineParser` 不当链接，走不到 `href(for:)`，所以直接测它；
     /// DEL 和 GFM 自动链接里夹着的控制符走得到，整套渲染也测一遍。
     /// 只多一个控制符的合法地址也要拦，不然只靠协议白名单也能拦下的 `java\tscript:` 测不出这道检查。
-    func testSafeHrefRejectsAnyASCIIControlCharacter() {
+    func testSafeHrefRejectsAnyControlCharacter() {
         for unsafe in [
             "java\tscript:alert(1)", "java\nscript:alert(1)", "java\rscript:alert(1)",
             "\u{0001}javascript:alert(1)", "javascript\u{0000}:alert(1)", "jav\u{001F}ascript:alert(1)", "javascript\u{007F}:alert(1)",
             "https://example.com/a\tb", "https://example.com/\u{0008}", "mailto:a@example.com\u{0000}",
             "docs/a\u{007F}.md", "#标题\u{001B}",
             "javascript:alert(1)", "JavaScript:alert(1)", " \tjavascript:alert(1)", "data:text/html,x", "vbscript:x",
+            // Mac 把网页转成富文本时会去掉打头的这三种换行，后面的协议就露出来了
+            "\u{2028}javascript:alert(1)", "\u{2029} sms:10086", "\u{85}file:///etc/hosts", " \u{2028}javascript:alert(1)",
             "", " \t ",
         ] {
-            XCTAssertFalse(RichTextHTMLRenderer.isSafeHref(unsafe), unsafe.debugDescription)
+            XCTAssertNil(RichTextHTMLRenderer.href(for: unsafe), unsafe.debugDescription)
             // 经过整套渲染：写出来的 href 里没有控制符、不是脚本协议（GFM 自动链接认出的 `https://example.com/a` 这类照常）
             for markdown in ["[点我](\(unsafe))", "[点我](<\(unsafe)>)"] {
                 for href in hrefs(in: RichTextHTMLRenderer.renderBodyFragment(markdown)) {
@@ -202,9 +204,31 @@ final class RichTextAndStatsTests: XCTestCase {
         }
         for safe in [
             "https://example.com/a?b=1#c", "http://example.com", "mailto:a@example.com", "tel:+86-10-1234",
-            "docs/a:b.md", "./图片/a.png", "#标题", "?q=1", " https://example.com ", "\thttps://example.com\t",
+            "docs/a%3Ab.md", "./图片/a.png", "#标题", "?q=1", " https://example.com ", "\thttps://example.com\t",
         ] {
-            XCTAssertTrue(RichTextHTMLRenderer.isSafeHref(safe), safe.debugDescription)
+            XCTAssertEqual(RichTextHTMLRenderer.href(for: safe), safe.trimmingCharacters(in: .whitespaces), safe.debugDescription)
+        }
+    }
+
+    /// 名字里有冒号的是路径，拷出去链接还在，指的还是那一篇；像协议的照旧只留打得开的几种。哪些算路径，和编辑区里点开的一样。
+    /// 相对链接里的冒号都写成`%3A`：Mac 把网页转成富文本时先去掉`./`、`x/../`再认协议，照原样写就绕过了检查。
+    func testRichTextLinksWithColons() {
+        for (address, written) in [
+            ("12:30.md", "12%3A30.md"), ("会议:记录.md", "会议%3A记录.md"), ("2026-12-27T12:12.md#一", "2026-12-27T12%3A12.md#一"),
+            ("10:30 会议/甲.md", "10%3A30 会议/甲.md"), ("12%3A30.md", "12%3A30.md"), ("./a:b.md", "./a%3Ab.md"), ("笔记/a:b.md", "笔记/a%3Ab.md"),
+            ("甲.md", "甲.md"), ("./sms:10086", "./sms%3A10086"), ("x/../file:///etc/hosts", "x/../file%3A///etc/hosts"), ("./javascript:\u{301}alert", "./javascript%3A\u{301}alert"),
+        ] {
+            XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("[去](<\(address)>)"), "<a href=\"\(written)\">去</a>", address)
+            let destination = LinkDestination(href: address, in: "笔记/稿.md")
+            guard case .path = destination else { XCTFail(address); continue }
+            XCTAssertEqual(LinkDestination(href: written, in: "笔记/稿.md"), destination, address)
+        }
+        for (address, isKept) in [
+            ("a:b.md", false), ("v1.2:计划.md", false), ("sms:10086", false), ("file:///etc/hosts", false), ("javascript:\u{301}alert", false),
+            ("https://a.com:8080/a", true), ("HTTPS://a.com", true), ("mailto:a@b.c", true), ("tel:10086", true), ("//a.com:8080/a", true),
+        ] {
+            XCTAssertEqual(RichTextHTMLRenderer.renderBodyFragment("[去](<\(address)>)"), isKept ? "<a href=\"\(address)\">去</a>" : "去", address)
+            XCTAssertEqual(LinkDestination(href: address, in: "笔记/稿.md"), .external, address)
         }
     }
 

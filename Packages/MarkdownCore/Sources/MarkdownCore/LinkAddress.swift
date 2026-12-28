@@ -9,17 +9,27 @@ public enum LinkAddress {
     /// 会把链接拆开的、会被当成别的意思的字换成百分号编码；汉字照原样写，GitHub 和预览都认。
     ///
     /// `|` 会切开表格的单元格；反引号、`$` 会和前面落单的配成代码、公式；全角空格、零宽空格这类在两头的，认链接时会被去掉。
-    /// - Parameter encodesApostrophe: 单引号也换，写在单引号括着的 HTML 属性里时用。
-    public static func encoded(_ path: String, encodesApostrophe: Bool = false) -> String {
+    /// - Parameters:
+    ///   - encodesApostrophe: 单引号也换，写在单引号括着的 HTML 属性里时用。
+    ///   - encodesColon: 冒号也换，写在相对地址头一级时用，见 `relative(_:)`。
+    public static func encoded(_ path: String, encodesApostrophe: Bool = false, encodesColon: Bool = false) -> String {
         path.unicodeScalars.reduce(into: "") { result, scalar in
             let isUnsafe = switch scalar {
             case "'": encodesApostrophe
+            case ":": encodesColon
             case "%", "#", "?", "(", ")", "<", ">", "\"", "&", "\\", "|", "`", "$", "\u{200B}", "\u{FEFF}": true
             default: scalar.value < 0x20 || scalar.value == 0x7F || scalar.properties.isWhitespace
             }
             guard isUnsafe else { return result.unicodeScalars.append(scalar) }
             for byte in String(scalar).utf8 { result += "%" + (byte < 0x10 ? "0" : "") + String(byte, radix: 16, uppercase: true) }
         }
+    }
+
+    /// 一级一级的名字写成相对的地址，前面可以有几个 `..`。
+    ///
+    /// 头一级里的冒号也要换：照原样写，`a:b.md` 是 `a:` 开头的网址，GitHub 上连 `12:30.md` 都不成链接。后面几级里的、写全的地址里的照原样。
+    static func relative(_ names: some Sequence<String>, encodesApostrophe: Bool = false) -> String {
+        names.enumerated().map { encoded($1, encodesApostrophe: encodesApostrophe, encodesColon: $0 == 0) }.joined(separator: "/")
     }
 
     /// 文稿里写的地址、图片说明，转义（`\(`）和 HTML 实体（`&amp;`、`&copy;`）解开以后是什么，同 markdown-it 的 `unescapeAll`。
@@ -77,7 +87,7 @@ public enum LinkAddress {
 
     /// 拷贝一个链接该给什么：斟酌自己的、相对的，汉字看得懂；网址照原样。贴进 `[文字](…)` 还是这个链接。
     public static func copyable(_ link: String) -> String {
-        LinkDestination(href: link, in: "") == .external ? pasteable(link) : readable(link)
+        LinkDestination(href: link) == .external ? pasteable(link) : readable(link)
     }
 
     /// 会把圆括号里的地址断开的换成编码：空白、尖括号、反斜杠，和配不上对的圆括号。
@@ -111,20 +121,18 @@ public enum LinkAddress {
 
     /// 写全的地址，在 `document` 里放进图片、音视频时该写成什么：它们只认所在根文件夹里的，也不能写全，换成相对的。
     /// 不在那里面的怎么写都显示不出，照原样，断链检查会说为什么。
-    static func forMedia(_ address: String, in document: String) -> String {
-        guard let path = WorkspacePath.resolveLink(address, from: document), let relative = relativePath(from: document, to: path).map({ encoded($0) }),
+    static func forMedia(_ address: String, in document: WorkspacePath) -> String {
+        guard let path = WorkspacePath.resolveLink(address, from: document), let relative = relativeNames(from: document, to: path).map({ relative($0) }),
               WorkspacePath.resolveLink(relative, from: document, isMedia: true) == path else { return address }
         return relative
     }
 
-    /// 从这一篇写到 `target` 的相对路径，没有编码。不在同一处的、别的外部文件夹里的、名字里带冒号的，相对路径指不到，为空（`WorkspacePath.resolveLink`）。
-    static func relativePath(from document: String, to target: String) -> String? {
-        let scope = WorkspacePath.displayScope(of: document)
-        guard WorkspacePath.displayScope(of: target) == scope else { return nil }
-        let folder = WorkspacePath.components(of: WorkspacePath.stripScopePrefix(WorkspacePath.parent(of: document)))
-        let parts = WorkspacePath.components(of: WorkspacePath.stripScopePrefix(target))
-        let shared = zip(folder, parts).prefix { $0 == $1 }.count, names = parts.dropFirst(shared)
-        guard shared > 0 || scope != .external, !names.isEmpty, !names.contains(where: { $0.hasScalar(":") }) else { return nil }
-        return (Array(repeating: "..", count: folder.count - shared) + names).joined(separator: "/")
+    /// 从这一篇走到 `target`，一级一级的：几个 `..`，再往下的各级名字。写进链接用 `relative(_:)`。
+    /// 不在同一处的、别的外部文件夹里的，相对路径指不到，为空（`WorkspacePath.resolveLink`）。
+    static func relativeNames(from document: WorkspacePath, to target: WorkspacePath) -> [String]? {
+        guard target.scope == document.scope else { return nil }
+        let folder = document.container.names, shared = zip(folder, target.names).prefix { $0 == $1 }.count
+        guard shared > 0 || !document.isExternal, target.names.count > shared else { return nil }
+        return Array(repeating: "..", count: folder.count - shared) + target.names.dropFirst(shared)
     }
 }

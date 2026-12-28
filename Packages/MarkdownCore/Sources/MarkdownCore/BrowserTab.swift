@@ -15,8 +15,8 @@ public enum DocDisplay: String, Codable, Hashable, Sendable {
 
     /// 这篇文稿能不能预览：只有 Markdown 和 TextBundle 能（作者定）。别的纯文本照 Markdown 排，
     /// `#` 开头的注释会变成标题，换行也没了。
-    public static func canPreview(_ path: String) -> Bool {
-        WorkspacePath.isMarkdownFile(path) || (path as NSString).pathExtension.lowercased() == "textbundle"
+    public static func canPreview(_ path: WorkspacePath) -> Bool {
+        path.isMarkdown || path.pathExtension.lowercased() == "textbundle"
     }
 
     /// 只显示预览：选了预览，或选了并排但放不下。
@@ -31,13 +31,13 @@ public enum TabPage: Hashable, Codable, Sendable {
     /// 设置，停在哪一级。能开几个标签页，也能和文稿记在同一个标签页里。
     case settings(SettingsPlace)
     /// 文稿页。编辑和预览在这一页里来回切（`TabHistoryEntry.display`）。
-    case document(String)
+    case document(WorkspacePath)
     /// 另开的预览标签页。
-    case preview(String)
+    case preview(WorkspacePath)
     /// 并排预览：左边编辑区，右边预览。放不下时只有预览。
-    case splitPreview(String)
+    case splitPreview(WorkspacePath)
 
-    public var documentPath: String? {
+    public var documentPath: WorkspacePath? {
         switch self {
         case .startPage, .settings: nil
         case .document(let path), .preview(let path), .splitPreview(let path): path
@@ -59,7 +59,7 @@ public enum TabPage: Hashable, Codable, Sendable {
     public var isPreviewTab: Bool { documentPath != nil && !isDocumentPage }
 
     /// 同一种页，换成另一篇文稿。起始页、设置不变。
-    public func showing(_ path: String) -> TabPage {
+    public func showing(_ path: WorkspacePath) -> TabPage {
         switch self {
         case .startPage, .settings: self
         case .document: .document(path)
@@ -103,7 +103,7 @@ public struct TabHistoryEntry: Hashable, Sendable {
         }
     }
 
-    fileprivate mutating func moveDocument(to path: String) { self = TabHistoryEntry(page: page.showing(path), display: display) }
+    fileprivate mutating func moveDocument(to path: WorkspacePath) { self = TabHistoryEntry(page: page.showing(path), display: display) }
 
     /// 文稿不在了的时候拿它顶替。
     public static let startPage = TabHistoryEntry(page: .startPage)
@@ -132,14 +132,14 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     public private(set) var historyIndex: Int
     public var openerID: UUID?
     /// 导航按钮设成「返回路径上一级」时，退出来的那几级，给「前进」用。里面是文稿或文件夹的路径。
-    public var pathForwardStack: [String]
+    public var pathForwardStack: [WorkspacePath]
 
     public init(
         id: UUID = UUID(),
         historyEntries: [TabHistoryEntry] = [.startPage],
         historyIndex: Int = 0,
         openerID: UUID? = nil,
-        pathForwardStack: [String] = []
+        pathForwardStack: [WorkspacePath] = []
     ) {
         self.id = id
         self.historyEntries = historyEntries.isEmpty ? [.startPage] : historyEntries
@@ -161,11 +161,12 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
         case id, historyEntries, historyIndex, openerID, pathForwardStack
     }
 
-    /// 记录里有认不得的页，这个标签页就只剩一张起始页，标识不变，不连累别的标签页。
+    /// 记录里有认不得的页、路径，这个标签页就只剩一张起始页，标识不变，不连累别的标签页。
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let id = try c.decode(UUID.self, forKey: .id)
-        guard let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries) else {
+        guard let entries = try? c.decode([TabHistoryEntry].self, forKey: .historyEntries),
+              let forward = try? c.decode([WorkspacePath].self, forKey: .pathForwardStack) else {
             self.init(id: id)
             return
         }
@@ -174,7 +175,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
             historyEntries: entries,
             historyIndex: try c.decode(Int.self, forKey: .historyIndex),
             openerID: try c.decodeIfPresent(UUID.self, forKey: .openerID),
-            pathForwardStack: try c.decode([String].self, forKey: .pathForwardStack)
+            pathForwardStack: forward
         )
     }
 
@@ -204,7 +205,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
         get { currentEntry.display }
         set { historyEntries[historyIndex].display = newValue }
     }
-    public var documentPath: String? { currentPage.documentPath }
+    public var documentPath: WorkspacePath? { currentPage.documentPath }
     public var canGoBackInHistory: Bool { history.canGoBack }
     public var canGoForwardInHistory: Bool { history.canGoForward }
 
@@ -223,7 +224,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     /// 按 `transform` 改这个标签页里记的路径：前进后退记录里的文稿和路径「前进」栈都改，停在哪种页上、当前位置不动。
     /// `transform` 返回 nil 表示这个路径不用改。文稿、文件夹改名或移走以后用。
     /// 当前页已绑定会话时，调用方可直接指定它随会话去往的路径，历史中同名条目仍按路径处理。
-    public mutating func rewriteDocumentPaths(currentDocument: String? = nil, _ transform: (String) -> String?) {
+    public mutating func rewriteDocumentPaths(currentDocument: WorkspacePath? = nil, _ transform: (WorkspacePath) -> WorkspacePath?) {
         for index in historyEntries.indices {
             guard let path = historyEntries[index].page.documentPath else { continue }
             let next = index == historyIndex ? currentDocument ?? transform(path) : transform(path)
@@ -235,7 +236,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     /// 把前进后退记录里符合条件的文稿换成起始页，当前位置不动。
     /// 路径「前进」栈不动。
     public mutating func replaceDocumentsWithStartPage(
-        preservingCurrentPage: Bool = false, where isGone: (String) -> Bool
+        preservingCurrentPage: Bool = false, where isGone: (WorkspacePath) -> Bool
     ) {
         for index in historyEntries.indices where !preservingCurrentPage || index != historyIndex {
             if let path = historyEntries[index].page.documentPath, isGone(path) {
@@ -245,7 +246,7 @@ public struct BrowserTab: Identifiable, Codable, Equatable, Sendable {
     }
 
     /// 这些文稿、文件夹不在了（被删，或者所在的位置用不了了）：前进后退记录里的换成起始页，路径「前进」栈里的去掉。
-    public mutating func removeDocuments(preservingCurrentPage: Bool = false, where isGone: (String) -> Bool) {
+    public mutating func removeDocuments(preservingCurrentPage: Bool = false, where isGone: (WorkspacePath) -> Bool) {
         pathForwardStack.removeAll(where: isGone)
         replaceDocumentsWithStartPage(preservingCurrentPage: preservingCurrentPage, where: isGone)
     }

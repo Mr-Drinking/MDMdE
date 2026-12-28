@@ -242,15 +242,15 @@ public enum RichTextHTMLRenderer {
                 if isImage {
                     let alt = escapeHTML(LinkAddress.unescaped(ns.substring(with: span.contentRange)))
                     html += alt.isEmpty ? "[图片]" : "[图片：\(alt)]"
-                } else if isSafeHref(url) {
-                    html += "<a href=\"\(escapeHTML(url))\">\(label)</a>"
+                } else if let href = href(for: url) {
+                    html += "<a href=\"\(escapeHTML(href))\">\(label)</a>"
                 } else {
                     html += label
                 }
             case .autolink(let url):
                 let label = escapeHTML(ns.substring(with: span.contentRange))
-                if isSafeHref(url) {
-                    html += "<a href=\"\(escapeHTML(url))\">\(label)</a>"
+                if let href = href(for: url) {
+                    html += "<a href=\"\(escapeHTML(href))\">\(label)</a>"
                 } else {
                     html += label
                 }
@@ -263,26 +263,18 @@ public enum RichTextHTMLRenderer {
         return html
     }
 
-    /// 链接地址能不能写进 `href`。不是私有的：带控制符的地址经过 `InlineParser` 多半不成链接，整套渲染测不全这道检查，单测直接调用它。
-    static func isSafeHref(_ url: String) -> Bool {
-        let trimmed = url.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return false }
-        // 拒绝任何 ASCII 控制字符（含 \t、\n、\r、C0 与 DEL），防止 WHATWG URL 解析剥离后绕过协议检查
-        for scalar in trimmed.unicodeScalars {
-            if scalar.value <= 0x1F || scalar.value == 0x7F {
-                return false
-            }
+    /// 链接的地址写进 `href` 里是什么，不能写的为 nil。不是私有的：带控制符的地址经过 `InlineParser` 多半不成链接，整套渲染测不全这道检查，单测直接调用它。
+    static func href(for url: String) -> String? {
+        let address = url.trimmingCharacters(in: .whitespaces)
+        // 控制符和各种换行都不许，同文件名：浏览器、Mac 转富文本时会先去掉它们再认协议，不拦就绕过了下面的检查
+        guard !address.isEmpty, !address.unicodeScalars.contains(where: FileNameCollisionRules.isDisallowedControlScalar) else { return nil }
+        // 是协议的只放行这几种。是不是协议，口径同编辑区
+        if WorkspacePath.hasExternalURIScheme(address) {
+            return ["http", "https", "mailto", "tel"].contains(address.split(atFirst: ":").before.lowercased()) ? address : nil
         }
-        // 相对链接与页内锚点放行；带协议头的仅放行严格白名单
-        if let colonIdx = trimmed.firstIndex(of: ":") {
-            let prefix = trimmed[..<colonIdx]
-            let isRelativeBeforeColon = prefix.contains("/") || prefix.contains("?") || prefix.contains("#")
-            if !isRelativeBeforeColon {
-                let scheme = prefix.lowercased()
-                return scheme == "http" || scheme == "https" || scheme == "mailto" || scheme == "tel"
-            }
-        }
-        return true
+        // 相对链接里的冒号写成 `%3A`，同 `LinkAddress.relative`：Mac 转富文本时先去掉 `./` 再认协议，照原样写，`./sms:10086` 粘过去就成了 `sms:`。
+        // `//` 开头的是没写协议的网址，冒号后面是端口
+        return address.hasPrefix("//") ? address : address.replacingOccurrences(of: ":", with: "%3A", options: .literal)
     }
 
     /// 正文里没有标记的字：实体先解开（`&nbsp;` 是空格），再写成 HTML。

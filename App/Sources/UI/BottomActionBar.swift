@@ -254,7 +254,7 @@ struct ForwardNavButton: View {
                     if !stack.isEmpty {
                         Section("刚才离开的位置") {
                             ForEach(stack, id: \.self) { path in
-                                Button(WorkspacePath.name(of: path), systemImage: model.store.isFolder(path) ? "folder" : "doc.text") {
+                                Button(path.name, systemImage: model.store.isFolder(path) ? "folder" : "doc.text") {
                                     if model.store.isFolder(path) {
                                         model.revealInFileTree(path, usesSidebar: usesSidebar)
                                     } else {
@@ -378,7 +378,7 @@ struct MoreMenuButton: View {
 
 /// 共享与导出：「共享…」直接弹系统共享表单，「导出」子菜单放两种拷贝（取代原来的「共享/导出」中间页）。
 struct DocumentShareMenuItems: View {
-    let path: String
+    let path: WorkspacePath
     let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
 

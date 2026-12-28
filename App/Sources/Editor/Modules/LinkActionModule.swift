@@ -44,7 +44,7 @@ final class LinkActionModule: EditorModule {
         let copyAction = UIAction(title: "拷贝链接", image: UIImage(systemName: "link")) { _ in
             UIPasteboard.general.string = LinkAddress.copyable(urlString)
         }
-        let destination = LinkDestination(href: urlString, in: "")
+        let destination = LinkDestination(href: urlString)
         // 页内 #锚点 仅在预览中跳转，编辑器内不提供无响应的「打开链接」。按 Unicode 标量认，理由见 `openMarkdownLink`。
         // 图片不能写斟酌自己的地址，开头写错的也不给：点了会叫人改对开头，改对了照样显示不出（为什么由「链接与引用」说）
         let isMisspelledImage = if case (.link(_, isImage: true), .misspelled) = (span.kind, destination) { true } else { false }
@@ -82,7 +82,7 @@ final class LinkActionModule: EditorModule {
     /// 指向别的文稿、设置的链接的另一种打开方式（和设置里的默认相反）。预览的链接长按菜单也用它。指着文件夹的没有：它在文件列表里打开。
     static func alternateTabAction(for link: String, onOpenLink: @escaping (String, Bool?) -> Void) -> UIAction? {
         // 是哪一种只看写法，不用知道写在哪一篇里
-        switch LinkDestination(href: link, in: "") {
+        switch LinkDestination(href: link) {
         case .external, .here, .section, .misspelled: return nil
         case .settings: break
         case .path, .unreachable: if WorkspacePath.isFolderLink(link) { return nil }

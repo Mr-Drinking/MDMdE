@@ -189,7 +189,8 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
 - iOS 27.0 弃用、不要再用：`canOpenURL(_:)`（直接打开，再处理失败）、`BGTaskScheduler.submit(_:)`（改用 `submitTaskRequest(_:)`，
   不要在主线程调用）、`UIScreen` 的 `displayLink(withTarget:selector:)`（改用 `UIWindowScene` 的）。
 - Swift 里 `"\r\n"` 是一个 `Character`。处理换行符时按字节或按 Unicode 标量处理，不要按字符。
-  切路径也一样，用 `WorkspacePath.components`、`PathIdentity.isStrictDescendant`，不用 `split(separator: "/")`、`hasPrefix(文件夹 + "/")`（[Swift 与系统接口](docs/pitfalls/swift-and-system-apis.md)）。
+- 工作区里的路径一律是 `MarkdownCore.WorkspacePath`（在哪一处，加一级一级的名字），不写成 `String`，也不拼成文字再切：名字里可以有冒号。要文字只有 `name`、`address`（写全的，显示、存盘、写链接）、`inner`。
+  链接、磁盘地址这类本来就是文字的，切用 `WorkspacePath.components(of:)`，比用 `PathIdentity.isSameOrDescendant`，不用 `split(separator: "/")`、`hasPrefix(文件夹 + "/")`（[Swift 与系统接口](docs/pitfalls/swift-and-system-apis.md)）。
 - 不要按设备类型（`userInterfaceIdiom`）、屏幕方向或 `UIScreen.main` 决定布局，看尺寸类和视图实际的宽高：iOS 27 上
   iPhone App 在 iPhone Duo 展开后、iPhone 镜像里都会被任意改尺寸（`docs/safari-tabs.md`「iPhone Duo」一节）。
 - 不要往源文件里插入中英文之间的空格。间距是排版层的事：编辑器靠系统，预览页由 `Web/Preview/src/autospace.mjs` 照系统的规则加（ADR-003）。

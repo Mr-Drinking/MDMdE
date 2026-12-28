@@ -47,7 +47,7 @@ public struct SessionBackup: Codable, Sendable {
     public let id: SessionID
     public let revision: Int
     public let text: String
-    public private(set) var logicalPath: String
+    public private(set) var logicalPath: WorkspacePath
     public private(set) var origin: BackupOrigin
     public let fingerprint: Data
     public let legacyEncoding: String?
@@ -73,7 +73,7 @@ public struct SessionBackup: Codable, Sendable {
     /// 地址换成这条路径现在的。文件标识不换，同一个位置成了另一个文件的照旧进冲突。
     /// 外部文件夹、iCloud里的不换，地址对不上就是换了地方。
     public func relocated(to address: URL?) -> SessionBackup {
-        guard let address, !WorkspacePath.isExternalScopePath(logicalPath), !WorkspacePath.isICloudContainerPath(logicalPath),
+        guard let address, logicalPath.scope == .local,
               origin.account == nil, origin.generation == nil else { return self }
         var copy = self
         copy.origin = BackupOrigin(url: address, fileID: origin.fileID)
@@ -81,7 +81,7 @@ public struct SessionBackup: Codable, Sendable {
     }
 
     /// 所在的外部文件夹在列表里换了名字。原件的地址不变。
-    public func renamed(to path: String) -> SessionBackup {
+    public func renamed(to path: WorkspacePath) -> SessionBackup {
         var copy = self
         copy.logicalPath = path
         return copy
@@ -108,7 +108,7 @@ public struct SessionBackup: Codable, Sendable {
         if current == Self.digest(Data(text.utf8)) { return .alreadySaved }
         // 原件仍是旧版时，单独增加的尾空行也属于未存输入。
         if current == fingerprint { return .resume }
-        let written = DocumentSaveSnapshot(editorText: text, isMarkdown: DocumentSessionCore.isMarkdownFile(logicalPath))
+        let written = DocumentSaveSnapshot(editorText: text, isMarkdown: logicalPath.isMarkdown)
         return current == Self.digest(Data(written.diskText.utf8)) ? .alreadySaved : .conflict
     }
 }
@@ -155,6 +155,10 @@ public actor BackupDirectory: SessionBackupStorage {
         #endif
     }
 
+    /// 落盘的写法是第几版。改了里面任何一项的写法就加一，路径怎么写也算。退回旧版App时，旧版见它不是自己那一版就不动，只提示一次；
+    /// 不加的话会照旧写法去认，接到别的位置，或者给同一个文件再开一个能写的会话。
+    private static let version = 2
+
     private struct Record: Codable {
         let version: Int
         let backup: SessionBackup
@@ -176,8 +180,8 @@ public actor BackupDirectory: SessionBackupStorage {
         guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CocoaError(.fileReadCorruptFile) }
         let record = try JSONDecoder().decode(Record.self, from: Data(contentsOf: url))
         let draft = record.backup
-        guard record.version == 1, draft.id == id, draft.revision >= 0, draft.revision < Int.max,
-              !draft.logicalPath.isEmpty, draft.origin.url.isFileURL, draft.fingerprint.count == 32,
+        guard record.version == Self.version, draft.id == id, draft.revision >= 0, draft.revision < Int.max,
+              !draft.logicalPath.names.isEmpty, draft.origin.url.isFileURL, draft.fingerprint.count == 32,
               try checksum(draft) == record.checksum else { throw CocoaError(.fileReadCorruptFile) }
         return draft
     }
@@ -237,7 +241,7 @@ public actor BackupDirectory: SessionBackupStorage {
     private func writeRecord(_ backup: SessionBackup) throws {
         try prepareOnce()
         if let old = try savedRevision(backup.id), old > backup.revision { throw CocoaError(.fileWriteUnknown) }
-        let record = Record(version: 1, backup: backup, checksum: try checksum(backup))
+        let record = Record(version: Self.version, backup: backup, checksum: try checksum(backup))
         let data = try JSONEncoder().encode(record)
         let temp = file(backup.id, ext: "tmp")
         let target = file(backup.id)

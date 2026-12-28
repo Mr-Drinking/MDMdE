@@ -345,22 +345,21 @@ final class MemoryFileSystem: SessionFileSystem {
 
 /// 给会话池提供与App相同的两类查询。重扫之前，目标即使还不在索引里也能推得物理地址。
 extension MemoryFileSystem: SessionWorkspace {
-    func candidateFileAddress(for path: String) -> URL? {
-        if path.hasPrefix("iCloud:") { return URL(fileURLWithPath: "/cloud/" + path.dropFirst(7)) }
-        return URL(fileURLWithPath: "/local/" + path)
+    private static let folders: [WorkspaceScope: String] = [.local: "/local/", .iCloud: "/cloud/", .external: "/external/"]
+
+    func candidateFileAddress(for path: WorkspacePath) -> URL? {
+        Self.folders[path.scope].map { URL(fileURLWithPath: $0 + path.inner) }
     }
 
-    func url(for path: String) -> URL? {
+    func url(for path: WorkspacePath) -> URL? {
         guard let address = candidateFileAddress(for: path), fileExists(at: address) else { return nil }
         return address
     }
 
-    func hasPhysicalEntry(at path: String) -> Bool { url(for: path) != nil }
+    func hasPhysicalEntry(at path: WorkspacePath) -> Bool { url(for: path) != nil }
 
-    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> String? {
-        guard fileExists(at: url) else { return nil }
-        if url.path.hasPrefix("/local/") { return String(url.path.dropFirst(7)) }
-        if url.path.hasPrefix("/cloud/") { return "iCloud:" + url.path.dropFirst(7) }
-        return nil
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> WorkspacePath? {
+        guard fileExists(at: url), let (scope, folder) = Self.folders.first(where: { url.path.hasPrefix($0.value) }) else { return nil }
+        return WorkspacePath(scope, WorkspacePath.components(of: String(url.path.dropFirst(folder.count))).map(String.init))
     }
 }

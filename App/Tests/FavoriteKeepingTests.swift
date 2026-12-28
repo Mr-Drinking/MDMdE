@@ -104,7 +104,7 @@ final class FavoriteKeepingTests: XCTestCase {
     }
 
     /// 点起始页上的这一条，返回轻提示（没有提示为 nil）。
-    private func tapFavorite(_ path: String, in window: WindowModel) -> String? {
+    private func tapFavorite(_ path: WorkspacePath, in window: WindowModel) -> String? {
         window.toastMessage = nil
         window.openFavorite(path, usesSidebar: true)
         return window.toastMessage
@@ -116,10 +116,10 @@ final class FavoriteKeepingTests: XCTestCase {
     /// 起始页上灰着，点了提示找不到、不动当前页；长按移除才去掉。启动时目标就已经不在的也留着。
     func testMissingLocalFavoritesStayThroughICloudResolutionAndRelaunch() async throws {
         let env = try makeEnv(local: ["本地/甲.md": "甲", "本地/乙.md": "乙", "本地/子/丙.md": "丙"])
-        let saved = ["本地/甲.md", "本地/乙.md", "本地/子", "本地/早就没了.md"]
+        let saved: [WorkspacePath] = ["本地/甲.md", "本地/乙.md", "本地/子", "本地/早就没了.md"]
         env.defaults.saveFavorites(saved, folders: ["本地/子"])
         // 「最近项目」照旧会清：拿它看 iCloud 状态落定以后那一步跑完了没有
-        env.defaults.set(["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"], forKey: Self.savedRecentKey)
+        env.defaults.set(["iCloud://笔记/旧.md", "Local://本地/乙.md", "Local://本地/甲.md"], forKey: Self.savedRecentKey)
         let container = ContainerBox(nil)
         let device = makeDevice(env: env, container: container)
         XCTAssertEqual(device.shared.favorites, saved, "启动时目标已经不在的也留着")
@@ -127,21 +127,21 @@ final class FavoriteKeepingTests: XCTestCase {
         // 第一次落定：容器接不上 -> R11 冻结期间保留最近项目灰显
         try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) && device.shared.isICloudFrozen }
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
-        XCTAssertTrue(device.shared.recent.contains("iCloud:笔记/旧.md"), "R11冻结期间保留iCloud最近项目")
+        XCTAssertTrue(device.shared.recent.contains("iCloud://笔记/旧.md"), "R11冻结期间保留iCloud最近项目")
 
         // 在「文件」App 里删掉乙，重新扫描
         try FileManager.default.removeItem(at: env.localDocs.appending(path: "本地/乙.md"))
         await device.shared.rescanAndCheckExternalModifications()
         XCTAssertFalse(device.store.isFile("本地/乙.md"))
         XCTAssertEqual(device.shared.favorites, saved)
-        XCTAssertEqual(device.shared.recent, ["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"])
+        XCTAssertEqual(device.shared.recent, ["iCloud://笔记/旧.md", "本地/乙.md", "本地/甲.md"])
 
         // 又落定一次（同一个账号，容器接上了）：云端的文稿可能还没回来，「最近项目」里的旧项这次运行不清（R9），收藏也不清。
         // 本地乙同样要到下次启动才清
         container.value = env.container
         device.iCloudSync?.refreshContainer()
         try await waitUntil { device.store.stage(of: .iCloud) == .complete }
-        XCTAssertEqual(device.shared.recent, ["iCloud:笔记/旧.md", "本地/乙.md", "本地/甲.md"])
+        XCTAssertEqual(device.shared.recent, ["iCloud://笔记/旧.md", "本地/乙.md", "本地/甲.md"])
         XCTAssertTrue(device.store.isICloudContainerAvailable)
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/甲.md"), .available)
@@ -174,57 +174,57 @@ final class FavoriteKeepingTests: XCTestCase {
     /// 点了提示 iCloud 用不了；恢复以后找得到的变回正常，找不到的灰着、提示找不到。同步没开。
     func testICloudFavoritesStayWhileICloudIsUnavailable() async throws {
         let env = try makeEnv(local: ["本地/草稿.md": "草稿"], cloud: ["笔记/甲.md": "甲"])
-        let saved = ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "本地/草稿.md"]
+        let saved: [WorkspacePath] = ["iCloud://笔记/甲.md", "iCloud://笔记/乙.md", "本地/草稿.md"]
         env.defaults.saveFavorites(saved)
-        env.defaults.set(["iCloud:笔记/甲.md"], forKey: Self.savedRecentKey)
+        env.defaults.set(["iCloud://笔记/甲.md"], forKey: Self.savedRecentKey)
         let container = ContainerBox(nil)
         let device = makeDevice(env: env, container: container)
         XCTAssertEqual(device.shared.favorites, saved, "连接中一条不删")
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/甲.md"), .connectingICloud)
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .connectingICloud)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/甲.md"), .connectingICloud)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .connectingICloud)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/草稿.md"), .available)
-        XCTAssertEqual(tapFavorite("iCloud:笔记/甲.md", in: device.window), "正在连接iCloud，请稍候…")
+        XCTAssertEqual(tapFavorite("iCloud://笔记/甲.md", in: device.window), "正在连接iCloud，请稍候…")
 
         try await waitUntil { device.store.iCloudState == .unavailable(.containerUnavailable) && device.shared.isICloudFrozen }
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
-        XCTAssertEqual(device.shared.recent, ["iCloud:笔记/甲.md"], "R11冻结期间最近项目保留灰显")
-        XCTAssertTrue(device.window.isICloudItemDimmed("iCloud:笔记/甲.md"))
+        XCTAssertEqual(device.shared.recent, ["iCloud://笔记/甲.md"], "R11冻结期间最近项目保留灰显")
+        XCTAssertTrue(device.window.isICloudItemDimmed("iCloud://笔记/甲.md"))
         XCTAssertEqual(device.shared.favorites, saved)
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/甲.md"), .iCloudUnavailable)
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .iCloudUnavailable)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/甲.md"), .iCloudUnavailable)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .iCloudUnavailable)
         XCTAssertEqual(device.window.favoriteStatus(of: "本地/草稿.md"), .available)
-        XCTAssertEqual(tapFavorite("iCloud:笔记/甲.md", in: device.window), "iCloud不可用，无法打开“甲.md”")
+        XCTAssertEqual(tapFavorite("iCloud://笔记/甲.md", in: device.window), "iCloud不可用，无法打开“甲.md”")
         XCTAssertEqual(device.window.currentPage, .startPage)
 
         container.value = env.container
         device.iCloudSync?.refreshContainer()
-        try await waitUntil { device.store.isFile("iCloud:笔记/甲.md") || device.shared.isICloudRecoveredAwaitingReload }
+        try await waitUntil { device.store.isFile("iCloud://笔记/甲.md") || device.shared.isICloudRecoveredAwaitingReload }
         if device.shared.isICloudRecoveredAwaitingReload {
             await device.shared.reloadFrozenICloudSessions()
         }
-        try await waitUntil { device.store.isFile("iCloud:笔记/甲.md") }
+        try await waitUntil { device.store.isFile("iCloud://笔记/甲.md") }
         XCTAssertEqual(device.shared.favorites, saved)
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/甲.md"), .available)
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .missing)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/甲.md"), .available)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .missing)
         XCTAssertEqual(
-            tapFavorite("iCloud:笔记/乙.md", in: device.window),
+            tapFavorite("iCloud://笔记/乙.md", in: device.window),
             "找不到“乙.md”，可能尚未从iCloud同步，或已被删除"
         )
         XCTAssertEqual(device.window.currentPage, .startPage)
-        XCTAssertNil(tapFavorite("iCloud:笔记/甲.md", in: device.window))
-        XCTAssertEqual(device.window.currentDocument, "iCloud:笔记/甲.md")
+        XCTAssertNil(tapFavorite("iCloud://笔记/甲.md", in: device.window))
+        XCTAssertEqual(device.window.currentDocument, "iCloud://笔记/甲.md")
     }
 
     /// 冷启动时 iCloud 还在连接；容器接好以后、文件索引跟上之前还有一小段（`updateICloudState` 先换状态、再等扫描）。
     /// 这两段里 iCloud 收藏都照常显示，不先闪一下灰。像起始页那样盯着状态，每次变了都记下来。
     func testICloudFavoritesDoNotFlashGrayWhileICloudConnects() async throws {
         let env = try makeEnv(cloud: ["笔记/甲.md": "甲"])
-        let paths = ["iCloud:笔记/甲.md", "iCloud:笔记"]
-        env.defaults.saveFavorites(paths, folders: ["iCloud:笔记"])
+        let paths: [WorkspacePath] = ["iCloud://笔记/甲.md", "iCloud://笔记"]
+        env.defaults.saveFavorites(paths, folders: ["iCloud://笔记"])
         let device = makeDevice(env: env, container: ContainerBox(env.container))
         let watcher = FavoriteStatusWatcher(device.window, paths: paths)
 
-        try await waitUntil { device.store.isFile("iCloud:笔记/甲.md") }
+        try await waitUntil { device.store.isFile("iCloud://笔记/甲.md") }
         await watcher.finish()
 
         XCTAssertEqual(watcher.samples.first, .init(iCloudIsAvailable: false, statuses: [.connectingICloud, .connectingICloud]))
@@ -246,28 +246,28 @@ final class FavoriteKeepingTests: XCTestCase {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/甲.md", "笔记/乙.md"])
         var device = makeDevice(env: env, kv: kv)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md"])
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲.md", "iCloud://笔记/乙.md"])
 
         try FileManager.default.removeItem(at: env.containerDocs.appending(path: "笔记/乙.md"))
         await device.shared.rescanAndCheckExternalModifications()
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md"])
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .missing)
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲.md", "iCloud://笔记/乙.md"])
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .missing)
 
         // 重开 App
         device = makeDevice(env: env, kv: kv)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md"])
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .missing)
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲.md", "iCloud://笔记/乙.md"])
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .missing)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
 
         // 在这台设备上收藏一篇本机的：云端的乙不受影响
         device.window.toggleFavorite("本地/草稿.md")
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md", "iCloud:笔记/乙.md"])
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md", "iCloud://笔记/乙.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md", "笔记/乙.md"])
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
 
         // 长按移除灰着的乙：去掉，云端删掉这一条
-        device.window.toggleFavorite("iCloud:笔记/乙.md")
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+        device.window.toggleFavorite("iCloud://笔记/乙.md")
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
     }
 
@@ -278,13 +278,13 @@ final class FavoriteKeepingTests: XCTestCase {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/Readme.md"])
         let device = makeDevice(env: env, kv: kv)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/Readme.md"])
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/Readme.md"), .missing)
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/Readme.md"])
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/Readme.md"), .missing)
 
         try write("说明", to: "笔记/README.md", in: env.containerDocs)
         await device.shared.rescanAndCheckExternalModifications()
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/README.md"])
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/README.md"), .available)
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/README.md"])
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/README.md"), .available)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
         XCTAssertEqual(kv.favoritePaths, ["笔记/Readme.md"])
     }
@@ -295,13 +295,13 @@ final class FavoriteKeepingTests: XCTestCase {
         let env = try makeEnv(local: ["本地/草稿.md": "草稿"], cloud: ["笔记/README.md": "说明"])
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/Readme.md"])
-        let saved = ["本地/草稿.md", "iCloud:笔记/README.md"]
+        let saved: [WorkspacePath] = ["本地/草稿.md", "iCloud://笔记/README.md"]
         env.defaults.saveFavorites(saved, matching: kv)
         // 「最近项目」照旧会清：拿它看容器接好以后的那一步跑完了没有
-        env.defaults.set(["iCloud:笔记/不在了.md"], forKey: Self.savedRecentKey)
+        env.defaults.set(["iCloud://笔记/不在了.md"], forKey: Self.savedRecentKey)
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
         let prefSync = try XCTUnwrap(device.prefSync)
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/Readme.md"], "连接中按记录的写法显示")
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/Readme.md"], "连接中按记录的写法显示")
 
         // 容器一接好、索引还没跟上时，通知正好到
         let probe = AwaitingICloudIndexProbe(store: device.store) {
@@ -310,7 +310,7 @@ final class FavoriteKeepingTests: XCTestCase {
 
         try await waitUntil { device.shared.recent.isEmpty }
         XCTAssertTrue(probe.didFire, "通知要在容器接好、索引还没跟上的那一小段里到（不然这条用例什么也没测）")
-        XCTAssertTrue(device.store.isFile("iCloud:笔记/README.md"))
+        XCTAssertTrue(device.store.isFile("iCloud://笔记/README.md"))
         XCTAssertEqual(device.shared.favorites, saved)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
     }
@@ -323,22 +323,22 @@ final class FavoriteKeepingTests: XCTestCase {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/甲.md", "笔记/乙.md", "笔记/丙.md"])
         let device = makeDevice(env: env, kv: kv)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "iCloud:笔记/丙.md"])
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲.md", "iCloud://笔记/乙.md", "iCloud://笔记/丙.md"])
 
-        device.window.toggleFavorite("iCloud:笔记/乙.md")
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲.md", "iCloud:笔记/丙.md"])
+        device.window.toggleFavorite("iCloud://笔记/乙.md")
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲.md", "iCloud://笔记/丙.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md", "笔记/丙.md"])
 
-        device.window.rename(path: "iCloud:笔记/甲.md", to: "甲改.md")
-        try await waitUntil { device.shared.favorites.contains("iCloud:笔记/甲改.md") }
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲改.md", "iCloud:笔记/丙.md"])
+        device.window.rename(path: "iCloud://笔记/甲.md", to: "甲改.md")
+        try await waitUntil { device.shared.favorites.contains("iCloud://笔记/甲改.md") }
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲改.md", "iCloud://笔记/丙.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲改.md", "笔记/丙.md"], "改名换了键，收藏时间不变")
 
-        device.window.pendingDeleteRequest = device.window.makeDeleteRequest(["iCloud:笔记/丙.md"], permanently: false)
+        device.window.pendingDeleteRequest = device.window.makeDeleteRequest(["iCloud://笔记/丙.md"], permanently: false)
         device.window.confirmDelete(try XCTUnwrap(device.window.pendingDeleteRequest))
-        try await waitUntil { !device.shared.favorites.contains("iCloud:笔记/丙.md") }
-        XCTAssertFalse(device.store.isFile("iCloud:笔记/丙.md"))
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/甲改.md"])
+        try await waitUntil { !device.shared.favorites.contains("iCloud://笔记/丙.md") }
+        XCTAssertFalse(device.store.isFile("iCloud://笔记/丙.md"))
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/甲改.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲改.md"])
     }
 
@@ -350,8 +350,8 @@ final class FavoriteKeepingTests: XCTestCase {
         kv.putFavorites(["笔记/甲.md"])
         env.defaults.saveFavorites(["本地/草稿.md"])
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
-        try await waitUntil { device.shared.favorites.contains("iCloud:笔记/甲.md") }
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+        try await waitUntil { device.shared.favorites.contains("iCloud://笔记/甲.md") }
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
 
         let error = await device.window.shared.disableICloudDrive()
         XCTAssertNil(error)
@@ -366,9 +366,9 @@ final class FavoriteKeepingTests: XCTestCase {
         XCTAssertEqual(device.shared.favorites, ["本地/草稿.md"])
 
         device.shared.enableICloudDrive()
-        try await waitUntil { device.shared.favorites.contains("iCloud:笔记/甲.md") }
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/新.md", "iCloud:笔记/甲.md"])
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/新.md"), .missing)
+        try await waitUntil { device.shared.favorites.contains("iCloud://笔记/甲.md") }
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/新.md", "iCloud://笔记/甲.md"])
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/新.md"), .missing)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
     }
 
@@ -383,7 +383,7 @@ final class FavoriteKeepingTests: XCTestCase {
     private func makeConnectedSyncingDevice(
         env: Env, kv: InMemoryCloudKVStore, identity: @escaping () -> Data? = { nil }
     ) async throws -> (Device, ContainerBox) {
-        env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
+        env.defaults.set(["iCloud://不在了.md"], forKey: Self.savedRecentKey)
         let container = ContainerBox(env.container)
         let device = makeDevice(env: env, container: container, kv: kv, identity: identity)
         try await waitUntil { device.shared.recent.isEmpty }
@@ -420,28 +420,28 @@ final class FavoriteKeepingTests: XCTestCase {
         let (device, container) = try await makeConnectedSyncingDevice(env: env, kv: kv)
         XCTAssertEqual(
             device.shared.favorites,
-            ["本地/草稿.md", "iCloud:笔记/甲.md", "iCloud:笔记/乙.md", "iCloud:散稿.md", "iCloud:笔记"]
+            ["本地/草稿.md", "iCloud://笔记/甲.md", "iCloud://笔记/乙.md", "iCloud://散稿.md", "iCloud://笔记"]
         )
 
         // iCloud 用不了了：映射表空了，iCloud 收藏留着、灰着，什么都没写
         try await reconnect(device, container, to: nil)
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
         XCTAssertTrue(device.store.iCloudRootMappings().isEmpty)
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/乙.md"), .iCloudUnavailable)
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/乙.md"), .iCloudUnavailable)
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
 
         // 长按「从个人收藏中移除」：一条一条写上去
-        device.window.toggleFavorite("iCloud:笔记/乙.md")
+        device.window.toggleFavorite("iCloud://笔记/乙.md")
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md", "散稿.md", "笔记"])
-        device.window.toggleFavorite("iCloud:散稿.md")
-        device.window.toggleFavorite("iCloud:笔记")
+        device.window.toggleFavorite("iCloud://散稿.md")
+        device.window.toggleFavorite("iCloud://笔记")
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
 
         // iCloud 恢复：移除的都不回来
         try await reconnect(device, container, to: env.container)
-        XCTAssertTrue(device.store.isFile("iCloud:笔记/乙.md"))
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+        XCTAssertTrue(device.store.isFile("iCloud://笔记/乙.md"))
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
     }
 
@@ -454,7 +454,7 @@ final class FavoriteKeepingTests: XCTestCase {
         kv.putFavorites(["笔记/甲.md", "笔记/乙.md"])
         env.defaults.saveFavorites(["本地/草稿.md"])
         let (device, container) = try await makeConnectedSyncingDevice(env: env, kv: kv)
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md", "iCloud:笔记/乙.md"])
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md", "iCloud://笔记/乙.md"])
         try await reconnect(device, container, to: nil)
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
 
@@ -462,28 +462,28 @@ final class FavoriteKeepingTests: XCTestCase {
         kv.putFavorites(["笔记/丙.md"], newest: 2_000)
         kv.dropFavorites(["笔记/甲.md"])
         device.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/丙.md", "iCloud:笔记/乙.md"], "不可用的时候也合并")
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/丙.md", "iCloud://笔记/乙.md"], "不可用的时候也合并")
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
 
         // 取消收藏、再收藏本机的文稿：同步记录里没有它，不写
         device.window.toggleFavorite("本地/草稿.md")
         device.window.toggleFavorite("本地/草稿.md")
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/丙.md", "iCloud:笔记/乙.md"])
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/丙.md", "iCloud://笔记/乙.md"])
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
 
         // 别的设备又收藏了丁：已经进了本机的缓存，通知还没处理
         kv.putFavorites(["笔记/丁.md"], newest: 3_000)
 
         // 移除乙：只删乙
-        device.window.toggleFavorite("iCloud:笔记/乙.md")
+        device.window.toggleFavorite("iCloud://笔记/乙.md")
         XCTAssertEqual(kv.favoritePaths, ["笔记/丁.md", "笔记/丙.md"])
         XCTAssertEqual(kv.writtenDataKeys, [FavoriteSyncKey.key(forCanonicalPath: "笔记/乙.md")])
         device.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/丁.md", "iCloud:笔记/丙.md"])
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/丁.md", "iCloud://笔记/丙.md"])
 
         try await reconnect(device, container, to: env.container)
-        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/丁.md", "iCloud:笔记/丙.md"])
-        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud:笔记/丙.md"), .missing)
+        XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/丁.md", "iCloud://笔记/丙.md"])
+        XCTAssertEqual(device.window.favoriteStatus(of: "iCloud://笔记/丙.md"), .missing)
         XCTAssertEqual(kv.favoritePaths, ["笔记/丁.md", "笔记/丙.md"])
     }
 
@@ -498,14 +498,14 @@ final class FavoriteKeepingTests: XCTestCase {
         try await reconnect(device, container, to: nil)
         XCTAssertEqual(device.store.iCloudState, .unavailable(.containerUnavailable))
 
-        device.window.toggleFavorite("iCloud:笔记/乙.md")
+        device.window.toggleFavorite("iCloud://笔记/乙.md")
         XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md"])
-        device.window.toggleFavorite("iCloud:笔记/乙.md")
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/乙.md", "本地/草稿.md", "iCloud:笔记/甲.md"])
+        device.window.toggleFavorite("iCloud://笔记/乙.md")
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/乙.md", "本地/草稿.md", "iCloud://笔记/甲.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/乙.md", "笔记/甲.md"])
 
         try await reconnect(device, container, to: env.container)
-        XCTAssertEqual(device.shared.favorites, ["iCloud:笔记/乙.md", "本地/草稿.md", "iCloud:笔记/甲.md"])
+        XCTAssertEqual(device.shared.favorites, ["iCloud://笔记/乙.md", "本地/草稿.md", "iCloud://笔记/甲.md"])
         XCTAssertEqual(kv.favoritePaths, ["笔记/乙.md", "笔记/甲.md"])
     }
 
@@ -520,7 +520,7 @@ final class FavoriteKeepingTests: XCTestCase {
             env.defaults.saveFavorites(["本地/草稿.md"])
             let (device, container) = try await makeConnectedSyncingDevice(env: env, kv: kv)
             try await reconnect(device, container, to: nil)
-            XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+            XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
 
             let error = await device.window.shared.disableICloudDrive()
             XCTAssertNil(error)
@@ -541,7 +541,7 @@ final class FavoriteKeepingTests: XCTestCase {
             // R1b：换号要真的换了账号标识（同步和 iCloud 云盘读的是同一个），只来一个身份变化的回调不算换号
             let account = AccountBox(Data("甲账号".utf8))
             let (device, container) = try await makeConnectedSyncingDevice(env: env, kv: kv, identity: { account.value })
-            XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+            XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
 
             account.value = Data("乙账号".utf8)
             device.iCloudSync?.onIdentityDidChange?()
@@ -570,8 +570,8 @@ final class FavoriteKeepingTests: XCTestCase {
             XCTAssertEqual(device.prefSync?.phase, .disabled)
             try await reconnect(device, container, to: nil)
 
-            device.window.toggleFavorite("iCloud:笔记/乙.md")
-            XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud:笔记/甲.md"])
+            device.window.toggleFavorite("iCloud://笔记/乙.md")
+            XCTAssertEqual(device.shared.favorites, ["本地/草稿.md", "iCloud://笔记/甲.md"])
             XCTAssertTrue(kv.writtenDataKeys.isEmpty)
             XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md", "笔记/乙.md"])
         }
@@ -619,11 +619,11 @@ private final class FavoriteStatusWatcher {
     }
 
     private let model: WindowModel
-    private let paths: [String]
+    private let paths: [WorkspacePath]
     private(set) var samples: [Sample] = []
     private var isFinished = false
 
-    init(_ model: WindowModel, paths: [String]) {
+    init(_ model: WindowModel, paths: [WorkspacePath]) {
         self.model = model
         self.paths = paths
         record()
@@ -669,8 +669,8 @@ extension FavoriteKeepingTests {
         let env = try makeEnv(local: ["本地/手记.md": "手记"], cloud: ["云端/乙.md": "乙"])
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["云端/乙.md"])
-        env.defaults.saveFavorites(["iCloud:云端/旧.md"])
-        env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
+        env.defaults.saveFavorites(["iCloud://云端/旧.md"])
+        env.defaults.set(["iCloud://不在了.md"], forKey: Self.savedRecentKey)
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv)
         XCTAssertEqual(Set(kv.favoritePaths), ["云端/乙.md", "云端/旧.md"], "本机的写上去，云端的留着")
         var writesBeforeProbe = -1
@@ -683,8 +683,8 @@ extension FavoriteKeepingTests {
         XCTAssertTrue(device.shared.favorites.contains("本地/手记.md"))
         XCTAssertEqual(kv.writtenDataKeys.count, writesBeforeProbe, "只改本地收藏不能改动云端的记录")
         XCTAssertEqual(Set(kv.favoritePaths), ["云端/乙.md", "云端/旧.md"])
-        XCTAssertTrue(device.shared.favorites.contains("iCloud:云端/乙.md"))
-        XCTAssertTrue(device.shared.favorites.contains("iCloud:云端/旧.md"))
+        XCTAssertTrue(device.shared.favorites.contains("iCloud://云端/乙.md"))
+        XCTAssertTrue(device.shared.favorites.contains("iCloud://云端/旧.md"))
     }
 }
 
@@ -695,23 +695,23 @@ extension FavoriteKeepingTests {
         let env = try makeEnv(cloud: ["笔记/甲.md": "甲"])
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/甲.md"])
-        let a = "iCloud:笔记/甲.md"
+        let a: WorkspacePath = "iCloud://笔记/甲.md"
         env.defaults.saveFavorites([a], matching: kv)
-        env.defaults.set(["iCloud:不在了.md"], forKey: Self.savedRecentKey)
+        env.defaults.set(["iCloud://不在了.md"], forKey: Self.savedRecentKey)
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { Data("甲账号".utf8) })
         XCTAssertEqual(device.store.stage(of: .iCloud), .waiting)
         XCTAssertTrue(device.shared.favorites.contains(a))
         device.window.toggleFavorite(a)
         XCTAssertFalse(device.shared.favorites.contains(a))
-        device.window.toggleFavorite("iCloud:笔记/新.md")
+        device.window.toggleFavorite("iCloud://笔记/新.md")
         XCTAssertEqual(kv.favoritePaths, ["笔记/新.md"], "连接中也直接改云端对应的那一条")
         kv.putFavorites(["笔记/丙.md", "笔记/乙.md"], newest: 2_000)
         device.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
         try await waitUntil { device.shared.recent.isEmpty }
         XCTAssertEqual(Set(kv.favoritePaths), ["笔记/新.md", "笔记/丙.md", "笔记/乙.md"])
         XCTAssertFalse(device.shared.favorites.contains(a))
-        XCTAssertTrue(device.shared.favorites.contains("iCloud:笔记/新.md"))
-        XCTAssertTrue(device.shared.favorites.contains("iCloud:笔记/丙.md"))
+        XCTAssertTrue(device.shared.favorites.contains("iCloud://笔记/新.md"))
+        XCTAssertTrue(device.shared.favorites.contains("iCloud://笔记/丙.md"))
     }
 }
 
@@ -722,11 +722,11 @@ extension FavoriteKeepingTests {
         let env = try makeEnv(cloud: ["甲.md": "甲"])
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["甲.md"])
-        env.defaults.saveFavorites(["iCloud:甲.md"], matching: kv)
+        env.defaults.saveFavorites(["iCloud://甲.md"], matching: kv)
         let account = AccountBox(Data("甲账号".utf8))
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { account.value })
-        device.window.toggleFavorite("iCloud:甲.md")
-        device.window.toggleFavorite("iCloud:旧账号.md")
+        device.window.toggleFavorite("iCloud://甲.md")
+        device.window.toggleFavorite("iCloud://旧账号.md")
         XCTAssertEqual(kv.favoritePaths, ["旧账号.md"], "换号以前的改动当时就合并进旧账号")
 
         // 换号：KVS 里换成新账号的数据
@@ -736,12 +736,12 @@ extension FavoriteKeepingTests {
         account.value = Data("乙账号".utf8)
         device.iCloudSync?.onIdentityDidChange?()
         device.iCloudSync?.refreshContainer()
-        try await waitUntil { device.store.isFile("iCloud:甲.md") && !device.shared.sessions.isBusy("iCloud:甲.md") }
-        XCTAssertFalse(device.shared.favorites.contains("iCloud:旧账号.md"))
+        try await waitUntil { device.store.isFile("iCloud://甲.md") && !device.shared.sessions.isBusy("iCloud://甲.md") }
+        XCTAssertFalse(device.shared.favorites.contains("iCloud://旧账号.md"))
         device.prefSync?.pullFromCloud()
         XCTAssertEqual(Set(kv.favoritePaths), ["甲.md", "乙.md"])
         XCTAssertTrue(kv.writtenDataKeys.isEmpty)
-        XCTAssertFalse(device.shared.favorites.contains("iCloud:旧账号.md"))
+        XCTAssertFalse(device.shared.favorites.contains("iCloud://旧账号.md"))
     }
 }
 
@@ -749,8 +749,8 @@ extension FavoriteKeepingTests {
     /// 决定 14（R1 改写）：是不是文件夹记在收藏条目里。能读到时按索引记下，丢失、重启、改名、被文件接替或主动移除时分别处理。
     func testRememberedFolderSurvivesMissingAndRelaunchButYieldsToFile() async throws {
         let env = try makeEnv(local: ["目录/归档/甲.md": "甲"])
-        let path = "目录/归档"
-        let url = env.localDocs.appending(path: path)
+        let path: WorkspacePath = "目录/归档"
+        let url = env.localDocs.appending(path: path.inner)
         env.defaults.saveFavorites([path, "目录/从未见过"], folders: [path])
         var d = makeDevice(env: env)
         XCTAssertEqual(d.shared.favorites, [path, "目录/从未见过"])
@@ -773,9 +773,9 @@ extension FavoriteKeepingTests {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         await d.store.rescanAllWorkspacesAsync()
         d.window.rename(path: path, to: "新名字")
-        let renamed = "目录/新名字"
+        let renamed: WorkspacePath = "目录/新名字"
         try await waitUntil { d.shared.favorites.contains(renamed) }
-        try FileManager.default.removeItem(at: env.localDocs.appending(path: renamed))
+        try FileManager.default.removeItem(at: env.localDocs.appending(path: renamed.inner))
         await d.store.rescanAllWorkspacesAsync()
         XCTAssertTrue(d.shared.isFavoriteFolder(renamed))
         d.window.toggleFavorite(renamed)
@@ -788,7 +788,7 @@ extension FavoriteKeepingTests {
         let env = try makeEnv(cloud: ["笔记/甲.md": "甲"])
         let kv = InMemoryCloudKVStore()
         let (d, container) = try await makeConnectedSyncingDevice(env: env, kv: kv)
-        let folder = "iCloud:笔记"
+        let folder: WorkspacePath = "iCloud://笔记"
         d.window.toggleFavorite(folder)
         XCTAssertEqual(kv.favoriteRecords.map(\.path), ["笔记"])
         XCTAssertEqual(kv.favoriteRecords.map(\.isFolder), [true])
@@ -820,17 +820,17 @@ extension FavoriteKeepingTests {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["甲.md"])
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { Data("甲".utf8) })
-        try await waitUntil { device.shared.favorites.contains("iCloud:甲.md") }
+        try await waitUntil { device.shared.favorites.contains("iCloud://甲.md") }
         kv.putFavorites(["新收藏.md"], newest: 2_000)
         // 连接通知到了，但主线程还没把工作区换成「连接中」。
         device.iCloudSync?.onStateChanged?(.loading)
-        device.window.toggleFavorite("iCloud:甲.md")
+        device.window.toggleFavorite("iCloud://甲.md")
         XCTAssertEqual(kv.favoritePaths, ["新收藏.md"])
         XCTAssertEqual(kv.writtenDataKeys, [FavoriteSyncKey.key(forCanonicalPath: "甲.md")])
         device.iCloudSync?.onStateChanged?(.available(documentsURL: env.containerDocs))
-        try await waitUntil { device.store.stage(of: .iCloud) != .waiting && device.shared.favorites.contains("iCloud:新收藏.md") }
+        try await waitUntil { device.store.stage(of: .iCloud) != .waiting && device.shared.favorites.contains("iCloud://新收藏.md") }
         XCTAssertEqual(kv.favoritePaths, ["新收藏.md"])
-        XCTAssertFalse(device.shared.favorites.contains("iCloud:甲.md"))
+        XCTAssertFalse(device.shared.favorites.contains("iCloud://甲.md"))
     }
 
     /// 暂时读不到账号标识时照常合并（R1 改写）：同步对象只认 KVS 报的换号，不再按账号标识暂存改动。
@@ -840,16 +840,16 @@ extension FavoriteKeepingTests {
         let kv = InMemoryCloudKVStore()
         let token = Data("甲".utf8)
         kv.putFavorites(["甲.md", "乙.md"])
-        env.defaults.saveFavorites(["iCloud:甲.md"], matching: kv)
+        env.defaults.saveFavorites(["iCloud://甲.md"], matching: kv)
         env.defaults.markAsSyncing(with: kv, account: token)
         final class Identity { var token: Data? }
         let identity = Identity()
         let device = makeDevice(env: env, container: ContainerBox(env.container), kv: kv, identity: { identity.token })
-        device.window.toggleFavorite("iCloud:甲.md")
+        device.window.toggleFavorite("iCloud://甲.md")
         XCTAssertEqual(kv.favoritePaths, ["乙.md"])
-        try await waitUntil { device.store.isFile("iCloud:甲.md") }
-        XCTAssertFalse(device.shared.favorites.contains("iCloud:甲.md"))
-        XCTAssertTrue(device.shared.favorites.contains("iCloud:乙.md"))
+        try await waitUntil { device.store.isFile("iCloud://甲.md") }
+        XCTAssertFalse(device.shared.favorites.contains("iCloud://甲.md"))
+        XCTAssertTrue(device.shared.favorites.contains("iCloud://乙.md"))
         identity.token = token
         device.iCloudSync?.refreshContainer()
         device.prefSync?.pullFromCloud()
@@ -869,12 +869,12 @@ extension FavoriteKeepingTests {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/a.md"])
         let d = makeDevice(env: env, kv: kv)
-        let old = "iCloud:笔记/a.md"
+        let old: WorkspacePath = "iCloud://笔记/a.md"
         XCTAssertEqual(d.shared.favorites, [old])
         let new = try await d.shared.sessions.withClosedDocuments(at: [old]) {
             try await d.store.rename(path: old, to: "A.md")
         }
-        XCTAssertEqual(new, "iCloud:笔记/A.md")
+        XCTAssertEqual(new, "iCloud://笔记/A.md")
         XCTAssertTrue(d.store.isFile(new))
         d.shared.publishInternalRewrites([old: new])
         XCTAssertEqual(d.shared.favorites, [new])
@@ -888,7 +888,7 @@ extension FavoriteKeepingTests {
         let kv = InMemoryCloudKVStore()
         kv.putFavorites(["笔记/sub", "笔记/sub/a.md"], folders: ["笔记/sub"])
         let d = makeDevice(env: env, kv: kv)
-        let old = "iCloud:笔记/sub"
+        let old: WorkspacePath = "iCloud://笔记/sub"
         func stored() -> FavoriteEntryStorage.Loaded {
             FavoriteEntryStorage.decode(env.defaults.data(forKey: "mdmde_favoriteEntries_v2"))
         }
@@ -903,6 +903,75 @@ extension FavoriteKeepingTests {
         d.shared.publishInternalRewrites([old: new])
         XCTAssertEqual(stored(), .entries(expected))
         XCTAssertEqual(Set(kv.favoritePaths.map { $0.lowercased() }), ["笔记/sub", "笔记/sub/a.md"])
-        XCTAssertEqual(Set(makeDevice(env: env).shared.favorites), [new, new + "/a.md"])
+        XCTAssertEqual(Set(makeDevice(env: env).shared.favorites), [new, new.appending("a.md")])
+    }
+}
+
+extension FavoriteKeepingTests {
+    /// 名字里有冒号的：收得进、列得出、推得上云端，读回来认得，不误报空间已满，也不反复重写；别的设备取消了跟着去掉。
+    /// 本机叫「iCloud:笔记」的文件夹里那一篇只记在本机，不和 iCloud 里「笔记」的混。
+    func testColonNamesSyncOnceAndStaySettled() async throws {
+        let env = try makeEnv(local: ["iCloud:笔记/12:30.md": "本机"], cloud: ["笔记/12:30.md": "云端"])
+        let lookalike = WorkspacePath(.local, ["iCloud:笔记", "12:30.md"]), cloud: WorkspacePath = "iCloud://笔记/12:30.md"
+        let kv = InMemoryCloudKVStore(), device = makeDevice(env: env, kv: kv)
+        device.window.toggleFavorite(lookalike)
+        device.window.toggleFavorite(cloud)
+        XCTAssertEqual(device.window.favorites, [cloud, lookalike])
+        XCTAssertEqual(kv.favoritePaths, ["笔记/12:30.md"])
+        let writes = kv.writtenDataKeys
+        device.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
+        let again = makeDevice(env: env, kv: kv)
+        XCTAssertEqual(kv.writtenDataKeys, writes, "已经对上了，没有要再写的")
+        XCTAssertNil(device.shared.currentNotice)
+        XCTAssertNil(again.shared.currentNotice)
+        XCTAssertEqual(again.window.favorites, [cloud, lookalike])
+        XCTAssertEqual(again.window.favorites.map(again.window.favoriteStatus), [.available, .available])
+
+        kv.dropFavorites(["笔记/12:30.md"])
+        again.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
+        XCTAssertEqual(again.window.favorites, [lookalike])
+        again.window.toggleFavorite(lookalike)
+        XCTAssertEqual(again.window.favorites, [])
+    }
+
+    /// 从 0.6.2 升级，存着的是没写在哪一处的旧写法，都不认（作者定）：标签页是一张起始页，最近打开清空，展开的回到默认。
+    /// 收藏里本机的去掉，iCloud 的一条不少：不算读坏、不提示、不往云端写，更不能当成在本机取消了去删云端的。原来的数据都留着。
+    func testRecordsFromBeforePathsHadAPrefix() async throws {
+        let env = try makeEnv(local: ["笔记/甲.md": "甲"], cloud: ["笔记/甲.md": "甲", "笔记/乙.md": "乙"])
+        let kv = InMemoryCloudKVStore(), kept: [WorkspacePath] = ["iCloud://笔记/甲.md", "iCloud://笔记/乙.md"]
+        kv.putFavorites(["笔记/甲.md", "笔记/乙.md"])
+        env.defaults.saveFavorites(kept, matching: kv)
+        env.defaults.markAsSyncing(with: kv)
+        var entries = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(env.defaults.data(forKey: "mdmde_favoriteEntries_v2"))) as? [Any])
+        for path in ["笔记/甲.md", "External:资料"] { entries.append(["kind": "workspace", "path": path, "folder": false, "addedAt": 5]) }
+        let favorites = try JSONSerialization.data(withJSONObject: entries)
+        let tabs = Data(#"""
+        {"tabs":[{"historyEntries":[{"display":"edit","page":{"document":{"_0":"笔记/甲.md"}}}],"historyIndex":0,"id":"11111111-2222-3333-4444-555555555555","pathForwardStack":[]}],"selectedID":"11111111-2222-3333-4444-555555555555","recentlyClosed":[]}
+        """#.utf8)
+        env.defaults.set(favorites, forKey: "mdmde_favoriteEntries_v2")
+        env.defaults.set(tabs, forKey: "mdmde_openTabs_v1")
+        env.defaults.set(["笔记/甲.md", "iCloud:笔记/甲.md"], forKey: Self.savedRecentKey)
+        env.defaults.set(["笔记", "iCloud:笔记"], forKey: "mdmde_expandedFolders_v1")
+        env.defaults.set(Data(#"{"笔记/甲.md":{"caretOffset":2,"topLine":42}}"#.utf8), forKey: "mdmde_viewportSnapshots_v1")
+        env.defaults.set(["笔记/甲.md": true], forKey: "mdmde_documentLineNumbers_v1")
+
+        for round in ["头一次打开", "再打开"] {
+            let device = makeDevice(env: env, kv: kv), window = WindowModel(shared: device.shared, isPrimaryWindow: true)
+            XCTAssertEqual(window.tabs.map(\.currentPage), [.startPage], round)
+            XCTAssertNil(window.toastMessage, round)
+            XCTAssertEqual(device.shared.recent, ["斟酌笔记/欢迎使用斟酌.md"], "\(round)：和刚装好的一样")
+            XCTAssertEqual(device.shared.expanded, ["斟酌笔记"], round)
+            XCTAssertNil(device.shared.sessions.showsLineNumbers(for: "笔记/甲.md"), round)
+            XCTAssertEqual(device.shared.favorites, kept, round)
+            device.prefSync?.handleExternalChange(reason: NSUbiquitousKeyValueStoreServerChange, changedKeys: [])
+            XCTAssertEqual(device.prefSync?.isActive, true, round)
+            XCTAssertNil(device.shared.preferencesSyncPrompt, round)
+            XCTAssertNil(device.shared.currentNotice, round)
+            XCTAssertEqual(device.shared.favorites, kept, round)
+            XCTAssertTrue(kv.writtenDataKeys.isEmpty, round)
+            XCTAssertEqual(kv.favoritePaths, ["笔记/甲.md", "笔记/乙.md"], round)
+            XCTAssertEqual(env.defaults.array(forKey: "mdmde_unreadableFavoriteEntries_v1") as? [Data], [favorites], "\(round)：另存一份，不重复")
+            XCTAssertEqual(env.defaults.data(forKey: "mdmde_openTabs_v1"), tabs, round)
+        }
     }
 }

@@ -61,7 +61,7 @@ final class SettingsMapTests: XCTestCase {
             let path = map.path(to: place), inner = path.dropFirst(SettingsMap.prefix.count)
             for input in [path, path + "/", "settings：//\(inner)", "SETTINGS://\(inner.uppercased())"] {
                 let found = PathResolver.resolve(
-                    input, currentDocument: "笔记/甲.md", lastOpenedFolder: nil, workspaceNames: ["笔记"], documents: ["笔记/甲.md"], folders: ["笔记"],
+                    input, currentDocument: "笔记/甲.md", lastOpenedFolder: nil, roots: ["笔记"], documents: ["笔记/甲.md"], folders: ["笔记"],
                     settings: map
                 )
                 XCTAssertEqual(found, .settings(place), input)
@@ -96,7 +96,7 @@ final class SettingsMapTests: XCTestCase {
         // 不写开头的不找设置（作者定）
         for input in ["附件", "设置", "设置/附件", "关于斟酌/法律信息"] {
             XCTAssertEqual(
-                PathResolver.resolve(input, currentDocument: nil, lastOpenedFolder: nil, workspaceNames: [], documents: [], folders: [], settings: map),
+                PathResolver.resolve(input, currentDocument: nil, lastOpenedFolder: nil, roots: [], documents: [], folders: [], settings: map),
                 .notFound, input
             )
         }

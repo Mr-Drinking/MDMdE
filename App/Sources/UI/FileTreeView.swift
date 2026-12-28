@@ -53,7 +53,7 @@ struct FileTreePanel: View {
         ScrollViewReader { proxy in
             // 列表的选中就是高亮（修复重构计划 2B，Q1）：外接键盘的上下方向键移动选中时只移动高亮，按回车才打开，
             // 不再一按方向键就打开（连开标签页、误弹图片和 PDF 的全屏预览）。点按一行照旧由行里的按钮打开
-            List(selection: Binding<String?>(
+            List(selection: Binding<WorkspacePath?>(
                 get: { model.fileTreeHighlight },
                 // 列表自己清空选中（比如高亮的那一行被删掉）时不跟着清：同改前，高亮等当前文稿变了再回来
                 set: { newPath in
@@ -221,16 +221,16 @@ struct FileTreePanel: View {
     private func separatorOffsets(
         in section: WorkspaceSection,
         workspaces: [WorkspaceRecord],
-        looseFiles: [String]
-    ) -> [String: Int] {
+        looseFiles: [WorkspacePath]
+    ) -> [WorkspacePath: Int] {
         guard isSheet, model.isLocationSectionExpanded(section) else { return [:] }
-        let reauthNames = Set(workspaces.filter(\.bookmarkNeedsReauth).map(\.name))
+        let reauthRoots = Set(workspaces.filter(\.bookmarkNeedsReauth).map(\.path))
         return FileTreeSeparatorRules.outdentLevelsByPath(
-            roots: workspaces.map(\.name) + looseFiles,
+            roots: workspaces.map(\.path) + looseFiles,
             expanded: model.expanded,
             isFolder: { model.store.isDisplayedFolder($0) },
             children: { model.store.displayedChildren(of: $0) },
-            canExpandRoot: { model.store.isDisplayedFolder($0) && !reauthNames.contains($0) }
+            canExpandRoot: { model.store.isDisplayedFolder($0) && !reauthRoots.contains($0) }
         )
     }
 
@@ -298,11 +298,11 @@ struct FileTreePanel: View {
 
 private struct RootWorkspaceRow: View {
     let workspace: WorkspaceRecord
-    let separatorOutdents: [String: Int]
+    let separatorOutdents: [WorkspacePath: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
-        let path = workspace.name
+        let path = workspace.path
         let isDimmed = model.isICloudItemDimmed(path)
         let syncStatus = isDimmed ? .current : model.store.syncStatus(for: path)
         let activity = model.fileActivities(on: path).first
@@ -327,7 +327,7 @@ private struct RootWorkspaceRow: View {
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 if workspace.isExternalBookmark {
                     ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
-                        model.requestRemoveWorkspace(named: path)
+                        model.requestRemoveWorkspace(at: path)
                     }
                 }
             }
@@ -374,7 +374,7 @@ private struct RootWorkspaceRow: View {
                     if !isDimmed {
                         if workspace.isExternalBookmark {
                             ConfirmedDeleteSwipeButton("移除", systemImage: "minus.circle") {
-                                model.requestRemoveWorkspace(named: path)
+                                model.requestRemoveWorkspace(at: path)
                             }
                         } else if workspace.isManagedRootFolder {
                             ConfirmedDeleteSwipeButton("删除", systemImage: "trash") {
@@ -509,8 +509,8 @@ private struct FolderLoadingIndicator: View {
 }
 
 private struct TreeRowsView: View {
-    let paths: [String]
-    let separatorOutdents: [String: Int]
+    let paths: [WorkspacePath]
+    let separatorOutdents: [WorkspacePath: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -526,7 +526,7 @@ private struct TreeRowsView: View {
         }
     }
 
-    private func folderRow(_ path: String) -> some View {
+    private func folderRow(_ path: WorkspacePath) -> some View {
         let outdent = separatorOutdents[path] ?? 0
         let isDimmed = model.isICloudItemDimmed(path)
         let activity = model.fileActivities(on: path).first
@@ -541,7 +541,7 @@ private struct TreeRowsView: View {
         } label: {
             Label {
                 HStack(spacing: 6) {
-                    Text(WorkspacePath.name(of: path))
+                    Text(path.name)
                         .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -588,8 +588,8 @@ private struct TreeRowsView: View {
 }
 
 private struct FileTreeFileRow: View {
-    let path: String
-    let separatorOutdents: [String: Int]
+    let path: WorkspacePath
+    let separatorOutdents: [WorkspacePath: Int]
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -610,7 +610,7 @@ private struct FileTreeFileRow: View {
         } label: {
             Label {
                 HStack(spacing: 6) {
-                    Text(WorkspacePath.name(of: path))
+                    Text(path.name)
                         .foregroundStyle(isDimmed ? Color.secondary : Color.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
@@ -631,7 +631,7 @@ private struct FileTreeFileRow: View {
         .alignmentGuide(.listRowSeparatorLeading) { dimensions in
             dimensions[.listRowSeparatorLeading] - CGFloat(outdent) * FileTreePanel.disclosureIndentStep
         }
-        // 选择绑定是 String?，标签也要是可选类型才对得上（系统边栏的选中高亮）
+        // 选择绑定是可选的，标签也要是可选类型才对得上（系统边栏的选中高亮）
         .tag(Optional(path))
         // 文件夹行（DisclosureGroup）上的 .selectionDisabled(true) 会连带它展开出来的子行：集合视图里选不中，
         // 系统的选中底色画不出来，外接键盘的方向键也停不上去（iOS 27.3 模拟器实测）。文稿行在这里再打开，里层的生效
@@ -705,7 +705,7 @@ private struct ICloudStatusBadgeView: View {
 private extension WindowModel {
     /// 长按菜单给不给拷贝、移动、删除这些。文件面板里的行都找得到；起始页、搜索里的可能还没扫到、已经不在了、
     /// 要重新授权，或者 iCloud 用不了，这时只留收藏和路径。
-    func offersFileActions(on path: String) -> Bool {
+    func offersFileActions(on path: WorkspacePath) -> Bool {
         !isICloudItemDimmed(path) && (store.isFile(path) || store.isFolder(path)) && !store.workspaceNeedsReauth(forPath: path)
     }
 }
@@ -716,7 +716,7 @@ private extension WindowModel {
 // 打开 Git（根文件夹）或打开时间线 → 拷贝路径 → 重新命名、删除。用词按 Apple 的叫法；用不了的项隐藏，不变灰（HIG）。
 
 struct FolderContextMenuItems: View {
-    let path: String
+    let path: WorkspacePath
     let workspace: WorkspaceRecord?
     let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
@@ -724,7 +724,7 @@ struct FolderContextMenuItems: View {
     private var isRoot: Bool { workspace != nil }
     private var canTransfer: Bool { model.store.url(for: path) != nil }
     private var canRename: Bool { workspace == nil || workspace?.isManagedRootFolder == true }
-    private var isInICloud: Bool { model.store.isInICloudWorkspace(path) }
+    private var isInICloud: Bool { path.isInICloud }
 
     var body: some View {
         CancelActivityButtons(activities: model.fileActivities(on: path))
@@ -817,7 +817,7 @@ struct FolderContextMenuItems: View {
                 if let workspace {
                     if workspace.isExternalBookmark {
                         Button("从列表中移除", systemImage: "minus.circle", role: .destructive) {
-                            model.requestRemoveWorkspace(named: path)
+                            model.requestRemoveWorkspace(at: path)
                         }
                     } else if workspace.isManagedRootFolder {
                         Button("删除", systemImage: "trash", role: .destructive) {
@@ -839,17 +839,14 @@ struct FolderContextMenuItems: View {
 // 在“文件”中显示、链接与引用、收藏 → 粘贴、复制、在此目录… → 打开时间线 → 拷贝路径 → 重新命名、删除。
 
 struct FileContextMenuItems: View {
-    let path: String
+    let path: WorkspacePath
     let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
 
-    private var parentFolder: String { WorkspacePath.parent(of: path) }
     private var addDestination: CreateItemDestination? {
-        if !parentFolder.isEmpty {
-            return .folder(parentFolder)
-        }
+        if let parent = path.parent { return .folder(parent) }
         guard model.store.isRootLooseFile(path) else { return nil }
-        return WorkspacePath.isICloudContainerPath(path) ? .iCloudDocumentsRoot : .appDocumentsRoot
+        return path.isInICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
     }
 
     var body: some View {
@@ -894,16 +891,17 @@ struct FileContextMenuItems: View {
             }
 
             Section {
-                if !parentFolder.isEmpty, model.canPasteFileTreeItem(intoFolder: parentFolder) {
-                    Button("在此处粘贴", systemImage: "doc.on.clipboard") {
-                        model.pasteFileTreeItem(intoFolder: parentFolder)
+                if let parent = path.parent {
+                    if model.canPasteFileTreeItem(intoFolder: parent) {
+                        Button("在此处粘贴", systemImage: "doc.on.clipboard") {
+                            model.pasteFileTreeItem(intoFolder: parent)
+                        }
                     }
-                } else if parentFolder.isEmpty,
-                          model.store.isRootLooseFile(path),
-                          model.canPasteFileTreeItem(intoRootICloud: WorkspacePath.isICloudContainerPath(path))
+                } else if model.store.isRootLooseFile(path),
+                          model.canPasteFileTreeItem(intoRootICloud: path.isInICloud)
                 {
                     Button("在此处粘贴", systemImage: "doc.on.clipboard") {
-                        model.pasteFileTreeItem(intoRootICloud: WorkspacePath.isICloudContainerPath(path))
+                        model.pasteFileTreeItem(intoRootICloud: path.isInICloud)
                     }
                 }
                 Button("移动到…", systemImage: "folder") {
@@ -917,7 +915,7 @@ struct FileContextMenuItems: View {
                 }
             }
 
-            if !model.store.isInICloudWorkspace(path) {
+            if !path.isInICloud {
                 Section {
                     Button("打开时间线", systemImage: "clock.arrow.trianglehead.counterclockwise.rotate.90") {
                         model.openGitOrTimeline(for: path, isRoot: false)
@@ -1009,7 +1007,7 @@ private struct AddItemsMenu: View {
 
 /// 添加到个人收藏 / 从个人收藏中移除。
 private struct FavoriteMenuButton: View {
-    let path: String
+    let path: WorkspacePath
     @Environment(WindowModel.self) private var model
 
     var body: some View {
@@ -1025,7 +1023,7 @@ private struct FavoriteMenuButton: View {
 
 /// 向右滑出「收藏」（作者定：右滑收藏，左滑删除、重新命名，2026-12-10）。
 private struct FavoriteSwipeButton: View {
-    let path: String
+    let path: WorkspacePath
     @Environment(WindowModel.self) private var model
 
     var body: some View {

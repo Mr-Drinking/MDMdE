@@ -187,7 +187,7 @@ struct StartPageView: View {
 
 /// 起始页、搜索结果里的一篇文稿或一个文件夹。长按菜单就是文件面板里的那一份（作者定），要加减菜单项改那里。
 struct DocumentRow: View {
-    let path: String
+    let path: WorkspacePath
     var isFolder = false
     var showsStar = false
     /// 名称、图标和星标都用次要颜色（找不到的、iCloud 用不了的）。
@@ -200,13 +200,13 @@ struct DocumentRow: View {
     var body: some View {
         Button(action: action) {
             PageListLabel(
-                title: WorkspacePath.name(of: path), folder: model.displayParent(of: path),
+                title: path.name, folder: path.parentAddress,
                 symbol: isFolder ? "folder.fill" : "doc.text", isFolder: isFolder, showsStar: showsStar, isDimmed: isDimmed, excerpt: excerpt
             )
         }
         .anchoredContextMenu { anchor in
             if isFolder {
-                FolderContextMenuItems(path: path, workspace: model.store.workspace(named: path), anchor: anchor)
+                FolderContextMenuItems(path: path, workspace: model.store.workspace(at: path), anchor: anchor)
             } else {
                 FileContextMenuItems(path: path, anchor: anchor)
             }

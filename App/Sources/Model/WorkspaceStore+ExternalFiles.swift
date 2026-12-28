@@ -30,16 +30,16 @@ struct PendingIncomingCopy {
 }
 
 enum PreparedIncomingFile {
-    case inPlace(path: String, cloud: ICloudImportPermit?)
+    case inPlace(path: WorkspacePath, cloud: ICloudImportPermit?)
     case copy(PendingIncomingCopy)
 }
 
 enum IncomingFileReady {
-    case inPlace(String)
-    case imported(String)
-    case reused(String)
+    case inPlace(WorkspacePath)
+    case imported(WorkspacePath)
+    case reused(WorkspacePath)
 
-    var path: String {
+    var path: WorkspacePath {
         switch self {
         case .inPlace(let path), .imported(let path), .reused(let path): path
         }
@@ -69,7 +69,7 @@ extension WorkspaceStore {
     func receiveIncomingFile(
         url: URL, defaultLocation: DefaultCreateLocation = .local, inbox: InboxDelivery? = nil,
         fromPicker: Bool = false, pickerTarget: ImportDestinationSnapshot? = nil, onReady: (IncomingFileReady) -> Void = { _ in }
-    ) async throws -> String {
+    ) async throws -> WorkspacePath {
         let prepared = try await prepareIncomingFile(
             url: url, defaultLocation: defaultLocation, inbox: inbox, fromPicker: fromPicker, pickerTarget: pickerTarget
         )
@@ -98,7 +98,7 @@ extension WorkspaceStore {
         guard sourceCloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         let logicalURL = ICloudPlaceholder.logicalURL(fromDiskURL: url)
         if delivery == nil, let path = existingLogicalPath(forFileURL: logicalURL, incoming: true) {
-            if sourceCloud == nil && WorkspacePath.isICloudContainerPath(path) {
+            if sourceCloud == nil && path.isInICloud {
                 return .inPlace(path: path, cloud: try iCloudImportPermit())
             }
             return .inPlace(path: path, cloud: sourceCloud)
@@ -201,7 +201,7 @@ extension WorkspaceStore {
     }
 
     /// 已在工作区索引中的文件，系统打开与文稿外部移动都用这个查询。
-    func existingLogicalPath(forFileURL url: URL, incoming: Bool = false) -> String? {
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool = false) -> WorkspacePath? {
         let standardized = Self.incomingPathKey(url)
         if let hit = urlByLogicalPath.first(where: {
             isFile($0.key) && Self.incomingPathKey($0.value) == standardized

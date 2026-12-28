@@ -18,7 +18,7 @@ import SwiftUI
 
 struct DocumentTabView: View {
     let tabID: UUID
-    let path: String
+    let path: WorkspacePath
     let chromeTopInset: CGFloat
     let chromeBottomInset: CGFloat
     let scrollIndicatorBottomInset: CGFloat
@@ -115,7 +115,7 @@ struct DocumentTabView: View {
 private struct DocumentSessionContentView: View {
     let tabID: UUID
     let session: DocumentSession
-    let path: String
+    let path: WorkspacePath
     let display: DocDisplay
     let allowsSplit: Bool
     let surfaceBackground: Color
@@ -423,7 +423,7 @@ private struct DocumentSessionContentView: View {
             revision: session.textRevision,
             workspaceRootURL: media.root,
             documentDirectoryURL: media.document,
-            isICloudWorkspace: model.store.isInICloudWorkspace(path),
+            isICloudWorkspace: path.isInICloud,
             initialLine: { [session] in session.previewStartLine(for: windowID) },
             remoteMedia: model.remoteMedia,
             bodyFontSize: model.editorPreferences.resolvedBodyPointSize,

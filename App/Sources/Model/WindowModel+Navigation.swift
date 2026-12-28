@@ -44,11 +44,10 @@ extension WindowModel {
                 return
             }
             guard let doc = currentDocument else { return }
-            let parent = WorkspacePath.parent(of: doc)
             if tabs.indices.contains(currentIndex) {
                 tabs[currentIndex].pathForwardStack.append(doc)
             }
-            revealInFileTree(parent.isEmpty ? doc : parent, usesSidebar: usesSidebar)
+            revealInFileTree(doc.parent ?? doc, usesSidebar: usesSidebar)
         case .previousFile:
             if currentTab.canGoBackInHistory { stepInHistory { $0.goBack() } } else { returnToOpener() }
         case .switchTab:
@@ -109,7 +108,7 @@ extension WindowModel {
 
     func upLevelsForCurrentDocument() -> [UpLevel] {
         guard let doc = currentDocument else { return [] }
-        return WorkspacePath.ancestors(of: doc).map { UpLevel(title: WorkspacePath.name(of: $0), folder: $0) }
+        return doc.ancestors.map { UpLevel(title: $0.name, folder: $0) }
     }
 
     func backHistoryEntries() -> [(index: Int, page: TabPage)] {
@@ -171,11 +170,11 @@ extension WindowModel {
     }
 
     /// 露出来的那一页打开着的会话。
-    private func trailSession(for path: String) -> DocumentSession? {
+    private func trailSession(for path: WorkspacePath) -> DocumentSession? {
         sessions.existingSession(for: path).flatMap { $0.isLoaded ? $0 : nil }
     }
 
-    func trailSnippet(for path: String) -> String { trailSnippets[path] ?? "" }
+    func trailSnippet(for path: WorkspacePath) -> String { trailSnippets[path] ?? "" }
 
     private static func trailSnippet(of text: String) -> String { String(text.prefix(1800)) }
 
@@ -236,14 +235,14 @@ extension WindowModel {
     /// `display`：看成什么样，不给就照设置里的「默认打开方式」。
     /// `inNewTab`：新开标签页还是替换当前的，不给就照设置（`opensInNewTab`）。
     func openFile(
-        _ path: String, display asked: DocDisplay? = nil, inNewTab asksNewTab: Bool? = nil,
+        _ path: WorkspacePath, display asked: DocDisplay? = nil, inNewTab asksNewTab: Bool? = nil,
         onOpened: ((UUID) -> Void)? = nil
     ) {
         let usual = editingDisplay == .edit && editorPreferences.opensInPreview ? .preview : editingDisplay
         // 不能预览的（.txt、.json……）只有编辑
         let display = DocDisplay.canPreview(path) ? asked ?? usual : .edit
         if store.workspaceNeedsReauth(forPath: path),
-           let ws = store.workspace(named: WorkspacePath.workspace(of: path))
+           let ws = store.workspace(at: path.root)
         {
             requestOpenExternalFolder(reauthWorkspaceID: ws.id)
             return
@@ -254,7 +253,7 @@ extension WindowModel {
             return
         }
         // iCloud 正在重新连接，没下载的这时下不来，打开了只会停在出错页
-        if WorkspacePath.isICloudContainerPath(path), store.stage(ofPath: path) == .waiting, store.isCloudOnlyFile(path),
+        if path.isInICloud, store.stage(ofPath: path) == .waiting, store.isCloudOnlyFile(path),
            sessions.existingSession(for: path) == nil {
             showToast("正在连接iCloud，请稍候…")
             return
@@ -265,7 +264,7 @@ extension WindowModel {
             collapsePersistentFileSheet()
             pendingQuickLookTask?.cancel()
             if store.isCloudOnlyFile(path) {
-                showToast("正在从iCloud下载“\(WorkspacePath.name(of: path))”…")
+                showToast("正在从iCloud下载“\(path.name)”…")
                 shared.willDownload(path)
                 pendingQuickLookTask = Task { [weak self] in
                     guard let self else { return }
@@ -297,7 +296,7 @@ extension WindowModel {
         collapsePersistentFileSheet()
         pendingQuickLookTask?.cancel()
         overlayAutoDismissID += 1
-        lastOpenedFolder = WorkspacePath.parent(of: path)
+        lastOpenedFolder = path.parent
         shared.noteRecent(path)
 
         // 默认先看预览的，已经开着的不改它的样子：正在写的，再点一次还在写
@@ -334,10 +333,10 @@ extension WindowModel {
 
     /// 索引里查不到、又不知道在不在的（它那一份没齐）：说清楚怎么了，返回 true。找得到的、能先到那一页等着的、
     /// 确实没有的返回 false，由调用方接着做。
-    func explainsUnknown(_ path: String) -> Bool {
+    func explainsUnknown(_ path: WorkspacePath) -> Bool {
         guard !store.isFile(path), !store.opensAfterFirstScan(path) else { return false }
-        let name = WorkspacePath.name(of: path)
-        let isInICloud = WorkspacePath.isICloudContainerPath(path)
+        let name = path.name
+        let isInICloud = path.isInICloud
         switch store.stage(ofPath: path) {
         case .complete, .absent: return false
         case .waiting: showToast("正在连接iCloud，请稍候…")
@@ -347,22 +346,22 @@ extension WindowModel {
         return true
     }
 
-    static func missingMessage(for path: String) -> String {
-        let name = WorkspacePath.name(of: path)
-        return WorkspacePath.isICloudContainerPath(path)
+    static func missingMessage(for path: WorkspacePath) -> String {
+        let name = path.name
+        return path.isInICloud
             ? "找不到“\(name)”，可能尚未从iCloud同步，或已被删除"
             : "找不到“\(name)”，可能已被移动或删除"
     }
 
     /// 打开指定文稿并定位到 1 基行号（供全文搜索命中条目跳转使用）。
-    func openFile(_ path: String, atOneBasedLine oneBasedLine: Int) {
+    func openFile(_ path: WorkspacePath, atOneBasedLine oneBasedLine: Int) {
         let zeroBased = max(0, oneBasedLine - 1)
         openFile(path) { [weak self] tabID in
             self?.jumpToHeading(line: zeroBased, inDocument: path, tabID: tabID)
         }
     }
 
-    private func retrySessionIfFailed(_ path: String) {
+    private func retrySessionIfFailed(_ path: WorkspacePath) {
         if let existing = sessions.existingSession(for: path), existing.loadError != nil {
             existing.retryOpening()
         }
@@ -422,7 +421,7 @@ extension WindowModel {
 
     /// 打开文稿里的链接，`rawLink` 是文稿里原样写的。指着哪儿都照 `LinkDestination` 认，和断链检查说的是同一回事。
     /// 指向别的文稿、设置的，按设置在新标签页或当前标签页打开；菜单里可以指定（`inNewTab`）。
-    func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: String, inNewTab: Bool? = nil) {
+    func openMarkdownLink(_ rawLink: String, fromDocument sourcePath: WorkspacePath, inNewTab: Bool? = nil) {
         let link = rawLink.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !link.isEmpty else { return }
         linkLookup?.cancel()
@@ -445,7 +444,7 @@ extension WindowModel {
                 showError(title: "找不到设置", message: "“附件”里有\(places.count)个同名的文件夹，链接“\(LinkAddress.decoded(link))”应写明是\(titles)。")
             case .missing:
                 // 「附件」里列着根文件夹，各台设备上不一样
-                let isFolder = WorkspacePath.workspace(of: path) == map.title(of: .attachments)
+                let isFolder = WorkspacePath.components(of: path).first.map(String.init) == map.title(of: .attachments)
                 showError(
                     title: "找不到设置",
                     message: "链接“\(LinkAddress.decoded(link))”指向的设置\(isFolder ? "不在这台设备上，或已改名" : "不存在或已改名")。"
@@ -456,10 +455,8 @@ extension WindowModel {
         case .path(let path, _): openPathLink(link, to: path, from: sourcePath, inNewTab: inNewTab)
         case .unreachable:
             let shown = LinkAddress.decoded(link)
-            let reason = if WorkspacePath.hasColonInName(link) {
-                "里的名称带有冒号，无法打开"
-            } else if WorkspacePath.isExternalScopePath(sourcePath), shown.contains("..") {
-                "指向“\(WorkspacePath.name(of: WorkspacePath.workspace(of: sourcePath)))”文件夹外面，无法访问"
+            let reason = if sourcePath.isExternal, shown.contains("..") {
+                "指向“\(sourcePath.root.name)”文件夹外面，无法访问"
             } else {
                 "指向的位置无法访问"
             }
@@ -480,8 +477,8 @@ extension WindowModel {
     }
 
     /// 指着放根文件夹的那一层：在文件列表里展开那一节。列表里现在没有这一节的，说清楚怎么了。
-    private func openSection(_ scope: WorkspaceDisplayScope) {
-        guard let section = WorkspaceSection.allCases.first(where: { $0.displayScope == scope }) else { return }
+    private func openSection(_ scope: WorkspaceScope) {
+        let section = WorkspaceSection(scope)
         if store.listsSection(section) { return revealSection(section) }
         guard section == .iCloud else {
             return showError(title: "找不到文件夹", message: "这台设备上没有打开外部文件夹。请先轻点“打开文件夹…”选择一个。")
@@ -493,10 +490,10 @@ extension WindowModel {
         }
     }
 
-    /// 指着斟酌里的一个文件、文件夹，`path` 是它的逻辑路径。
+    /// 指着斟酌里的一个文件、文件夹 `path`。
     /// - Parameter isOnDisk: 索引里没有、到磁盘上看过的，有没有；还没看过为 nil。
-    private func openPathLink(_ link: String, to path: String, from sourcePath: String, inNewTab: Bool?, isOnDisk: Bool? = nil) {
-        func open(_ path: String) {
+    private func openPathLink(_ link: String, to path: WorkspacePath, from sourcePath: WorkspacePath, inNewTab: Bool?, isOnDisk: Bool? = nil) {
+        func open(_ path: WorkspacePath) {
             // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
             openFile(path, display: currentDisplay, inNewTab: inNewTab) { [weak self] tabID in
                 self?.followFragment(of: link, inDocument: path, tabID: tabID)
@@ -540,7 +537,7 @@ extension WindowModel {
     }
 
     /// 链接指着的 `path` 磁盘上有没有。有的先把那一份重扫一遍，索引里就查得到了。
-    private func lookOnDisk(for path: String, linkedAs link: String, then proceed: @escaping (_ isThere: Bool) -> Void) {
+    private func lookOnDisk(for path: WorkspacePath, linkedAs link: String, then proceed: @escaping (_ isThere: Bool) -> Void) {
         let tabID = selectedID, names = Set(LocalLinkMatch.names(writtenAs: path, in: link))
         linkLookup = Task { [weak self, store] in
             let isThere = await store.presenceOnDisk(of: names, atMost: .seconds(2)).values.contains(.present)
@@ -551,10 +548,10 @@ extension WindowModel {
     }
 
     /// 链接指着的在索引里查不到，又不能说没有：说清楚怎么了，返回 true。那一处齐着、确实没有的返回 false。
-    private func explainsUnlisted(_ path: String, isFolder: Bool, open: (String) -> Void) -> Bool {
+    private func explainsUnlisted(_ path: WorkspacePath, isFolder: Bool, open: (WorkspacePath) -> Void) -> Bool {
         // 外部文件夹的名字只差大小写的，看真的那一个
         let path = store.withListedRoot(path)
-        let isInICloud = WorkspacePath.isICloudContainerPath(path), folder = WorkspacePath.name(of: WorkspacePath.workspace(of: path))
+        let isInICloud = path.isInICloud, folder = path.root.name
         switch store.stage(ofPath: path) {
         case .complete: return false
         case .absent where isInICloud:
@@ -571,7 +568,7 @@ extension WindowModel {
     }
 
     /// 链接带着 `#标题` 时，等那一篇载入完再跳到那里。没有这个标题就说一声，停在上次看的地方。
-    private func followFragment(of link: String, inDocument path: String, tabID: UUID) {
+    private func followFragment(of link: String, inDocument path: WorkspacePath, tabID: UUID) {
         fragmentJump?.cancel()
         guard let fragment = LinkDestination.fragment(of: link) else { return }
         fragmentJump = Task { [weak self] in
@@ -580,7 +577,7 @@ extension WindowModel {
                   !Task.isCancelled, let tab = tabs.first(where: { $0.id == tabID }), existingSession(for: tab) === session
             else { return }
             guard let line = analysis.line(of: fragment) else {
-                return showToast("“\(WorkspacePath.name(of: path))”里没有标题“\(fragment.removingPercentEncoding ?? fragment)”")
+                return showToast("“\(path.name)”里没有标题“\(fragment.removingPercentEncoding ?? fragment)”")
             }
             jumpToHeading(line: line, inDocument: path, tabID: tabID)
         }
@@ -590,7 +587,7 @@ extension WindowModel {
     func confirmMissingLink(_ request: PendingMissingLink) {
         guard finishDialog(request.id) else { return }
         // 写全的地址，从哪一篇里打开都一样
-        if let correction = request.correction { return openMarkdownLink(correction, fromDocument: "", inNewTab: request.openInNewTab) }
+        if let correction = request.correction { return openMarkdownLink(correction, fromDocument: WorkspacePath(.local), inNewTab: request.openInNewTab) }
         if request.targetsICloud {
             guard let permit = request.cloudPermit, permit.isCurrent,
                   store.canUseICloudImportGeneration(permit.generation) else {
@@ -652,7 +649,7 @@ extension WindowModel {
     ///
     /// 这笔导航绑定的是「发起时的那个标签页上的那篇文稿」。存盘是异步的，回来时用户可能已经新开或切到了别的标签页，
     /// 所以 `navigate` 里只能按传进去的下标改标签页，不能再读 `currentIndex`、`selectedID`。
-    func leaveCurrentDocumentIfNeeded(opening path: String? = nil, before navigate: @escaping (_ tabIndex: Int) -> Void) {
+    func leaveCurrentDocumentIfNeeded(opening path: WorkspacePath? = nil, before navigate: @escaping (_ tabIndex: Int) -> Void) {
         guard tabs.indices.contains(currentIndex) else { return }
         let source = currentTab
         let id = sessionIDByTab[source.id] ?? existingSession(for: source)?.id
@@ -665,7 +662,7 @@ extension WindowModel {
             }
             destination = NavigationDestination(
                 path: path, url: url, identity: identity,
-                cloudGeneration: WorkspacePath.isICloudContainerPath(path) ? store.iCloudImportFence.generation : nil
+                cloudGeneration: path.isInICloud ? store.iCloudImportFence.generation : nil
             )
         }
         leaveDocument(source.documentPath, expectedSessionID: id, inTab: source.id, destination: destination, before: navigate)
@@ -675,7 +672,7 @@ extension WindowModel {
     ///   - expectedDocument: 发起导航时来源标签页显示的文稿（起始页为 nil）。到执行时标签页已经不在这一页，导航就作废。
     ///   - sourceTabID: 发起导航的标签页。重试（补救框处理完之后）原样带回这两个值，不重新读当前选中的标签页。
     private func leaveDocument(
-        _ expectedDocument: String?,
+        _ expectedDocument: WorkspacePath?,
         expectedSessionID: SessionID?,
         inTab sourceTabID: UUID,
         destination: NavigationDestination?,
@@ -776,14 +773,14 @@ extension WindowModel {
         if !approved { closeTab(id) }
     }
 
-    /// 外部移动通知给出的新地址在当前工作区索引中的逻辑路径（只读查询，不在索引里或已消失时返回 nil）。
-    func movedLocationPath(for session: DocumentSession) -> String? {
+    /// 外部移动通知给出的新地址，在当前工作区索引里是哪一篇（只读查询，不在索引里或已消失时返回 nil）。
+    func movedLocationPath(for session: DocumentSession) -> WorkspacePath? {
         guard session.detachment == .deletedRemotely, let url = session.movedToURL,
               let expected = session.document.movedIdentity,
               let path = store.existingLogicalPath(forFileURL: url), let indexed = store.url(for: path),
               PathIdentity.equalsDiskURL(indexed, url, caseSensitive: true),
               !sessions.isBusy(path), !store.isCloudOnlyFile(path),
-              !WorkspacePath.isICloudContainerPath(path) || (store.stage(ofPath: path) == .complete && (try? store.iCloudImportPermit()) != nil),
+              !path.isInICloud || (store.stage(ofPath: path) == .complete && (try? store.iCloudImportPermit()) != nil),
               ImportDiskIdentity(at: indexed) == expected, FileManager.default.isReadableFile(atPath: indexed.path)
         else { return nil }
         return path
@@ -823,7 +820,7 @@ extension WindowModel {
                   selectedID == tabID, !isSettlingTabs([tabID]) else { return }
             guard fresh.isLoaded, !fresh.isDetached, !fresh.isFrozen, !fresh.isCheckingExternalRemoval,
                   !fresh.backing.isWriteLockedPermanently, sessions.existingSession(for: newPath) === fresh,
-                  !WorkspacePath.isICloudContainerPath(newPath) || store.canUseICloudImportGeneration(generation),
+                  !newPath.isInICloud || store.canUseICloudImportGeneration(generation),
                   movedLocationPath(for: session) == newPath else {
                 showToast("无法打开新位置的文稿")
                 return
@@ -1127,7 +1124,7 @@ extension WindowModel {
             } else if keepCopy {
                 showError(
                     title: "无法另存",
-                    message: "“\(WorkspacePath.name(of: request.path))”已经关闭，没有可以另存的更改。"
+                    message: "“\(request.path.name)”已经关闭，没有可以另存的更改。"
                 )
                 retry = false
             } else {

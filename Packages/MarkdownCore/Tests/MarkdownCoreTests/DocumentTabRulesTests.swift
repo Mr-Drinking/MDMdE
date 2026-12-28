@@ -23,7 +23,7 @@ final class DocumentTabRulesTests: XCTestCase {
         var index: Int { tabs.firstIndex { $0.id == selected }! }
         var current: BrowserTab { tabs[index] }
         var pages: [TabPage] { tabs.map(\.currentPage) }
-        func on(_ path: String?) -> [BrowserTab] { tabs.filter { $0.documentPath == path } }
+        func on(_ path: WorkspacePath?) -> [BrowserTab] { tabs.filter { $0.documentPath == path } }
 
         mutating func tapPreview() {
             apply(DocumentTabRules.togglingPreview(of: current, among: on(current.documentPath), mode: mode, allowsSplit: allowsSplit))
@@ -34,7 +34,7 @@ final class DocumentTabRulesTests: XCTestCase {
         }
 
         /// 从文件列表、链接打开，设置是新开标签页。
-        mutating func open(_ path: String, _ display: DocDisplay = .edit) {
+        mutating func open(_ path: WorkspacePath, _ display: DocDisplay = .edit) {
             if let tab = DocumentTabRules.tab(showing: display, among: on(path), selected: selected, allowsSplit: allowsSplit) {
                 selected = tab.id
                 if !DocumentTabRules.shows(display, tab, allowsSplit: allowsSplit) { tabs[index].display = display }
@@ -73,7 +73,7 @@ final class DocumentTabRulesTests: XCTestCase {
         }
     }
 
-    private let a = "笔记/甲.md", b = "笔记/乙.md"
+    private let a: WorkspacePath = "笔记/甲.md", b: WorkspacePath = "笔记/乙.md"
 
     // MARK: 反复开关
 
@@ -99,21 +99,21 @@ final class DocumentTabRulesTests: XCTestCase {
 
     /// 只有 Markdown 和 TextBundle 能预览。别的文稿点「预览」、长按、从预览着的页面打开，都还是编辑着的文稿页。
     func testOnlyMarkdownAndTextBundleCanBePreviewed() {
-        for name in ["稿.md", "稿.MARKDOWN", "夹/稿.mkd", "iCloud:稿.md", "稿.textbundle", "稿.TextBundle"] {
-            XCTAssertTrue(DocDisplay.canPreview(name), name)
+        for path: WorkspacePath in ["稿.md", "稿.MARKDOWN", "夹/稿.mkd", "iCloud://稿.md", "稿.textbundle", "稿.TextBundle"] {
+            XCTAssertTrue(DocDisplay.canPreview(path), path.address)
         }
-        for name in ["稿.txt", "设置.json", "脚本.py", "README", "稿.md.txt", "稿.md/图.png", "md", "textbundle"] {
-            XCTAssertFalse(DocDisplay.canPreview(name), name)
+        for path: WorkspacePath in ["稿.txt", "设置.json", "脚本.py", "README", "稿.md.txt", "稿.md/图.png", "md", "textbundle"] {
+            XCTAssertFalse(DocDisplay.canPreview(path), path.address)
             for allowsSplit in [true, false] {
-                var window = Window(BrowserTab(page: .document(name)))
+                var window = Window(BrowserTab(page: .document(path)))
                 window.allowsSplit = allowsSplit
                 window.tapPreview()
                 for mode in [PreviewMode.auto, .inPlace, .split, .newTab] { window.show(mode) }
-                XCTAssertEqual(window.pages, [.document(name)], name)
-                XCTAssertEqual(window.current.display, .edit, name)
+                XCTAssertEqual(window.pages, [.document(path)], path.address)
+                XCTAssertEqual(window.current.display, .edit, path.address)
                 XCTAssertEqual(DocumentTabRules.previewAlternatives(
                     to: .auto, of: window.current, among: window.tabs, allowsSplit: allowsSplit
-                ), [], name)
+                ), [], path.address)
             }
         }
     }

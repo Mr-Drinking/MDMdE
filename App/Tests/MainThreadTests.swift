@@ -14,7 +14,7 @@ final class MainThreadTests: XCTestCase {
     func testSwipingBackDoesNotWaitForAHeldDocument() async throws {
         let env = try makeEnvironment()
         let (store, window) = (env.store, env.window)
-        let held = "斟酌笔记/夹/里面.md", other = "斟酌笔记/稿.md"
+        let held: WorkspacePath = "斟酌笔记/夹/里面.md", other: WorkspacePath = "斟酌笔记/稿.md"
         window.openFile(held)
         window.openFile(other)
         XCTAssertEqual(window.previousTrailPage, .document(held))
@@ -96,8 +96,8 @@ final class MainThreadTests: XCTestCase {
                 Task {
                     do {
                         result = .success(try await moves
-                            ? env.store.move(paths: ["斟酌笔记/大"], toFolder: "iCloud:云端")
-                            : env.store.copy(paths: ["斟酌笔记/大"], toFolder: "iCloud:云端", conflictPolicy: .ask))
+                            ? env.store.move(paths: ["斟酌笔记/大"], toFolder: "iCloud://云端")
+                            : env.store.copy(paths: ["斟酌笔记/大"], toFolder: "iCloud://云端", conflictPolicy: .ask))
                     } catch { result = .failure(error) }
                 }
             }
@@ -131,7 +131,7 @@ final class MainThreadTests: XCTestCase {
     func testStuckDocumentDoesNotHideOtherSearchResults() async throws {
         let env = try makeEnvironment()
         let window = env.window
-        let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sortedForListing()
         let release = await hold(try XCTUnwrap(env.store.url(for: paths[0])))
         window.updateTextSearchQuery("#")
         try await waitUntil { window.searchHits.map(\.path) == [paths[1]] }
@@ -168,7 +168,7 @@ final class MainThreadTests: XCTestCase {
     func testRenamingOrDeletingAHitWhileStillSearching() async throws {
         for isDeleting in [false, true] {
             let env = try makeEnvironment(), window = env.window
-            let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sortedForListing()
             let release = await hold(try XCTUnwrap(env.store.url(for: paths[0])))
             window.updateTextSearchQuery("#")
             try await waitUntil { window.searchHits.map(\.path) == [paths[1]] }
@@ -178,7 +178,7 @@ final class MainThreadTests: XCTestCase {
             } else {
                 window.rename(path: paths[1], to: "改名.md")
             }
-            let left = isDeleting ? [] : [WorkspacePath.parent(of: paths[1]) + "/改名.md"]
+            let left = isDeleting ? [] : [paths[1].container.appending("改名.md")]
             try await waitUntil { window.searchHits.map(\.path) == left }
             XCTAssertTrue(window.isSearchingText)
             release.signal()

@@ -118,19 +118,11 @@ final class WindowModel {
         shared.enableICloudDrive()
     }
 
-    func displayPath(of path: String) -> String {
-        WorkspacePath.displayPath(of: path)
-    }
-
-    func displayParent(of path: String) -> String {
-        WorkspacePath.displayParent(of: path)
-    }
-
     /// 「拷贝路径」。
-    func copyPath(of path: String) {
+    func copyPath(of path: WorkspacePath) {
         // 链接里的文件夹要用 `/` 收尾：旁边有同名的文稿时，不写就指到那一篇去了
-        let address = LinkAddress.encoded(displayPath(of: path)) + (store.isFolder(path) ? "/" : "")
-        CopiedPath.copy(WorkspacePath.copyablePath(of: path, style: copyPathStyle), address: address)
+        let address = LinkAddress.encoded(path.address) + (store.isFolder(path) ? "/" : "")
+        CopiedPath.copy(path.copyable(copyPathStyle), address: address)
     }
 
     /// 设置的总是写全的：不写开头打不开。
@@ -138,12 +130,12 @@ final class WindowModel {
         let path = settingsMap.path(to: place)
         CopiedPath.copy(path, address: LinkAddress.encoded(path))
     }
-    var expanded: Set<String> {
+    var expanded: Set<WorkspacePath> {
         get { shared.expanded }
         set { shared.expanded = newValue }
     }
-    var favorites: [String] { shared.favorites }
-    var recent: [String] {
+    var favorites: [WorkspacePath] { shared.favorites }
+    var recent: [WorkspacePath] {
         get { shared.recent }
         set { shared.recent = newValue }
     }
@@ -203,11 +195,12 @@ final class WindowModel {
         didSet { saveTabs() }
     }
 
-    var revealTarget: String?
+    var revealTarget: WorkspacePath?
     /// 文件列表里高亮的那一行（修复重构计划 2B，Q1）。外接键盘的上下方向键只移动它，按回车才打开；
     /// 点按某一行时跟到那一行，当前文稿变了（打开别的文稿、切标签页、改名、删除）时回到当前文稿（`FileTreePanel`）
-    var fileTreeHighlight: String?
-    var lastOpenedFolder: String = ""
+    var fileTreeHighlight: WorkspacePath?
+    /// 刚打开的一篇所在的文件夹。散文件没有，为 nil。
+    var lastOpenedFolder: WorkspacePath?
 
     /// 焦点在文件列表里时按回车：打开高亮的那一篇（修复重构计划 2B，Q1）。没有高亮、高亮的已经不是文件时什么都不做，返回 false。
     @discardableResult
@@ -240,7 +233,7 @@ final class WindowModel {
     var addressOriginal = ""
     var searchHits: [TextHit] = []
     /// `searchHits` 里展开着的几篇。换了词都收起来。
-    var expandedHits: Set<String> = []
+    var expandedHits: Set<WorkspacePath> = []
     /// 没查成的有几篇：没下载、读不出。
     var searchUnread = 0
     /// `searchHits` 查的是哪个词。
@@ -345,7 +338,7 @@ final class WindowModel {
     }
 
     /// 侧滑时，底下露出来的那一页的开头，按路径记（`beginTrailPreview`）。
-    var trailSnippets: [String: String] = [:]
+    var trailSnippets: [WorkspacePath: String] = [:]
     @ObservationIgnored var trailLoads: [Task<Void, Never>] = []
 
     var revealImportedWorkspaceID = 0
@@ -381,7 +374,7 @@ final class WindowModel {
         let initialTab = BrowserTab()
         self.selectedID = initialTab.id
         self.tabs = [initialTab]
-        self.lastOpenedFolder = shared.recent.first.map(WorkspacePath.parent) ?? WorkspaceStore.defaultWorkspaceName
+        self.lastOpenedFolder = shared.recent.first.map(\.parent) ?? WorkspaceStore.defaultWorkspacePath
 
         let savedSidebarOpen = shared.defaults.object(forKey: Self.sidebarKey) as? Bool ?? true
         self.columnVisibility = savedSidebarOpen ? .all : .detailOnly
@@ -464,7 +457,7 @@ final class WindowModel {
         return sessions.existingSession(for: path)
     }
 
-    func documentSession(for path: String, tabID: UUID? = nil, preparingNewLocation: Bool = false) -> DocumentSession? {
+    func documentSession(for path: WorkspacePath, tabID: UUID? = nil, preparingNewLocation: Bool = false) -> DocumentSession? {
         guard !shared.waitingForBackup(of: path) else { return nil }
         if let tabID, !tabs.contains(where: { $0.id == tabID && $0.documentPath == path }) { return nil }
         let source = preparingNewLocation ? nil : tabID ?? (currentDocument == path ? selectedID : tabs.first { $0.documentPath == path }?.id)
@@ -534,23 +527,23 @@ final class WindowModel {
 
     // MARK: 当前标签页派生属性
 
-    var defaultWorkspace: String {
+    var defaultWorkspace: WorkspacePath {
         if defaultCreateLocation == .iCloud, store.isICloudContainerAvailable {
             if store.hasICloudDefaultWorkspace {
                 return WorkspaceStore.iCloudDefaultWorkspacePath
             }
             if let firstICloud = store.workspaces.first(where: \.isICloudContainerWorkspace) {
-                return firstICloud.name
+                return firstICloud.path
             }
         }
-        return store.workspaces.first(where: { $0.section == .workspace })?.name
-            ?? store.workspaces.first?.name
-            ?? WorkspaceStore.defaultWorkspaceName
+        return store.workspaces.first(where: { $0.section == .workspace })?.path
+            ?? store.workspaces.first?.path
+            ?? WorkspaceStore.defaultWorkspacePath
     }
     var currentIndex: Int { tabs.firstIndex { $0.id == selectedID } ?? 0 }
     var currentTab: BrowserTab { tabs.indices.contains(currentIndex) ? tabs[currentIndex] : BrowserTab() }
     var currentPage: TabPage { currentTab.currentPage }
-    var currentDocument: String? { currentPage.documentPath }
+    var currentDocument: WorkspacePath? { currentPage.documentPath }
     var currentDisplay: DocDisplay { currentTab.display }
     /// 当前页看得到编辑区。并排预览放不下时只有预览。
     var showsEditor: Bool { currentDocument != nil && !currentDisplay.showsPreviewOnly(allowsSplit: usesSidebarLayout) }
@@ -565,12 +558,10 @@ final class WindowModel {
 
     var targetDestinationForNewItem: CreateItemDestination {
         if let doc = currentDocument {
-            let parent = WorkspacePath.parent(of: doc)
-            if !parent.isEmpty && canAddItems(in: parent) {
-                return .folder(parent)
-            }
-            if parent.isEmpty && store.isRootLooseFile(doc) {
-                if WorkspacePath.isICloudContainerPath(doc) {
+            if let parent = doc.parent {
+                if canAddItems(in: parent) { return .folder(parent) }
+            } else if store.isRootLooseFile(doc) {
+                if doc.isInICloud {
                     if store.isICloudContainerAvailable { return .iCloudDocumentsRoot }
                 } else {
                     return .appDocumentsRoot
@@ -586,13 +577,13 @@ final class WindowModel {
     var currentAddressDisplayText: String {
         if let place = addressTab.currentPage.settingsPlace { return settingsAddress(of: place) }
         guard let path = addressTab.documentPath else { return "" }
-        let rel = WorkspacePath.relative(path)
-        return rel.isEmpty ? WorkspacePath.name(of: path) : rel
+        let rel = path.pathInRoot
+        return rel.isEmpty ? path.name : rel
     }
 
     /// 地址栏点开以后写的，写全的路径。起始页是空的。
     var currentEditableAddress: String {
-        currentDocument.map(displayPath) ?? currentPage.settingsPlace.map { settingsMap.path(to: $0) } ?? ""
+        currentDocument?.address ?? currentPage.settingsPlace.map { settingsMap.path(to: $0) } ?? ""
     }
 
     func dismissKeyboard() {
@@ -640,34 +631,34 @@ final class WindowModel {
         shared.setLocationSectionExpanded(section, isExpanded)
     }
 
-    func setExpanded(_ folder: String, _ isExpanded: Bool) {
+    func setExpanded(_ folder: WorkspacePath, _ isExpanded: Bool) {
         shared.setExpanded(folder, isExpanded)
     }
 
-    func isFavorite(_ path: String) -> Bool { shared.isFavorite(path) }
+    func isFavorite(_ path: WorkspacePath) -> Bool { shared.isFavorite(path) }
 
-    func toggleFavorite(_ path: String) { shared.toggleFavorite(path) }
+    func toggleFavorite(_ path: WorkspacePath) { shared.toggleFavorite(path) }
 
     /// 起始页上这一条收藏现在该怎么显示（修复重构计划 3E-6 第 4 件）：找不到的、iCloud 用不了时的 iCloud 收藏显示成灰色；
     /// iCloud 还在连接、刚接好而文件索引还没跟上时照常显示，不先闪一下灰。收藏只在起始页上成列显示，
     /// 文件列表（iPad 边栏、文件面板）只在找得到的那一行上画星标。
     /// 起始页与文件树里的 iCloud 项目是否处于冻结灰显态（R11）。
-    func isICloudItemDimmed(_ path: String) -> Bool {
-        WorkspacePath.isICloudContainerPath(path) && shared.isICloudFrozen
+    func isICloudItemDimmed(_ path: WorkspacePath) -> Bool {
+        path.isInICloud && shared.isICloudFrozen
     }
 
-    func favoriteStatus(of path: String) -> FavoriteStatus {
+    func favoriteStatus(of path: WorkspacePath) -> FavoriteStatus {
         FavoriteStatus.evaluate(
             exists: store.isFile(path) || store.isFolder(path),
-            isInICloud: WorkspacePath.isICloudContainerPath(path),
+            isInICloud: path.isInICloud,
             stage: store.stage(ofPath: path)
         )
     }
 
     /// 点起始页上的一条收藏：文件夹在文件列表里显示出来，文稿打开（等重新授权的照 `openFile` 请用户授权）；
     /// iCloud 还在连接、iCloud 用不了、找不到时轻提示，不动当前页。
-    func openFavorite(_ path: String, usesSidebar: Bool) {
-        let name = WorkspacePath.name(of: path)
+    func openFavorite(_ path: WorkspacePath, usesSidebar: Bool) {
+        let name = path.name
         switch favoriteStatus(of: path) {
         case .available:
             if store.stage(ofPath: path) == .incomplete, !store.isFolder(path), explainsUnknown(path) { return }
@@ -685,16 +676,14 @@ final class WindowModel {
         }
     }
 
-    func revealInFileTree(_ path: String, usesSidebar: Bool) {
-        let ws = WorkspacePath.workspace(of: path)
-        if let section = store.workspace(named: ws)?.section {
-            setLocationSectionExpanded(section, true)
-        } else if store.isRootLooseFile(path) {
-            setLocationSectionExpanded(WorkspacePath.isICloudContainerPath(path) ? .iCloud : .workspace, true)
+    func revealInFileTree(_ path: WorkspacePath, usesSidebar: Bool) {
+        let root = path.root
+        if store.workspace(at: root) != nil || store.isRootLooseFile(path) {
+            setLocationSectionExpanded(WorkspaceSection(path.scope), true)
         }
         var next = expanded
-        if !ws.isEmpty && store.isFolder(ws) { next.insert(ws) }
-        for ancestor in WorkspacePath.ancestors(of: path) { next.insert(ancestor) }
+        if store.isFolder(root) { next.insert(root) }
+        for ancestor in path.ancestors { next.insert(ancestor) }
         if store.isFolder(path) { next.insert(path) }
         if next != expanded { expanded = next }
         revealTarget = path
@@ -704,7 +693,7 @@ final class WindowModel {
     /// 展开这一节，滚到它的第一行：本来就展开着的，不滚过去看不出点了有反应。
     func revealSection(_ section: WorkspaceSection) {
         setLocationSectionExpanded(section, true)
-        revealTarget = store.displayedWorkspaces(in: section).first?.name ?? store.displayedRootLooseFiles(in: section).first
+        revealTarget = store.displayedWorkspaces(in: section).first?.path ?? store.displayedRootLooseFiles(in: section).first
         showFileTree(usesSidebar: usesSidebarLayout)
     }
 
@@ -747,7 +736,7 @@ final class WindowModel {
     }
 
     /// 文件列表的剪贴板记下这一项：拷贝、剪切，或者它被改名、移走以后换成新路径。
-    func setFileClipboard(_ operation: FileClipboardItem.Operation, path: String) {
+    func setFileClipboard(_ operation: FileClipboardItem.Operation, path: WorkspacePath) {
         fileClipboard = FileClipboardItem(operation: operation, path: path)
     }
 
@@ -807,18 +796,18 @@ extension WindowModel {
 
     // MARK: 共享与导出
 
-    func fileURL(for path: String) -> URL? {
+    func fileURL(for path: WorkspacePath) -> URL? {
         store.url(for: path)
     }
 
     /// 打开着的文稿，编辑器里的最新文字。没打开的为 nil，要读盘用 `store.loadText`。
-    func openText(of path: String) -> String? {
+    func openText(of path: WorkspacePath) -> String? {
         let session = currentDocument == path ? existingSession(for: currentTab) : sessions.existingSession(for: path)
         return session?.currentText
     }
 
     /// 这一页的会话，等它载入完。打不开、途中关掉了为空。
-    func openedSession(for path: String, inTab tabID: UUID) async -> DocumentSession? {
+    func openedSession(for path: WorkspacePath, inTab tabID: UUID) async -> DocumentSession? {
         guard let session = menuSession(for: path, inTab: tabID) else { return nil }
         for await isSettled in Observations({ session.isLoaded || session.loadError != nil || session.isClosed }) where isSettled { break }
         return session.isLoaded && !session.isClosed ? session : nil
@@ -826,28 +815,28 @@ extension WindowModel {
 
     /// 「共享…」「导出」所在的菜单可能在这一页的会话建好之前求值，建会话不会让菜单刷新。
     /// 所以菜单显示时只判断这一页能不能共享，轻点时再按标签页取会话。
-    func menuSession(for path: String, inTab tabID: UUID) -> DocumentSession? {
+    func menuSession(for path: WorkspacePath, inTab tabID: UUID) -> DocumentSession? {
         guard let tab = tabs.first(where: { $0.id == tabID && $0.documentPath == path }) else { return nil }
         return existingSession(for: tab) ?? documentSession(for: path, tabID: tabID)
     }
 
     /// 还没有会话的页打开的就是这个路径上的原件；已有会话的，断开稿等不能共享的按 `shareableDocumentURL` 判断。
-    func canShareDocument(_ path: String, inTab tab: BrowserTab) -> Bool {
+    func canShareDocument(_ path: WorkspacePath, inTab tab: BrowserTab) -> Bool {
         guard let session = existingSession(for: tab) else { return fileURL(for: path) != nil }
         return shareableDocumentURL(for: path, tabID: tab.id, sessionID: session.id) != nil
     }
 
-    func shareDocument(_ path: String, inTab tabID: UUID, sourceView: UIView? = nil) {
+    func shareDocument(_ path: WorkspacePath, inTab tabID: UUID, sourceView: UIView? = nil) {
         guard let session = menuSession(for: path, inTab: tabID) else { return }
         shareCurrentDocument(path, tabID: tabID, sessionID: session.id, sourceView: sourceView)
     }
 
-    func copyMarkdownSource(of path: String, inTab tabID: UUID) {
+    func copyMarkdownSource(of path: WorkspacePath, inTab tabID: UUID) {
         guard let session = menuSession(for: path, inTab: tabID), session.isLoaded else { return }
         copyMarkdownSource(from: session.id)
     }
 
-    func copyRichText(of path: String, inTab tabID: UUID) {
+    func copyRichText(of path: WorkspacePath, inTab tabID: UUID) {
         guard let session = menuSession(for: path, inTab: tabID), session.isLoaded else { return }
         copyRichText(from: session.id)
     }
@@ -870,7 +859,7 @@ extension WindowModel {
     }
 
     /// 文稿页只能共享原件。断开稿可以复制当前文字，但不能用自己的路径共享同名新文件。
-    func shareableDocumentURL(for path: String, tabID: UUID, sessionID: SessionID) -> URL? {
+    func shareableDocumentURL(for path: WorkspacePath, tabID: UUID, sessionID: SessionID) -> URL? {
         guard let tab = tabs.first(where: { $0.id == tabID && $0.documentPath == path }),
               let session = existingSession(for: tab), session.id == sessionID,
               !session.isDetached, !session.isFrozen, !session.isClosed,
@@ -879,14 +868,14 @@ extension WindowModel {
         return url
     }
 
-    func shareCurrentDocument(_ path: String, tabID: UUID, sessionID: SessionID, sourceView: UIView? = nil) {
+    func shareCurrentDocument(_ path: WorkspacePath, tabID: UUID, sessionID: SessionID, sourceView: UIView? = nil) {
         shareFileTreeItem(path, sourceView: sourceView) { [weak self] in
             self?.shareableDocumentURL(for: path, tabID: tabID, sessionID: sessionID)
         }
     }
 
     func shareFileTreeItem(
-        _ path: String, sourceView: UIView? = nil, documentURL: (() -> URL?)? = nil
+        _ path: WorkspacePath, sourceView: UIView? = nil, documentURL: (() -> URL?)? = nil
     ) {
         guard !isPresentingShareSheet else {
             if !isShareSheetOnScreen { showToast("正在准备上一次共享，请稍候…") }
@@ -911,7 +900,7 @@ extension WindowModel {
                     return
                 }
                 if let documentURL, documentURL() != url {
-                    throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+                    throw FileOperationBlocked.changed(path.name)
                 }
                 // 准备的这一阵，用户可能打开了设置，或者有弹窗等着回答
                 guard !hasAnyModalPresented, let presenter else {
@@ -932,15 +921,15 @@ extension WindowModel {
     }
 
     /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件或文件夹含仅在云端的文件则先下载到位。
-    func prepareForTransfer(_ path: String, expectedURL: URL) async throws {
+    func prepareForTransfer(_ path: WorkspacePath, expectedURL: URL) async throws {
         guard store.url(for: path) == expectedURL else {
-            throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+            throw FileOperationBlocked.changed(path.name)
         }
         if store.isFolder(path) || store.isCloudOnlyFile(path) {
             try await store.ensureSubtreeDownloaded(under: path)
         }
         try await sessions.flushSaves(under: path)
         guard store.url(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)
-        else { throw FileOperationBlocked.changed(WorkspacePath.name(of: path)) }
+        else { throw FileOperationBlocked.changed(path.name) }
     }
 }

@@ -20,7 +20,7 @@ final class LinkJumpTests: SwipeTestCase {
         for (name, jump) in [
             ("带标题的链接", { win, target, source in win.openMarkdownLink("甲.md#第二节", fromDocument: source, inNewTab: true) }),
             ("引用里的一行", { win, target, _ in win.openFile(target, atOneBasedLine: 203) }),
-        ] as [(String, (WindowModel, String, String) -> Void)] {
+        ] as [(String, (WindowModel, WorkspacePath, WorkspacePath) -> Void)] {
             let app = try await openInAWindow(.wide, inNewTab: true, texts: [long, "[去](甲.md#第二节)\n\n" + long]), win = app.win
             let target = try XCTUnwrap(win.documentSession(for: app.docs[0], tabID: win.tabs[0].id))
             win.selectTab(win.tabs[0].id, animated: false)

@@ -49,7 +49,7 @@ nonisolated struct OpenFolder: Sendable {
 final class ExternalFolderMounts {
     private struct SavedBookmark: Codable {
         let id: UUID
-        /// 列表里这一行的名字，也是逻辑路径 `External:<名字>/…` 的第一段（去重前的）。只在挂上、重新选的时候写。
+        /// 列表里这一行的名字（去重前的），里面的路径 `External://<名字>/…` 从它起。只在挂上、重新选的时候写。
         var displayName: String
         var bookmarkData: Data
     }

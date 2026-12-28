@@ -10,32 +10,31 @@ import Foundation
 @MainActor
 final class MemoryFolders: SessionWorkspace {
     let files: MemoryFileSystem
-    var roots: [String: String] = [:]
+    var roots: [WorkspacePath: String] = [:]
     /// 盘拔着的目录：索引里是空的，根目录也看不见。
     var unplugged: Set<String> = []
 
     init(files: MemoryFileSystem) { self.files = files }
 
-    func candidateFileAddress(for path: String) -> URL? {
-        let name = WorkspacePath.workspace(of: path)
-        return roots[name].map { URL(fileURLWithPath: $0 + path.dropFirst(name.count)) }
+    func candidateFileAddress(for path: WorkspacePath) -> URL? {
+        roots[path.root].map { URL(fileURLWithPath: $0 + "/" + path.pathInRoot) }
     }
 
-    func url(for path: String) -> URL? {
-        guard roots[WorkspacePath.workspace(of: path)].map(unplugged.contains) == false else { return nil }
+    func url(for path: WorkspacePath) -> URL? {
+        guard roots[path.root].map(unplugged.contains) == false else { return nil }
         return candidateFileAddress(for: path).flatMap { files.fileExists(at: $0) ? $0 : nil }
     }
 
-    func hasPhysicalEntry(at path: String) -> Bool { url(for: path) != nil }
+    func hasPhysicalEntry(at path: WorkspacePath) -> Bool { url(for: path) != nil }
 
-    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> String? {
-        guard files.fileExists(at: url) else { return nil }
-        return roots.first { url.path.hasPrefix($0.value + "/") }.map { $0.key + url.path.dropFirst($0.value.count) }
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> WorkspacePath? {
+        guard files.fileExists(at: url), let (root, folder) = roots.first(where: { url.path.hasPrefix($0.value + "/") }) else { return nil }
+        return root.appending(contentsOf: WorkspacePath.components(of: String(url.path.dropFirst(folder.count))).map(String.init))
     }
 
     /// 它所在的文件夹此刻访问不到：不在列表里、盘拔着，或者里面什么都没有。
-    func isInaccessible(_ path: String) -> Bool {
-        guard let root = roots[WorkspacePath.workspace(of: path)] else { return true }
+    func isInaccessible(_ path: WorkspacePath) -> Bool {
+        guard let root = roots[path.root] else { return true }
         return unplugged.contains(root) || files.allURLs(under: URL(fileURLWithPath: root)).isEmpty
     }
 }

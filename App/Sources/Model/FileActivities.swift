@@ -18,7 +18,7 @@ final class FileActivity: Identifiable {
 
     /// 转圈的地方。
     enum Row: Equatable {
-        case item(String)
+        case item(WorkspacePath)
         /// 根目录没有自己的行，转在分区标题上。
         case section(WorkspaceSection)
     }
@@ -85,21 +85,13 @@ final class FileActivities {
 extension CreateItemDestination {
     /// 往这里放东西的时候，转圈的那一行。
     var activityRow: FileActivity.Row {
-        switch self {
-        case .folder(let path): .item(path)
-        case .builtIn(let name): .item(name)
-        case .iCloudBuiltIn(let name): .item(WorkspacePath.iCloudLogicalRoot(forFolderName: name))
-        case .appDocumentsRoot: .section(.workspace)
-        case .iCloudDocumentsRoot: .section(.iCloud)
-        }
+        container.names.isEmpty ? .section(WorkspaceSection(container.scope)) : .item(container)
     }
 }
 
 extension WorkspaceStore {
     /// 按完整路径新建时转圈的那一行：路径上已经有的最里面的那个文件夹，一个都没有就是分区标题。
-    func nearestFolderRow(of fullPath: String) -> FileActivity.Row {
-        var folder = WorkspacePath.parent(of: fullPath)
-        while !folder.isEmpty, !isFolder(folder) { folder = WorkspacePath.parent(of: folder) }
-        return folder.isEmpty ? .section(WorkspacePath.isICloudContainerPath(fullPath) ? .iCloud : .workspace) : .item(folder)
+    func nearestFolderRow(of fullPath: WorkspacePath) -> FileActivity.Row {
+        fullPath.ancestors.first(where: isFolder).map { .item($0) } ?? .section(WorkspaceSection(fullPath.scope))
     }
 }

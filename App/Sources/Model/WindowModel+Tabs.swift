@@ -128,7 +128,7 @@ extension WindowModel {
         guard let index = recentlyClosed.firstIndex(where: { $0.id == id }) else { return }
         if let path = recentlyClosed[index].documentPath {
             // 等重新授权的，和从文件列表里点它一样：请用户重新选择。这一条留着
-            if store.workspaceNeedsReauth(forPath: path), let ws = store.workspace(named: WorkspacePath.workspace(of: path)) {
+            if store.workspaceNeedsReauth(forPath: path), let ws = store.workspace(at: path.root) {
                 requestOpenExternalFolder(reauthWorkspaceID: ws.id)
                 return
             }
@@ -174,7 +174,7 @@ extension WindowModel {
     // MARK: 同一篇文稿的几个标签页（去哪一个由 MarkdownCore.DocumentTabRules 定）
 
     /// 开着这个路径现在这一篇的标签页。和原件断开的、冻结的、已经移走的旧页不算。
-    func openTabs(on path: String) -> [BrowserTab] {
+    func openTabs(on path: WorkspacePath) -> [BrowserTab] {
         let owner = sessions.existingSession(for: path)
         return tabs.filter { tab in
             guard discardedCloseBindings[tab.id] == nil else { return false }
@@ -197,7 +197,7 @@ extension WindowModel {
     // MARK: 标签页总览
 
     /// 这些文稿的画面作废：文稿没了，或者同一个路径已经不是原来那一篇。
-    func discardThumbnails(where matches: (String) -> Bool, onlyUnopened: Bool = false) {
+    func discardThumbnails(where matches: (WorkspacePath) -> Bool, onlyUnopened: Bool = false) {
         for tab in tabs where tab.documentPath.map(matches) == true && !(onlyUnopened && existingSession(for: tab) != nil) {
             setThumbnail(nil, for: tab.id)
         }
@@ -225,7 +225,7 @@ extension WindowModel {
         } else if let session = existingSession(for: tab) {
             .text(String(session.currentText.prefix(1200)), isEditing: tab.display == .edit)
         } else if let path = tab.documentPath {
-            .name(WorkspacePath.name(of: path), symbol: "doc.text")
+            .name(path.name, symbol: "doc.text")
         } else if tab.currentPage.isSettings {
             .name(title(of: tab), symbol: kind(of: tab).symbol)
         } else {
@@ -366,7 +366,7 @@ extension WindowModel {
 
     /// 跳到源码第 line 行（0 基）：大纲、「链接与引用」面板、带 `#标题` 的链接、搜索结果都走这里。写下的位置由 `readingLine(inDocument:)` 读。
     /// `range` 是这一行里要露出来的几个字：段落很长、对准段首还看不到它时，编辑区再往下滚一点。
-    func jumpToHeading(line: Int, inDocument path: String, tabID: UUID? = nil, showing range: NSRange? = nil) {
+    func jumpToHeading(line: Int, inDocument path: WorkspacePath, tabID: UUID? = nil, showing range: NSRange? = nil) {
         let id = tabID ?? selectedID
         guard let tab = tabs.first(where: { $0.id == id && $0.documentPath == path }),
               let session = documentSession(for: path, tabID: id) else { return }
@@ -393,7 +393,7 @@ extension WindowModel {
     }
 
     /// 从大纲跳到的标题弹一下，和查找的「下一个结果」一样。跳转是一下子到的，靠它看出落在哪儿；并排时两边都弹。
-    func flashHeading(_ heading: Heading, inDocument path: String) {
+    func flashHeading(_ heading: Heading, inDocument path: WorkspacePath) {
         guard currentDocument == path, let session = existingSession(for: currentTab) else { return }
         if !currentTab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout) {
             session.existingEditorController(for: windowID)?.flashHeading(heading)
@@ -402,7 +402,7 @@ extension WindowModel {
     }
 
     /// 从文件列表打开的「链接与引用」面板里点一处断链。当前页就是这一篇的，在这一页上跳；别的先打开它，停在那一行。
-    func openLink(_ item: LinkCheck.BrokenLink, inDocument path: String) {
+    func openLink(_ item: LinkCheck.BrokenLink, inDocument path: WorkspacePath) {
         guard currentDocument == path, let session = existingSession(for: currentTab), session === sessions.existingSession(for: path) else {
             return openFile(path, atOneBasedLine: item.link.line + 1)
         }
@@ -413,7 +413,7 @@ extension WindowModel {
     }
 
     /// 从「链接与引用」面板跳到一处断链，编辑区里它也弹一下。预览里只滚过去。
-    func jumpToLink(_ item: LinkCheck.BrokenLink, inDocument path: String) {
+    func jumpToLink(_ item: LinkCheck.BrokenLink, inDocument path: WorkspacePath) {
         guard currentDocument == path, let session = existingSession(for: currentTab) else { return }
         let link = item.link
         // 正文刚在别处改过、面板还没来得及重查：那里已经不是这个链接了，只跳到那一行
@@ -426,25 +426,25 @@ extension WindowModel {
 
     /// 大纲里标出的「当前位置」：这个窗口正看着第几行（0 基）。和 `jumpToHeading` 是一对，它写下的位置在这里读出来。
     /// 这篇文稿不在当前标签页、还没载入时为 nil。
-    func readingLine(inDocument path: String) -> Int? {
+    func readingLine(inDocument path: WorkspacePath) -> Int? {
         guard currentDocument == path, let session = existingSession(for: currentTab), session.isLoaded else { return nil }
         return session.readingLine(for: windowID, previewOnly: currentTab.display.showsPreviewOnly(allowsSplit: usesSidebarLayout))
     }
 
     /// 大纲里收起了哪几个标题。这个窗口还开着这篇文稿就记着，下次打开大纲照旧；不存盘，
     /// 在App里改名、移动会换一个会话，从全部展开重新开始。
-    func collapsedHeadings(inDocument path: String) -> Set<String> {
+    func collapsedHeadings(inDocument path: WorkspacePath) -> Set<String> {
         guard currentDocument == path else { return [] }
         return existingSession(for: currentTab)?.collapsedHeadings(for: windowID) ?? []
     }
 
-    func setCollapsedHeadings(_ keys: Set<String>, inDocument path: String) {
+    func setCollapsedHeadings(_ keys: Set<String>, inDocument path: WorkspacePath) {
         guard currentDocument == path else { return }
         existingSession(for: currentTab)?.setCollapsedHeadings(keys, for: windowID)
     }
 
     /// 大纲的长按菜单里有没有「删除」。只读、冲突、断开了的没有。
-    func canDeleteFromOutline(ofDocument path: String) -> Bool {
+    func canDeleteFromOutline(ofDocument path: WorkspacePath) -> Bool {
         guard currentDocument == path, let session = existingSession(for: currentTab) else { return false }
         return session.isLoaded && session.canEdit
     }
@@ -453,7 +453,7 @@ extension WindowModel {
     ///
     /// `text` 是列出大纲时的正文，`lines` 按它数。菜单弹着、核对的时候正文可能在另一个窗口、别的 App 里改了，行号就对不上。
     func requestDeleteFromOutline(
-        _ heading: Heading, _ lines: Range<Int>, includesSubsections: Bool, of text: String, inDocument path: String
+        _ heading: Heading, _ lines: Range<Int>, includesSubsections: Bool, of text: String, inDocument path: WorkspacePath
     ) async {
         guard canDeleteFromOutline(ofDocument: path), let session = existingSession(for: currentTab) else { return }
         let removal = await OutlineSection.checkedRemoval(of: lines, from: text) { [analyzer = shared.linkAnalyzer] in
@@ -491,7 +491,7 @@ extension WindowModel {
         switch page {
         case .startPage: return "起始页"
         case .settings(let place): return title(of: remaining(place))
-        case .document(let path), .preview(let path), .splitPreview(let path): return WorkspacePath.name(of: path)
+        case .document(let path), .preview(let path), .splitPreview(let path): return path.name
         }
     }
 
@@ -500,9 +500,7 @@ extension WindowModel {
     /// 名称下面写的：文稿写所在的文件夹，设置写上一级，都不写它自己这一级（作者定）。起始页、设置的第一级没有。
     func subtitle(of tab: BrowserTab) -> String? {
         if let place = tab.currentPage.settingsPlace { return remaining(place).parent.map { settingsMap.path(to: $0) } }
-        guard let path = tab.documentPath else { return nil }
-        let parent = displayParent(of: path)
-        return parent.isEmpty ? nil : parent
+        return tab.documentPath?.parentAddress
     }
 
     func kind(of page: TabPage) -> TabKind {

@@ -40,7 +40,7 @@ class SwipeTestCase: XCTestCase {
     struct App {
         let win: WindowModel
         let window: UIWindow
-        let docs: [String]
+        let docs: [WorkspacePath]
 
         /// 手势识别以后调的那几个。界面一更新就换一份，每次现取
         @MainActor var hand: PageSwipeInstaller { SwipeTestCase.contentSwipe(in: window)!.coordinator.parent }
@@ -99,7 +99,7 @@ class SwipeTestCase: XCTestCase {
     }
 
     /// 改历史里这一篇的显示方式。当前页的要到它那里去改。
-    private func setDisplay(_ display: DocDisplay, of doc: String, in win: WindowModel) {
+    private func setDisplay(_ display: DocDisplay, of doc: WorkspacePath, in win: WindowModel) {
         for (index, tab) in win.tabs.enumerated() {
             var history = tab.history
             history.rewrite { $0.page == .document(doc) ? TabHistoryEntry(page: $0.page, display: display) : $0 }
@@ -158,17 +158,17 @@ class SwipeTestCase: XCTestCase {
     }
 
     /// 先后打开两篇，停在后一篇。默认在同一个标签页里，`inNewTab` 时第二篇是从第一篇里开出来的标签页。
-    func openTwoDocuments(inNewTab: Bool = false) async throws -> (WindowModel, [String]) {
+    func openTwoDocuments(inNewTab: Bool = false) async throws -> (WindowModel, [WorkspacePath]) {
         try await openDocuments(count: 2, inNewTab: inNewTab)
     }
 
-    private func openDocuments(count: Int, inNewTab: Bool) async throws -> (WindowModel, [String]) {
+    private func openDocuments(count: Int, inNewTab: Bool) async throws -> (WindowModel, [WorkspacePath]) {
         let (root, defaults) = makeIsolatedStorage()
         let store = WorkspaceStore(defaults: defaults, documentsDirectoryURL: root.appending(path: "Documents", directoryHint: .isDirectory))
         let win = WindowModel(shared: SharedAppStore(store: store, defaults: defaults), isPrimaryWindow: false)
-        var docs: [String] = []
+        var docs: [WorkspacePath] = []
         for name in ["甲", "乙", "丙", "丁"].prefix(count) {
-            docs.append(try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: name))
+            docs.append(try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: name))
         }
         for (index, doc) in docs.enumerated() {
             win.openFile(doc, inNewTab: inNewTab && index > 0)

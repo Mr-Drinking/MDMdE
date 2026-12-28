@@ -28,8 +28,8 @@ final class CopyPathTests: SwipeTestCase {
             XCTAssertEqual(view.text, text, "一步撤销：\(marked)")
         }
 
-        let root = WorkspacePath.workspace(of: app.docs[0]), path = "\(root)/我的 笔记/C# (1).md"
-        let full = "Local://\(path)", address = "Local://\(root)/我的%20笔记/C%23%20%281%29.md"
+        let root = app.docs[0].root, path = root.appending("我的 笔记").appending("C# (1).md")
+        let full = path.address, address = "\(root.address)/我的%20笔记/C%23%20%281%29.md"
         XCTAssertEqual(win.copyPathStyle, .long, "默认拷长的")
         for (style, text) in [(CopyPathStyle.long, full), (.short, "我的 笔记/C# (1).md")] {
             win.copyPathStyle = style
@@ -38,7 +38,7 @@ final class CopyPathTests: SwipeTestCase {
             for (marked, expected) in [
                 ("见[甲](|)。", "见[甲](\(address)|)。"), ("见[甲](|旧.md|)。", "见[甲](\(address)|)。"), ("见|日记|。", "见[日记](\(address))|。"),
                 // 图片只认所在根文件夹里的，换成相对这一篇的
-                ("![图](|)", "![图](\(String(repeating: "../", count: app.docs[0].split(separator: "/").count - 2))我的%20笔记/C%23%20%281%29.md|)"),
+                ("![图](|)", "![图](\(String(repeating: "../", count: app.docs[0].names.count - 2))我的%20笔记/C%23%20%281%29.md|)"),
                 ("见|。", "见\(text)|。"), ("```\n|\n```", "```\n\(text)|\n```"),
             ] {
                 try await paste(into: marked, expecting: expected, style.rawValue)
@@ -47,8 +47,8 @@ final class CopyPathTests: SwipeTestCase {
         // 文件夹在链接里用 `/` 收尾，文字照旧
         win.copyPathStyle = .long
         win.copyPath(of: root)
-        XCTAssertEqual(UIPasteboard.general.string, "Local://\(root)")
-        try await paste(into: "[库](|)", expecting: "[库](Local://\(root)/|)", "文件夹")
+        XCTAssertEqual(UIPasteboard.general.string, root.address)
+        try await paste(into: "[库](|)", expecting: "[库](\(root.address)/|)", "文件夹")
         // 设置的总是写全的
         let place = SettingsPlace.appearance
         win.copyPath(of: place)

@@ -58,3 +58,24 @@ final class SequenceRun {
         "种子 \(seed) 违反不变量：\(message)\n步骤：\n" + steps.joined(separator: "\n")
     }
 }
+
+/// 测试自己记的账：最后打的字，写进原件以前要一直在屏幕上。不问会话有没有没存的：字真丢了，会话也说没有，就成了自己比自己。
+@MainActor
+struct TypedText {
+    let text: String
+    private let writes: Int
+
+    /// 打之前先记，`files` 上已经写过的不算。
+    init(_ text: String, before files: MemoryFileSystem) {
+        self.text = text
+        writes = files.writeLog.count
+    }
+
+    /// 打了以后有没有写进 `url`，不给就不管写在哪。写盘会理掉文末的空行，去掉再比。
+    func isWritten(to url: URL? = nil, in files: MemoryFileSystem) -> Bool {
+        files.writeLog.dropFirst(writes).contains { event in
+            if let url, !files.sameFile(event.url, url) { return false }
+            return event.text.trimmingCharacters(in: .newlines) == text.trimmingCharacters(in: .newlines)
+        }
+    }
+}

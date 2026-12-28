@@ -12,7 +12,7 @@ import XCTest
 /// 去哪一个标签页的规则在包里测（`DocumentTabRulesTests`）。
 @MainActor
 final class DocumentTabTests: SwipeTestCase {
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     /// 作者报的：用「在新标签页预览」，反复开关预览会不停新建标签页（2026-12-24）；并排预览会生成新标签页（2026-12-25）。
     /// 只有「在新标签页预览」开着时多一个，关掉就回到原样。
@@ -228,7 +228,7 @@ final class DocumentTabTests: SwipeTestCase {
         let a = try await app.store.createDocument(in: folder, named: "甲"), b = try await app.store.createDocument(in: folder, named: "乙")
         win.openFile(a)
         _ = try await loadedSession(a, in: win)
-        for link in ["#\u{FE0F}-设置", WorkspaceAssetSchemeHandler.origin + "\(folder)/#\u{FE0F}-设置"] {
+        for link in ["#\u{FE0F}-设置", WorkspaceAssetSchemeHandler.origin + "\(folder.inner)/#\u{FE0F}-设置"] {
             win.openMarkdownLink(link, fromDocument: a, inNewTab: true)
             XCTAssertNil(win.pendingMissingLocalLink, link)
             XCTAssertEqual(win.tabs.map(\.currentPage), [.document(a)], link)
@@ -358,7 +358,7 @@ final class DocumentTabTests: SwipeTestCase {
         for mode in [PreviewMode.split, .newTab] {
             for hasUnsavedText in [false, true] {
                 let app = try makeTwoWindowApp(), win = app.first
-                let doc = try await app.store.createDocument(in: folder, named: "旧名"), moved = "\(folder)/新名.md"
+                let doc = try await app.store.createDocument(in: folder, named: "旧名"), moved = folder.appending("新名.md")
                 win.openFile(doc)
                 let session = try await loadedSession(doc, in: win)
                 win.showPreview(mode, allowsSplit: true)
@@ -390,7 +390,7 @@ final class DocumentTabTests: SwipeTestCase {
         }
 
         var current: String {
-            "\(win.currentDocument ?? "起始页") \(win.currentDisplay) \(win.tabs.map { $0.documentPath ?? "起始页" }) 总览\(win.showsOverview) 地址栏\(win.isAddressEditing)"
+            "\(win.currentDocument?.address ?? "起始页") \(win.currentDisplay) \(win.tabs.map { $0.documentPath?.address ?? "起始页" }) 总览\(win.showsOverview) 地址栏\(win.isAddressEditing)"
         }
 
         private func draw() {

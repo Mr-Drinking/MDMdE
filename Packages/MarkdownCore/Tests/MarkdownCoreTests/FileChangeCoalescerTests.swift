@@ -85,15 +85,15 @@ final class FileChangeCoalescerTests: XCTestCase {
 
     func testDiffSkipsIgnoredAndDetectsCaseOrNFCOnlyRename() {
         let diff = FileChangeCoalescer.diff(
-            oldFiles: ["笔记/a.md", "笔记/cafe\u{0301}.md", "iCloud:云.md"],
+            oldFiles: ["笔记/a.md", "笔记/cafe\u{0301}.md", "iCloud://云.md"],
             oldFolders: ["笔记"],
             newFiles: ["笔记/A.md", "笔记/café.md", "笔记/new.md"],
             newFolders: ["笔记"],
-            ignoringDeleted: { WorkspacePath.isICloudContainerPath($0) }
+            ignoringDeleted: { $0.isInICloud }
         )
         XCTAssertEqual(diff.caseOrNFCRenames["笔记/a.md"], "笔记/A.md")
         XCTAssertEqual(diff.caseOrNFCRenames["笔记/cafe\u{0301}.md"], "笔记/café.md")
-        XCTAssertFalse(diff.changes.contains { $0.path == "iCloud:云.md" })
+        XCTAssertFalse(diff.changes.contains { $0.path == "iCloud://云.md" })
         XCTAssertFalse(diff.changes.contains { $0.path == "笔记/a.md" && $0.kind == .deleted })
         XCTAssertTrue(diff.changes.contains { $0.path == "笔记/new.md" && $0.kind == .added })
     }

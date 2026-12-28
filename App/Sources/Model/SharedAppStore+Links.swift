@@ -23,10 +23,10 @@ extension SharedAppStore {
         /// 没有列进来的有几篇：没下载的，不触发下载；不知道在磁盘上哪儿的。
         fileprivate(set) var skipped = 0
         /// 没打开的各在磁盘上哪儿，排哪一队读。
-        fileprivate var files: [String: (url: URL, lane: String)] = [:]
+        fileprivate var files: [WorkspacePath: (url: URL, lane: String)] = [:]
 
         /// 读一篇没打开的。各处各排各的队：一处的盘停住，占不满保存、新建要用的（`FileCoordination`）。
-        var read: @Sendable (String) async -> String? {
+        var read: @Sendable (WorkspacePath) async -> String? {
             { [files] path in
                 guard let file = files[path] else { return nil }
                 return try? await WorkspaceStore.loadText(from: file.url, lane: file.lane)
@@ -34,7 +34,7 @@ extension SharedAppStore {
         }
     }
 
-    func documentTexts(of paths: some Sequence<String>) -> DocumentTexts {
+    func documentTexts(of paths: some Sequence<WorkspacePath>) -> DocumentTexts {
         var texts = DocumentTexts()
         for path in paths {
             if let session = sessions.existingSession(for: path), session.isLoaded {
@@ -61,14 +61,14 @@ extension SharedAppStore {
     }
 
     /// 没打开的一篇，照盘上的字查。没下载的、读不出的为空，也不触发下载。
-    func linkReport(ofUnopened path: String) async -> LinkCheck.Report? {
+    func linkReport(ofUnopened path: WorkspacePath) async -> LinkCheck.Report? {
         guard let url = store.url(for: path), let text = await store.loadText(at: path) else { return nil }
         let report = await linkReport(on: text, at: path)
         // 同上：途中这个路径归了别的文件，查到的不算
         return Task.isCancelled || store.url(for: path) != url ? nil : report
     }
 
-    private func linkReport(on text: String, at path: String) async -> LinkCheck.Report? {
+    private func linkReport(on text: String, at path: WorkspacePath) async -> LinkCheck.Report? {
         guard let analysis = await linkAnalyzer.analysis(of: text) else { return nil }
         return await LinkCheck.report(
             on: analysis, of: text, at: path, files: store.files, folders: store.folders, settings: store.settingsMap,
@@ -78,16 +78,16 @@ extension SharedAppStore {
     }
 
     /// 这些文稿里有哪些锚点。没下载的、到时限还没读到的，不交回；云端有更新、还没下来的也不交回：新的那份里也许就有。
-    private func linkAnalyses(of paths: Set<String>) async -> [String: LinkAnalysis] {
+    private func linkAnalyses(of paths: Set<WorkspacePath>) async -> [WorkspacePath: LinkAnalysis] {
         let texts = documentTexts(of: paths.filter { path in
             let state = store.fileAvailability(for: path)
             return !state.canRequestDownload && state.syncStatus != .downloading
         })
         let results = DocumentSweep.results(in: texts.sources, within: linkCheckLimit, reading: texts.read) { [linkAnalyzer] path, text in
-            guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: String, analysis: LinkAnalysis)]() }
+            guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: WorkspacePath, analysis: LinkAnalysis)]() }
             return [(path, analysis)]
         }
-        var found: [String: LinkAnalysis] = [:]
+        var found: [WorkspacePath: LinkAnalysis] = [:]
         for await latest in results { found = Dictionary(latest.map { ($0.path, $0.analysis) }) { first, _ in first } }
         return found
     }
@@ -95,7 +95,7 @@ extension SharedAppStore {
     /// 找别的文稿里指向 `target`（文稿、图片、附件都行）的链接，一次次交出目前找到的全部，都看完了返回。任务取消了马上停。
     /// 几处的文稿都要看，到时限还没读到的算没看成：等着的话，一个不回应的文件夹会让每个文件的面板都一直找下去。
     /// 索引没齐的几处（`WorkspaceStore.unlistedStages`），还没扫到的文稿不在里面。
-    func findBacklinks(to target: String, _ update: (Backlinks.Report) -> Void) async {
+    func findBacklinks(to target: WorkspacePath, _ update: (Backlinks.Report) -> Void) async {
         let files = store.files
         // 看的时候文件夹可能换了名字
         let names = store.folderNames()
@@ -118,25 +118,25 @@ extension SharedAppStore {
     /// 标题读的是打开着的编辑器里的字，没打开的读盘；没下载的不去下载，也就没有它的标题。
     func linkCompletionItems(at place: LinkCompletion.Place, in session: DocumentSession) -> LinkCompletionItems {
         let document = session.logicalPath
-        guard WorkspacePath.isMarkdownFile(document), session.isLoaded, !session.isDetached, !session.isFrozen else { return .ready([]) }
+        guard document.isMarkdown, session.isLoaded, !session.isDetached, !session.isFrozen else { return .ready([]) }
         switch place.request {
         case .folder:
             guard let folder = LinkCompletion.folder(at: place, in: document) else { return .ready([]) }
-            guard let section = WorkspaceSection.allCases.first(where: { $0.displayScope == WorkspacePath.displayScope(of: folder) }) else { return .ready([]) }
+            let section = WorkspaceSection(folder.scope)
             // 没有名字的是放着根文件夹的那一层，列的是各个根文件夹和散文件
-            let isTop = WorkspacePath.name(of: folder).isEmpty
+            let isTop = folder.names.isEmpty
             guard isTop || store.isFolder(folder) else { return .ready([]) }
-            let children = isTop ? store.workspaces(in: section).map(\.name) + store.rootLooseFiles(in: section) : store.children(of: folder)
+            let children = isTop ? store.workspaces(in: section).map(\.path) + store.rootLooseFiles(in: section) : store.children(of: folder)
             return .ready(LinkCompletion.items(
                 for: children, folders: store.folders, looseFiles: store.rootLooseFiles(in: section),
                 sectionTitle: section.sectionTitle(localDeviceName: store.localDeviceName), at: place, in: document
             ))
         case .headings(let written):
-            var path: String? = document
+            var path: WorkspacePath? = document
             if !written.isEmpty {
                 path = if case .exact(let file) = LocalLinkMatch.resolve(written, from: document, files: store.files, folders: store.folders) { file } else { nil }
             }
-            guard let path, WorkspacePath.isMarkdownFile(path) else { return .ready([]) }
+            guard let path, path.isMarkdown else { return .ready([]) }
             return .arriving(headingItems(in: [[path]], within: linkCheckLimit, at: place, from: document))
         case .allHeadings:
             // 本篇的先列出来，别的读到一篇接一篇。没有时限：列表开着就接着读，收起就停
@@ -147,18 +147,18 @@ extension SharedAppStore {
 
     /// 一组一组地看这些文稿里的标题。
     private func headingItems(
-        in groups: [[String]], within time: Duration?, at place: LinkCompletion.Place, from document: String
+        in groups: [[WorkspacePath]], within time: Duration?, at place: LinkCompletion.Place, from document: WorkspacePath
     ) -> AsyncStream<[LinkCompletion.Item]> {
         AsyncStream { continuation in
             let task = Task {
                 for paths in groups where !Task.isCancelled {
                     let texts = documentTexts(of: paths)
                     let results = DocumentSweep.results(in: texts.sources, within: time, reading: texts.read) { [linkAnalyzer] path, text in
-                        guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: String, items: [LinkCompletion.Item])]() }
+                        guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: WorkspacePath, items: [LinkCompletion.Item])]() }
                         return [(path, LinkCompletion.items(for: LinkCompletion.targets(in: text, analysis), in: path, at: place, from: document))]
                     }
                     // 每次交出来的是目前的全部，按路径排的；已经列出来的不能挪，只取新来的
-                    var seen: Set<String> = []
+                    var seen: Set<WorkspacePath> = []
                     for await found in results {
                         let news = found.filter { seen.insert($0.path).inserted }.flatMap(\.items)
                         if !news.isEmpty { continuation.yield(news) }

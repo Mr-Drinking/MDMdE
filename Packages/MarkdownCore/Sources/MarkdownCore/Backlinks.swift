@@ -9,12 +9,12 @@ import Foundation
 public enum Backlinks {
     public struct Backlink: Equatable, Sendable {
         /// 写着这个链接的文稿。
-        public let path: String
+        public let path: WorkspacePath
         public let link: LinkAnalysis.Link
         /// 链接上下的字，只取它那一行。
         public let excerpt: String
 
-        public init(path: String, link: LinkAnalysis.Link, excerpt: String) {
+        public init(path: WorkspacePath, link: LinkAnalysis.Link, excerpt: String) {
             self.path = path
             self.link = link
             self.excerpt = excerpt
@@ -37,12 +37,12 @@ public enum Backlinks {
     ///
     /// 先看同一处的：链接多半在那里，别处不回应也不耽误它们马上列出来。`patience` 见 `DocumentSweep.results`。
     public static func reports(
-        for target: String, in sources: [DocumentSweep.Source], files: Set<String>, folders: Set<String>, patience: Duration? = nil,
-        reading read: @escaping @Sendable (String) async -> String?, analyzing analyze: @escaping @Sendable (String) async -> LinkAnalysis?
+        for target: WorkspacePath, in sources: [DocumentSweep.Source], files: Set<WorkspacePath>, folders: Set<WorkspacePath>, patience: Duration? = nil,
+        reading read: @escaping @Sendable (WorkspacePath) async -> String?, analyzing analyze: @escaping @Sendable (String) async -> LinkAnalysis?
     ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
-        let location = WorkspacePath.location(of: target)
+        let location = target.location
         return DocumentSweep.results(
-            in: sources, startingWith: { WorkspacePath.location(of: $0) == location }, patience: patience, reading: read
+            in: sources, startingWith: { $0.location == location }, patience: patience, reading: read
         ) { path, text in
             guard let text else { return [Report(unread: 1)] }
             guard mightLink(text, to: target, from: path) else { return [] }
@@ -53,8 +53,8 @@ public enum Backlinks {
     }
 
     /// 要看哪些文稿：别的都看。写全的路径（`iCloud://笔记/甲.md`）从哪一处都指得过来。
-    public static func candidates(for target: String, in files: Set<String>) -> [String] {
-        files.filter { $0 != target && DocumentSessionCore.isMarkdownFile($0) }
+    public static func candidates(for target: WorkspacePath, in files: Set<WorkspacePath>) -> [WorkspacePath] {
+        files.filter { $0 != target && $0.isMarkdown }
     }
 
     /// 粗筛：正文里有没有可能写着指向 `target` 的链接。没有就不用解析。只会多放，不会漏。
@@ -63,8 +63,8 @@ public enum Backlinks {
     /// 正文里有百分号编码或者实体的也放过去。同一个字的几种写法（NFC、NFD、半组合的、兼容汉字）算一样，两边都拆开了再比。
     ///
     /// `path` 是写着正文的文稿。相对路径走不过来的只能写全，正文里总有 `iCloud` 这几个字：别处的文稿多半到这里就不用解析了。
-    public static func mightLink(_ text: String, to target: String, from path: String) -> Bool {
-        let name = PathIdentity.nfc((WorkspacePath.name(of: target) as NSString).deletingPathExtension)
+    public static func mightLink(_ text: String, to target: WorkspacePath, from path: WorkspacePath) -> Bool {
+        let name = PathIdentity.nfc((target.name as NSString).deletingPathExtension)
         let words = name.unicodeScalars.split { !$0.properties.isAlphabetic && $0.properties.numericType == nil && !$0.properties.isGraphemeExtend }
         guard let longest = words.max(by: { $0.count < $1.count }).map({ String($0) }) else { return true }
         let source = text as NSString
@@ -72,8 +72,8 @@ public enum Backlinks {
             source.range(of: needle, options: options).length > 0
         }
         let hasEntities = contains("&") && contains("&#?[0-9A-Za-z]+;", .regularExpression)
-        let scopeName = String(WorkspacePath.displayScope(of: target).prefix.prefix { $0 != ":" })
-        guard WorkspacePath.location(of: path) == WorkspacePath.location(of: target) || hasEntities || contains(scopeName) else { return false }
+        let scopeName = String(target.scope.prefix.prefix { $0 != ":" })
+        guard path.location == target.location || hasEntities || contains(scopeName) else { return false }
         return contains(longest)
             || contains("%") && contains("%[0-9A-Fa-f]{2}", .regularExpression)
             || hasEntities
@@ -83,7 +83,7 @@ public enum Backlinks {
 
     /// 一篇文稿里指向 `target` 的链接。`text` 是算出 `analysis` 的那份正文。
     public static func links(
-        to target: String, in analysis: LinkAnalysis, at path: String, text: String, files: Set<String>, folders: Set<String>
+        to target: WorkspacePath, in analysis: LinkAnalysis, at path: WorkspacePath, text: String, files: Set<WorkspacePath>, folders: Set<WorkspacePath>
     ) -> [Backlink] {
         analysis.links.compactMap { link in
             guard case .path(let written, _) = LinkDestination(href: link.href, in: path, isMedia: link.kind == .media) else { return nil }

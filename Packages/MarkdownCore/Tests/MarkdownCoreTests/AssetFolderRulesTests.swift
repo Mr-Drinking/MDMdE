@@ -6,7 +6,7 @@ import XCTest
 @testable import MarkdownCore
 
 final class AssetFolderRulesTests: XCTestCase {
-    private let document = "根/笔记/2026/周记.md"
+    private let document: WorkspacePath = "根/笔记/2026/周记.md"
 
     /// `existing` 是往上第几级里已经有附件文件夹。
     private func choose(_ placement: AssetPlacement, existing: Set<Int>) -> (levelsUp: Int, folderName: String, needsCreate: Bool) {
@@ -62,6 +62,9 @@ final class AssetFolderRulesTests: XCTestCase {
             AssetFolderRules.linkPath(levelsUp: 0, folderName: "assets", fileName: "a\"b&c.mov"),
             "assets/a%22b%26c.mov"
         )
+        // 头一级里的冒号照原样写就成了网址的协议；别的几级不会
+        XCTAssertEqual(AssetFolderRules.linkPath(levelsUp: 0, folderName: "图:1", fileName: "12:30.png"), "图%3A1/12:30.png")
+        XCTAssertEqual(AssetFolderRules.linkPath(levelsUp: 1, folderName: "图:1", fileName: "12:30.png"), "../图:1/12:30.png")
     }
 
     func testFolderNameValidation() {
@@ -70,7 +73,7 @@ final class AssetFolderRulesTests: XCTestCase {
         XCTAssertNil(AssetFolderRules.validatedFolderName(""))
         XCTAssertNil(AssetFolderRules.validatedFolderName("   "))
         XCTAssertNil(AssetFolderRules.validatedFolderName("a/b"))
-        XCTAssertNil(AssetFolderRules.validatedFolderName("a:b"))
+        XCTAssertEqual(AssetFolderRules.validatedFolderName("2026-12-27T12:12"), "2026-12-27T12:12")
         XCTAssertNil(AssetFolderRules.validatedFolderName(".assets"))
         XCTAssertNil(AssetFolderRules.validatedFolderName(".."))
     }

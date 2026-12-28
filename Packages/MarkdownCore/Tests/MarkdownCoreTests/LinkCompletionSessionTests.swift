@@ -9,9 +9,9 @@ import XCTest
 final class LinkCompletionSessionTests: XCTestCase {
     /// 假的编辑器，一个字一个字打。接法和 App 里的 `LinkCompletionModule` 一样。
     private struct Editor {
-        static let document = "库/稿.md"
+        static let document: WorkspacePath = "库/稿.md"
         /// 空的是放着根文件夹的那一层
-        static let folders: [String: [String]] = [
+        static let folders: [WorkspacePath: [WorkspacePath]] = [
             "": ["库", "散.md"],
             "库": ["库/docs", "库/空", "库/2026-11-03.md", "库/2026-12-25.md", "库/README.md", "库/release-notes.md", "库/读书笔记.md", "库/稿.md"],
             "库/docs": ["库/docs/old", "库/docs/guide.md", "库/docs/读者来信.md"], "库/docs/old": ["库/docs/old/guide.md"], "库/空": [],
@@ -74,7 +74,7 @@ final class LinkCompletionSessionTests: XCTestCase {
         var names: [String]?
 
         private func items(at place: LinkCompletion.Place) -> [LinkCompletion.Item] {
-            if let names { return LinkCompletion.items(for: names.map { "库/" + $0 }, folders: [], at: place, in: Self.document) }
+            if let names { return LinkCompletion.items(for: names.map { "库/\($0)" }, folders: [], at: place, in: Self.document) }
             switch place.request {
             case .folder(let written):
                 guard let children = LinkCompletion.folder(writtenAs: written, in: Self.document).flatMap({ Self.folders[$0] }) else { return [] }

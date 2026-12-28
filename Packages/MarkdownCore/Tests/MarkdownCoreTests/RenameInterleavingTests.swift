@@ -71,11 +71,11 @@ private final class World {
     let disk = MemoryBackups()
     private(set) lazy var backups = SessionBackups(storage: disk)
     private(set) var pool: SessionPool<Session>!
-    private(set) var snapshots: [String: SavedViewportSnapshot] = [:]
+    private(set) var snapshots: [WorkspacePath: SavedViewportSnapshot] = [:]
     var folders = (0..<3).map { Folder(id: $0, address: "/外/\($0)/资料", listed: "/外/\($0)/资料") }
     /// 列表里现在的名字，和会话、标签页跟到了哪一次的名字。中间隔着一段，和 App 里一样。
-    private(set) var names: [Int: String] = [:]
-    private(set) var followed: [Int: String] = [:]
+    private(set) var names: [Int: WorkspacePath] = [:]
+    private(set) var followed: [Int: WorkspacePath] = [:]
     /// 地址上现在是谁的文件。
     var owners: [String: String] = [:]
     private(set) var pages: [Page] = []
@@ -124,12 +124,12 @@ private final class World {
         names = [:]
         list.roots = [:]
         for folder in folders where folder.isMounted {
-            let base = "External:" + (folder.listed as NSString).lastPathComponent
+            let base = (folder.listed as NSString).lastPathComponent
             var name = base, suffix = 2
             while used.contains(name) { name = "\(base) \(suffix)"; suffix += 1 }
             used.insert(name)
-            list.roots[name] = folder.listed
-            names[folder.id] = name
+            names[folder.id] = WorkspacePath(.external, [name])
+            list.roots[WorkspacePath(.external, [name])] = folder.listed
         }
         for page in pages {
             let folder = folders.first { $0.id == page.folder && $0.isMounted }
@@ -155,13 +155,13 @@ private final class World {
 
     func noteMounted(_ id: Int) { followed[id] = names[id] }
 
-    func rescan(removing paths: [String] = []) {
+    func rescan(removing paths: [WorkspacePath] = []) {
         channel.publish(FileChangeBatch(changes: paths.map { FileChange(path: $0, kind: .deleted) }, isRescan: true))
     }
 
     func open(_ name: String, in id: Int) {
-        guard let folder = names[id], followed[id] == folder, let url = list.url(for: folder + "/" + name) else { return }
-        let path = folder + "/" + name
+        guard let folder = names[id], followed[id] == folder, let url = list.url(for: folder.appending(name)) else { return }
+        let path = folder.appending(name)
         var created: MemoryDocument?
         let session = pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
             let document = MemoryDocument(fileURL: url, files: files)
@@ -313,7 +313,7 @@ private final class Simulation {
             guard folder.isMounted, folder.address == folder.listed, let name = world.followed[folder.id], !isRelisting,
                   world.list.unplugged.insert(folder.listed).inserted else { return }
             log.record("拔掉\(folder.id)的盘")
-            world.rescan(removing: ["稿.md", "注.md"].map { name + "/" + $0 })
+            world.rescan(removing: ["稿.md", "注.md"].map(name.appending))
         case .plugIn:
             guard let root = world.list.unplugged.sorted().randomElement(using: &random) else { return }
             log.record("插回\(root)")
@@ -494,7 +494,7 @@ private final class Simulation {
             }
             guard !session.isClosed else { continue }
             if session.isDetached, !page.isDisturbed { return "\(describe(page))的原件好好的，却断开了" }
-            if !isRelisting, let name = page.folder.flatMap({ world.followed[$0] }), WorkspacePath.workspace(of: path) != name {
+            if !isRelisting, let name = page.folder.flatMap({ world.followed[$0] }), path.root != name {
                 return "文件夹叫\(name)，它的会话还叫\(path)"
             }
             if world.pool.existingSession(for: path) === session,
@@ -502,7 +502,7 @@ private final class Simulation {
         }
         guard !isRelisting else { return nil }
         for (path, snapshot) in world.snapshots where snapshot.caretOffset != 0 {
-            let folder = world.followed.first { $0.value == WorkspacePath.workspace(of: path) }?.key
+            let folder = world.followed.first { $0.value == path.root }?.key
             if let folder, snapshot.caretOffset / 100 != folder { return "\(path)记着文件夹\(snapshot.caretOffset / 100)的光标位置" }
         }
         return nil

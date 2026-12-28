@@ -20,8 +20,8 @@ final class PreviewTabTests: XCTestCase {
         let shared: SharedAppStore
         let first: WindowModel
         let second: WindowModel
-        let docA: String
-        let docB: String
+        let docA: WorkspacePath
+        let docB: WorkspacePath
     }
 
     func testSwitchingToALoadedDocumentStartsPreviewAtItsOwnLine() async throws {
@@ -357,7 +357,7 @@ final class PreviewTabTests: XCTestCase {
         let env = try await makeEnvironment(), model = env.first
         model.openFile(env.docA)
         let text = "# 甲\n一\n\n# 乙\n二\n", heading = Heading(level: 1, title: "甲", line: 0)
-        func request(_ lines: Range<Int> = 0..<3, of text: String, in path: String? = nil) async -> PendingSectionDeletion? {
+        func request(_ lines: Range<Int> = 0..<3, of text: String, in path: WorkspacePath? = nil) async -> PendingSectionDeletion? {
             await model.requestDeleteFromOutline(heading, lines, includesSubsections: false, of: text, inDocument: path ?? env.docA)
             return model.pendingSectionDeletion
         }
@@ -699,7 +699,7 @@ final class PreviewTabTests: XCTestCase {
         ) as? String
         XCTAssertFalse(try XCTUnwrap(oldBase).removingPercentEncoding?.contains("/归档/") == true)
         let newPath = try XCTUnwrap(env.first.movedLocationPath(for: session))
-        XCTAssertTrue(newPath.hasSuffix("/归档/甲文改名.md"))
+        XCTAssertEqual(newPath.names.suffix(2), ["归档", "甲文改名.md"])
 
         // 旧会话无未保留改动：轻点「打开新位置」在原标签页换为新会话，预览按新目录重建一次
         env.first.openMovedDocument(from: oldTabID, sessionID: session.id)
@@ -784,7 +784,7 @@ final class PreviewTabTests: XCTestCase {
     /// 斟酌自己的几种开头都点得动，大小写写错的也点得动（由 App 说明）；写在图片里的去掉。
     func testPreviewHandsOverLinksAsWritten() async throws {
         let page = PreviewPage()
-        let prefixes = [WorkspaceDisplayScope.workspace, .iCloud, .external].map(\.prefix) + [SettingsMap.prefix]
+        let prefixes = [WorkspaceScope.local, .iCloud, .external].map(\.prefix) + [SettingsMap.prefix]
         let links = prefixes.map { $0 + "笔 记/甲（一）.md#节" } + ["icloud://笔记/甲.md", "../日记/甲.md", "日记/甲.md", "/日记/", "https://Example.com/A", "a%23b.md"]
         page.text = links.map { "[链接](<\($0)>)" }.joined(separator: "\n\n") + "\n\n[节](#节)\n\n![图](iCloud://笔记/图.png)\n\n<svg width='40' height='20'><a href='../图里/乙.md'><text y='20'>乙</text></a></svg>\n"
         let window = try host(PreviewHost(page: page))
@@ -1371,8 +1371,8 @@ final class PreviewTabTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: defaults)
         let first = WindowModel(shared: shared, isPrimaryWindow: false)
         let second = WindowModel(shared: shared, isPrimaryWindow: false)
-        let docA = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "甲文")
-        let docB = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "乙文")
+        let docA = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲文")
+        let docB = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "乙文")
         try Data(longText("甲").utf8).write(to: try XCTUnwrap(store.url(for: docA)))
         try Data(longText("乙").utf8).write(to: try XCTUnwrap(store.url(for: docB)))
         return Environment(store: store, shared: shared, first: first, second: second, docA: docA, docB: docB)

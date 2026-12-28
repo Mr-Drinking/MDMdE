@@ -46,8 +46,8 @@ final class LinkCheckTests: XCTestCase {
         let app = makeApp(env)
         let session = try await loadedSession("斟酌笔记/稿.md", in: app.window)
         try Data().write(to: folder.appending(path: "刚存的.png"))
-        for path in ["斟酌笔记/.github/a.md", "斟酌笔记/链/b.md", "斟酌笔记/c.rtfd/TXT.rtf", "斟酌笔记/刚存的.png"] {
-            XCTAssertFalse(app.store.isFile(path), "\(path)进了索引，这一条就没测到")
+        for path in ["斟酌笔记/.github/a.md", "斟酌笔记/链/b.md", "斟酌笔记/c.rtfd/TXT.rtf", "斟酌笔记/刚存的.png"] as [WorkspacePath] {
+            XCTAssertFalse(app.store.isFile(path), "\(path.address)进了索引，这一条就没测到")
         }
         let before = try await report(for: session, in: app)
         XCTAssertEqual(reasons(before), ["Inbox/没有.md": .noFile])
@@ -71,7 +71,7 @@ final class LinkCheckTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
         let app = makeApp(env)
         try await pick(env.root.appending(path: "资料", directoryHint: .isDirectory), in: app.window)
-        let session = try await loadedSession("External:资料/稿.md", in: app.window)
+        let session = try await loadedSession("External://资料/稿.md", in: app.window)
         let before = try await report(for: session, in: app)
         XCTAssertEqual(reasons(before), ["没有.md": .noFile])
         XCTAssertEqual(before.unchecked, 1)
@@ -94,9 +94,9 @@ final class LinkCheckTests: XCTestCase {
         let folder = try makeFolder(env, "资料", ["稿.md": "[坏](没有.md)\n"]), away = env.root.appending(path: "拔下的")
         let app = makeApp(env)
         try await pick(folder, in: app.window)
-        let session = try await loadedSession("External:资料/稿.md", in: app.window)
+        let session = try await loadedSession("External://资料/稿.md", in: app.window)
         try FileManager.default.moveItem(at: folder, to: away)
-        XCTAssertEqual(app.store.stage(ofPath: "External:资料/没有.md"), .complete, "索引已经知道了，这一条就没测到")
+        XCTAssertEqual(app.store.stage(ofPath: "External://资料/没有.md"), .complete, "索引已经知道了，这一条就没测到")
         let gone = try await report(for: session, in: app)
         XCTAssertEqual(reasons(gone), [:])
         XCTAssertEqual(gone.unchecked, 1)
@@ -141,15 +141,15 @@ final class LinkCheckTests: XCTestCase {
         let notes = try makeFolder(env, "Cloud/随笔", ["稿.md": "[云](云.md)[标题](云.md#没有)[坏](没有.md)\n"])
         try Data().write(to: notes.appending(path: ICloudPlaceholder.placeholderName(forRealFileName: "云.md")))
         let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory), gate: gate)
-        let session = try await loadedSession("iCloud:随笔/稿.md", in: app.window)
+        let session = try await loadedSession("iCloud://随笔/稿.md", in: app.window)
         let before = try await report(for: session, in: app)
         XCTAssertEqual(reasons(before), ["没有.md": .noFile])
         XCTAssertEqual(before.unchecked, 1)
         var found = Backlinks.Report()
-        await app.shared.findBacklinks(to: "iCloud:随笔/稿.md") { found = $0 }
+        await app.shared.findBacklinks(to: "iCloud://随笔/稿.md") { found = $0 }
         XCTAssertEqual(found, .init(unread: 1), "没下载的里面有没有，也不知道")
         XCTAssertEqual(gate.callCount, 0, "不触发下载")
-        let download = Task { try await app.store.ensureDownloaded(path: "iCloud:随笔/云.md") }
+        let download = Task { try await app.store.ensureDownloaded(path: "iCloud://随笔/云.md") }
         try await waitUntil { gate.callCount == 1 }
         gate.succeed(0)
         _ = try await download.value
@@ -157,7 +157,7 @@ final class LinkCheckTests: XCTestCase {
         let after = try await report(for: session, in: app)
         XCTAssertEqual(reasons(after), known)
         // 云端又有更新：本机这份里没有的标题，新的那份里也许有
-        let key = ICloudSyncService.normalizedPathKey(for: try XCTUnwrap(app.store.url(for: "iCloud:随笔/云.md")))
+        let key = ICloudSyncService.normalizedPathKey(for: try XCTUnwrap(app.store.url(for: "iCloud://随笔/云.md")))
         app.store.applyMetadataAvailability([key: .init(syncStatus: .outdated, isMissingLocalContent: false, canRequestDownload: true)])
         let outdated = try await report(for: session, in: app)
         XCTAssertEqual(reasons(outdated), ["没有.md": .noFile])
@@ -174,8 +174,8 @@ final class LinkCheckTests: XCTestCase {
         let placeholder = notes.appending(path: ICloudPlaceholder.placeholderName(forRealFileName: "包.rtfd"))
         try Data().write(to: placeholder)
         let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory))
-        let session = try await loadedSession("iCloud:随笔/稿.md", in: app.window)
-        XCTAssertTrue(app.store.isCloudOnlyFile("iCloud:随笔/包.rtfd"))
+        let session = try await loadedSession("iCloud://随笔/稿.md", in: app.window)
+        XCTAssertTrue(app.store.isCloudOnlyFile("iCloud://随笔/包.rtfd"))
         let before = try await report(for: session, in: app)
         XCTAssertEqual(reasons(before), [:])
         XCTAssertEqual(before.unchecked, 2)
@@ -194,10 +194,10 @@ final class LinkCheckTests: XCTestCase {
         let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory))
         let live = Mutex<Data?>(ours)
         app.store.cloudAccountCheck = { ICloudAccountCheck(expected: ours) { live.withLock { $0 } } }
-        let session = try await loadedSession("iCloud:随笔/稿.md", in: app.window)
+        let session = try await loadedSession("iCloud://随笔/稿.md", in: app.window)
         for account in [nil, Data("乙".utf8)] {
             live.withLock { $0 = account }
-            XCTAssertEqual(app.store.stage(ofPath: "iCloud:随笔/没有.md"), .complete, "索引已经知道了，这一条就没测到")
+            XCTAssertEqual(app.store.stage(ofPath: "iCloud://随笔/没有.md"), .complete, "索引已经知道了，这一条就没测到")
             let changed = try await report(for: session, in: app)
             XCTAssertEqual(reasons(changed), [:])
             XCTAssertEqual(changed.unchecked, 1)
@@ -262,7 +262,7 @@ final class LinkCheckTests: XCTestCase {
         let open = try await loadedSession("斟酌笔记/开着.md", in: app.window)
         appendTextWithoutKeyboard("[刚写的](<甲 1.md>)", to: open, in: app.window)
         let found = await backlinks(to: "斟酌笔记/甲 1.md", in: app)
-        XCTAssertEqual(Set(found.links.map { "\($0.path):\($0.link.line + 1) \($0.excerpt)" }), [
+        XCTAssertEqual(Set(found.links.map { "\($0.path.inner):\($0.link.line + 1) \($0.excerpt)" }), [
             "斟酌笔记/开着.md:2 [刚写的](<甲 1.md>)", "斟酌笔记/夹/盘上.md:2 见[甲](../%E7%94%B2%201.md#节)。", "散.md:1 [散](斟酌笔记/甲%201)",
         ])
         XCTAssertEqual(found.unread, 0)
@@ -287,17 +287,17 @@ final class LinkCheckTests: XCTestCase {
         let session = try await loadedSession("斟酌笔记/稿.md", in: app.window)
         let report = try await report(for: session, in: app)
         XCTAssertEqual(reasons(report), [
-            "iCloud://随笔/没有.md": .noFile, "iCloud://随笔/yun.MD": .wrongCase(actual: "iCloud:随笔/Yun.md"), "iCloud://随笔/云.md#没有": .noAnchor("没有"),
+            "iCloud://随笔/没有.md": .noFile, "iCloud://随笔/yun.MD": .wrongCase(actual: "iCloud://随笔/Yun.md"), "iCloud://随笔/云.md#没有": .noAnchor("没有"),
             "Settings://附件/没有的": .noSetting, "icloud://随笔/云.md": .misspelled(correct: "iCloud://%E9%9A%8F%E7%AC%94/%E4%BA%91.md"),
         ])
         XCTAssertEqual(report.unchecked, 1, "这台设备上没有挂的文件夹，里面有什么不知道")
 
         let found = await backlinks(to: "斟酌笔记/稿.md", in: app)
-        XCTAssertEqual(found.links.map(\.path).sorted(), ["External:资料/手册.md", "iCloud:随笔/云.md", "别处/甲.md"])
+        XCTAssertEqual(Set(found.links.map(\.path)), ["External://资料/手册.md", "iCloud://随笔/云.md", "别处/甲.md"])
         XCTAssertEqual(found.unread, 1)
         let picture = await backlinks(to: "斟酌笔记/图.png", in: app)
         XCTAssertEqual(picture.links.map(\.link.line), [2], "别的根文件夹里的图，预览里显示不出，点得开")
-        let cloud = await backlinks(to: "iCloud:随笔/云.md", in: app)
+        let cloud = await backlinks(to: "iCloud://随笔/云.md", in: app)
         XCTAssertEqual(cloud.links.map(\.path), ["斟酌笔记/稿.md", "斟酌笔记/稿.md"])
     }
 
@@ -309,7 +309,7 @@ final class LinkCheckTests: XCTestCase {
         try await pick(try makeFolder(env, "Ziliao", ["手册.md": ""]), in: app.window)
         let report = try await report(for: try await loadedSession("斟酌笔记/稿.md", in: app.window), in: app)
         XCTAssertEqual(reasons(report), [
-            "External://ziliao/手册.md": .wrongCase(actual: "External:Ziliao/手册.md"), "External://ziliao/没有.md": .noFile, "External://ziliao": .wrongCase(actual: "External:Ziliao"),
+            "External://ziliao/手册.md": .wrongCase(actual: "External://Ziliao/手册.md"), "External://ziliao/没有.md": .noFile, "External://ziliao": .wrongCase(actual: "External://Ziliao"),
         ])
         XCTAssertEqual(report.unchecked, 1)
     }
@@ -330,7 +330,7 @@ final class LinkCheckTests: XCTestCase {
         release.signal()
         app.shared.linkCheckLimit = .seconds(10)
         let free = await backlinks(to: "斟酌笔记/甲.md", in: app)
-        XCTAssertEqual(Set(free.links.map(\.path)), ["斟酌笔记/乙.md", "External:资料/卡.md"])
+        XCTAssertEqual(Set(free.links.map(\.path)), ["斟酌笔记/乙.md", "External://资料/卡.md"])
         XCTAssertEqual(free.unread, 0)
     }
 
@@ -343,13 +343,13 @@ final class LinkCheckTests: XCTestCase {
         for folder in [one, two] { try await pick(folder, in: app.window) }
         let release = await occupy(two.appending(path: "乙.md"))
         var latest = Backlinks.Report()
-        let search = Task { await app.shared.findBacklinks(to: "External:资料 2/甲.md") { latest = $0 } }
+        let search = Task { await app.shared.findBacklinks(to: "External://资料 2/甲.md") { latest = $0 } }
         try await Task.sleep(for: .milliseconds(200))
-        app.window.removeWorkspace(named: "External:资料")
-        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.name) == ["External:资料"] }
+        app.window.removeWorkspace(at: "External://资料")
+        try await waitUntil { app.store.workspaces.filter(\.isExternalBookmark).map(\.path) == ["External://资料"] }
         release.signal()
         await search.value
-        XCTAssertEqual(latest.links.map(\.path), ["External:资料/乙.md"])
+        XCTAssertEqual(latest.links.map(\.path), ["External://资料/乙.md"])
     }
 
     /// 几千篇的文件夹：找得完，主线程不停。
@@ -389,7 +389,7 @@ final class LinkCheckTests: XCTestCase {
             Task { await panel.findReferences(to: "斟酌笔记/稿.md", in: app.shared) },
         ]
         func broken() -> [String]? { if case .done(let report) = panel.check { report.broken.map(\.source) } else { nil } }
-        func references() -> Set<String> { Set(panel.references.links.map(\.path)) }
+        func references() -> Set<WorkspacePath> { Set(panel.references.links.map(\.path)) }
         try await waitUntil { broken() == ["[坏](没有.md)", "[差](readme.md)"] }
         try await waitUntil { !panel.isSearching }
         XCTAssertEqual(references(), ["斟酌笔记/甲.md", "斟酌笔记/乙.md"])
@@ -458,7 +458,7 @@ final class LinkCheckTests: XCTestCase {
     func testPanelChecksDocumentsThatAreNotOpen() async throws {
         let env = try makeFolderEnvironment()
         let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[坏](没有.md)\n", "别的.md": ""])
-        let app = makeApp(env), path = "斟酌笔记/稿.md"
+        let app = makeApp(env), path: WorkspacePath = "斟酌笔记/稿.md"
         _ = try await loadedSession("斟酌笔记/别的.md", in: app.window)
         func broken(_ panel: LinksPanel) -> [String]? { if case .done(let report) = panel.check { report.broken.map(\.source) } else { nil } }
 
@@ -483,7 +483,7 @@ final class LinkCheckTests: XCTestCase {
     /// 从文件列表里打开的，查的是列表里现在这一个：当前页也叫这个名字，却是和原件断开的旧页时，不看旧页的字。没下载的说查不了，不去下载。
     func testPanelFromTheFileListLooksAtTheListedFile() async throws {
         let env = try makeFolderEnvironment(), gate = DownloadGate()
-        let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[旧](旧的没有.md)\n"]), path = "斟酌笔记/稿.md"
+        let folder = try makeFolder(env, "Documents/斟酌笔记", ["稿.md": "[旧](旧的没有.md)\n"]), path: WorkspacePath = "斟酌笔记/稿.md"
         let notes = try makeFolder(env, "Cloud/随笔", [:])
         try Data().write(to: notes.appending(path: ICloudPlaceholder.placeholderName(forRealFileName: "云.md")))
         let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory), gate: gate)
@@ -500,7 +500,7 @@ final class LinkCheckTests: XCTestCase {
         let tasks = [
             Task { await listed.checkLinks(in: path, tab: nil, window: app.window) },
             Task { await page.checkLinks(in: path, tab: app.window.selectedID, window: app.window) },
-            Task { await cloud.checkLinks(in: "iCloud:随笔/云.md", tab: nil, window: app.window) },
+            Task { await cloud.checkLinks(in: "iCloud://随笔/云.md", tab: nil, window: app.window) },
         ]
         try await waitUntil { if case .done(let report) = listed.check { report.broken.map(\.source) == ["[新](新的没有.md)"] } else { false } }
         try await waitUntil { page.check == .unavailable && cloud.check == .unavailable }
@@ -512,20 +512,20 @@ final class LinkCheckTests: XCTestCase {
 
     /// 每种断链怎么说。
     func testReasonsReadWell() {
-        func words(_ target: String, _ reason: Reason, in document: String = "库/稿.md") -> String {
+        func words(_ target: LinkCheck.BrokenLink.Target, _ reason: Reason, in document: WorkspacePath = "库/稿.md") -> String {
             LinkCheck.BrokenLink(link: .init(href: "", kind: .link, line: 0, start: 0, length: 0), source: "", target: target, reason: reason)
                 .explanation(in: document)
         }
-        XCTAssertEqual(words("库/图/没有.png", .noFile), "找不到“没有.png”")
-        XCTAssertEqual(words("iCloud:库/没有.md", .noFile, in: "iCloud:库/稿.md"), "找不到“没有.md”，可能尚未从iCloud同步")
-        XCTAssertEqual(words("库/readme.md", .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
-        XCTAssertEqual(words("库/readme", .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
-        XCTAssertEqual(words("库/Docs/a.md", .wrongCase(actual: "库/docs/a.md")), "大小写不一致，应为“docs/a.md”")
-        XCTAssertEqual(words("iCloud:readme.md", .wrongCase(actual: "iCloud:README.md"), in: "iCloud:稿.md"), "大小写不一致，应为“README.md”")
-        XCTAssertEqual(words("库/稿.md", .misspelled(correct: "iCloud://%E7%AC%94%E8%AE%B0/甲.md")), "链接写法有误，应为“iCloud://笔记/甲.md”")
-        XCTAssertEqual(words("附件/没有的", .noSetting), "设置里没有“附件/没有的”")
-        XCTAssertEqual(words("库/稿.md", .noAnchor("节")), "此文件里没有标题“节”")
-        XCTAssertEqual(words("库/乙.md", .noAnchor("节")), "“乙.md”里没有标题“节”")
+        XCTAssertEqual(words(.path("库/图/没有.png"), .noFile), "找不到“没有.png”")
+        XCTAssertEqual(words(.path("iCloud://库/没有.md"), .noFile, in: "iCloud://库/稿.md"), "找不到“没有.md”，可能尚未从iCloud同步")
+        XCTAssertEqual(words(.path("库/readme.md"), .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words(.path("库/readme"), .wrongCase(actual: "库/README.md")), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words(.path("库/Docs/a.md"), .wrongCase(actual: "库/docs/a.md")), "大小写不一致，应为“docs/a.md”")
+        XCTAssertEqual(words(.path("iCloud://readme.md"), .wrongCase(actual: "iCloud://README.md"), in: "iCloud://稿.md"), "大小写不一致，应为“README.md”")
+        XCTAssertEqual(words(.path("库/稿.md"), .misspelled(correct: "iCloud://%E7%AC%94%E8%AE%B0/甲.md")), "链接写法有误，应为“iCloud://笔记/甲.md”")
+        XCTAssertEqual(words(.setting("附件/没有的"), .noSetting), "设置里没有“附件/没有的”")
+        XCTAssertEqual(words(.path("库/稿.md"), .noAnchor("节")), "此文件里没有标题“节”")
+        XCTAssertEqual(words(.path("库/乙.md"), .noAnchor("节")), "“乙.md”里没有标题“节”")
     }
 
     // MARK: - 辅助
@@ -559,7 +559,7 @@ final class LinkCheckTests: XCTestCase {
         Dictionary(report.broken.map { ($0.link.href.removingPercentEncoding ?? $0.link.href, $0.reason) }) { first, _ in first }
     }
 
-    private func backlinks(to target: String, in app: App) async -> Backlinks.Report {
+    private func backlinks(to target: WorkspacePath, in app: App) async -> Backlinks.Report {
         var latest = Backlinks.Report()
         await app.shared.findBacklinks(to: target) { latest = $0 }
         return latest

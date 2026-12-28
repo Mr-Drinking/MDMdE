@@ -13,8 +13,8 @@ final class BackupRecoveryTests: XCTestCase {
         let home: URL
         var root: URL
         let defaults: UserDefaults
-        /// 文稿的逻辑路径，和它在文稿目录里的实际位置。
-        let path: String
+        /// 文稿在列表里的路径，和它在文稿目录里的实际位置。
+        let path: WorkspacePath
         let location: String
         var folder: URL { root.appending(path: "Library/Application Support/Backups") }
         var url: URL { root.appending(path: "Documents").appending(path: location) }
@@ -35,12 +35,12 @@ final class BackupRecoveryTests: XCTestCase {
         }
     }
 
-    private func makeFixture(path: String = "手稿.md", location: String? = nil) throws -> Fixture {
+    private func makeFixture(path: WorkspacePath = "手稿.md", location: String? = nil) throws -> Fixture {
         let name = "mdmde.backup.\(UUID().uuidString)"
         let home = URL.temporaryDirectory.appending(path: name)
         let env = Fixture(
             home: home, root: home.appending(path: UUID().uuidString), defaults: MemoryDefaults(),
-            path: path, location: location ?? path
+            path: path, location: location ?? path.inner
         )
         try FileManager.default.createDirectory(at: env.url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("原文\n".utf8).write(to: env.url)
@@ -358,9 +358,9 @@ extension BackupRecoveryTests {
     func testDraftStaysEditableAfterTheContainerMoves() async throws {
         for (path, location) in [
             ("手稿.md", "手稿.md"), ("斟酌笔记/日记/手稿.md", "斟酌笔记/日记/手稿.md"), ("inbox 2/手稿.md", "inbox/手稿.md"),
-        ] {
+        ] as [(WorkspacePath, String)] {
             for windowComesFirst in [true, false] {
-                let what = "\(path)，\(windowComesFirst ? "窗口先到" : "备份先列好")"
+                let what = "\(path.address)，\(windowComesFirst ? "窗口先到" : "备份先列好")"
                 var env = try makeFixture(path: path, location: location)
                 let (id, tab) = try await stage(env)
                 try env.moveContainer()
@@ -433,8 +433,8 @@ extension BackupRecoveryTests {
         let app = env.launch(securityScope: ledger.system)
         _ = try await app.store.mountExternalFolder(url: folder)
         let first = WindowModel(shared: app)
-        first.openFile("External:资料/稿.md")
-        let old = try XCTUnwrap(first.documentSession(for: "External:资料/稿.md"))
+        first.openFile("External://资料/稿.md")
+        let old = try XCTUnwrap(first.documentSession(for: "External://资料/稿.md"))
         await old.waitForOpening()
         old.applyExternalBatchReplacement("没存的字")
         app.sessions.backUpAll()
@@ -447,7 +447,7 @@ extension BackupRecoveryTests {
         let next = env.launch(securityScope: ledger.system)
         let window = WindowModel(shared: next)
         try await waitUntil { next.sessions.session(id: old.id)?.isLoaded == true }
-        XCTAssertTrue(next.store.isFile("External:资料/稿.md"), "文件夹已经按书签接回来")
+        XCTAssertTrue(next.store.isFile("External://资料/稿.md"), "文件夹已经按书签接回来")
         let doc = try XCTUnwrap(window.tabs.lazy.compactMap { window.existingSession(for: $0) }.first { $0.id == old.id })
         XCTAssertTrue(doc.isDetached)
         XCTAssertEqual(doc.currentText, "没存的字")

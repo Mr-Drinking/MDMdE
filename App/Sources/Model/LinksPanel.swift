@@ -26,7 +26,7 @@ final class LinksPanel {
 
     /// 查一篇里的断链。`tab` 是在哪一页上打开的面板，查那一页；从文件列表里打开的为空，打开着就用编辑器里的字，没打开就读盘。
     /// 还没载入完的等它；打不开的，等它重新打开。正文改了也再查一遍。
-    func checkLinks(in path: String, tab: UUID?, window: WindowModel) async {
+    func checkLinks(in path: WorkspacePath, tab: UUID?, window: WindowModel) async {
         check = .running
         while !Task.isCancelled {
             // 每一遍都重新取：所在的文件夹扫到以后才有会话，出错重开以后也可能换了一个
@@ -50,7 +50,7 @@ final class LinksPanel {
     }
 
     /// 这一篇此刻打开着的会话，哪个窗口的都行。打开、关掉都看得见。
-    private static func openSession(for path: String, in window: WindowModel) -> DocumentSession? {
+    private static func openSession(for path: WorkspacePath, in window: WindowModel) -> DocumentSession? {
         _ = window.sessions.openedSessionRevision
         return window.sessions.existingSession(for: path)
     }
@@ -63,7 +63,7 @@ final class LinksPanel {
         let isOpening: Bool
         var isLoaded = false, isOldPage = false, textRevision = 0
 
-        init(_ path: String, _ session: DocumentSession?, in window: WindowModel) {
+        init(_ path: WorkspacePath, _ session: DocumentSession?, in window: WindowModel) {
             listing = Listing(path, in: window.store)
             self.session = session?.id
             if let session, !session.isClosed {
@@ -81,7 +81,7 @@ final class LinksPanel {
     }
 
     /// 找引用 `target` 的文稿。头一遍找到一点列一点；文件列表换了再找的，找完才换上，不闪。
-    func findReferences(to target: String, in shared: SharedAppStore) async {
+    func findReferences(to target: WorkspacePath, in shared: SharedAppStore) async {
         isSearching = true
         var last: Listing?
         for await listing in Observations({ Listing(target, in: shared.store) }) where listing != last {
@@ -109,7 +109,7 @@ final class LinksPanel {
         let unlisted: [IndexPart: DataStage]
         var isKnown: Bool { stage == .complete || stage == .incomplete }
 
-        init(_ path: String, in store: WorkspaceStore) {
+        init(_ path: WorkspacePath, in store: WorkspaceStore) {
             revision = store.indexRevision
             stage = store.stage(of: store.indexPart(of: path))
             unlisted = store.unlistedStages

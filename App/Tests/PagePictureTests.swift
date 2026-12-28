@@ -174,7 +174,7 @@ final class PagePictureTests: SwipeTestCase {
     /// 关过再开的文稿不认原来的画面，哪怕字数、版本、滚到哪儿都一样：换了一个会话，同一个路径可能已经是另一篇。
     func testAReopenedDocumentDoesNotUseItsOldPicture() async throws {
         let app = try await openInAWindow(.phone), win = app.win
-        let doc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "关过再开")
+        let doc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "关过再开")
         try Data(Self.text("旧的").utf8).write(to: XCTUnwrap(win.store.url(for: doc)))
         try await go(app) { $0.openFile(doc) }
         try await go(app) { $0.openFile(app.docs[0]) }
@@ -432,7 +432,7 @@ final class PagePictureTests: SwipeTestCase {
     /// 上一页这次还没打开过（重开 App 以后）：露出来的是它的字，不是一张白纸；放手就开始打开它，打开以前文字一直盖着，不闪「正在打开…」。
     func testGoingBackToAPageThatWasNeverOpened() async throws {
         let app = try await openInAWindow(.phone, texts: [nil, texts[1]]), win = app.win
-        let doc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "没打开过")
+        let doc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "没打开过")
         try Data(Self.text("旧的").utf8).write(to: XCTUnwrap(win.store.url(for: doc)))
         win.tabs[0].history = TabHistory(entries: [TabHistoryEntry(page: .document(doc)), win.currentTab.currentEntry], currentIndex: 1, fallback: .startPage)
         try await settle(app)

@@ -8,10 +8,10 @@ import Observation
 /// 池只读取工作区的路径映射。文件索引、占位符和下载仍归工作区管理。
 @MainActor
 public protocol SessionWorkspace: AnyObject {
-    func url(for path: String) -> URL?
-    func candidateFileAddress(for path: String) -> URL?
-    func hasPhysicalEntry(at path: String) -> Bool
-    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> String?
+    func url(for path: WorkspacePath) -> URL?
+    func candidateFileAddress(for path: WorkspacePath) -> URL?
+    func hasPhysicalEntry(at path: WorkspacePath) -> Bool
+    func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> WorkspacePath?
 }
 
 /// 删除、移动、改名等文件操作被打开着的文稿挡住。抛出时还没动任何文件。
@@ -20,13 +20,13 @@ public enum FileOperationBlocked: LocalizedError {
     case busy(String)
     /// 文稿关不掉：有改动存不进去，有冲突没处理（哪怕没有改动也算），或者和原件断开了（在别处被删、iCloud 用不了）
     /// 还有没留下的改动（`DocumentSessionCore.hasUnkeptChanges`：另存成副本以后字没再变的不算）。
-    /// 带着挡住的那一篇的逻辑路径（操作的是文件夹时，是里面的那一篇）和原因（`DocumentSessionCore.unsavedCloseReason`）：
+    /// 带着挡住的那一篇在哪（操作的是文件夹时，是里面的那一篇）和原因（`DocumentSessionCore.unsavedCloseReason`）：
     /// 提示按原因各说一句，提示框上能直接打开它（修复重构计划 3E-6 第 2 件）。
-    case unsaved(path: String, reason: UnsavedCloseReason, sessionID: SessionID)
+    case unsaved(path: WorkspacePath, reason: UnsavedCloseReason, sessionID: SessionID)
     case changed(String)
 
     /// 挡住这次操作的那篇文稿和原因；不是被文稿挡住的为 nil。
-    public var blockedBy: (path: String, reason: UnsavedCloseReason, sessionID: SessionID)? {
+    public var blockedBy: (path: WorkspacePath, reason: UnsavedCloseReason, sessionID: SessionID)? {
         guard case .unsaved(let path, let reason, let id) = self else { return nil }
         return (path, reason, id)
     }
@@ -38,7 +38,7 @@ public enum FileOperationBlocked: LocalizedError {
         case .changed(let name):
             "“\(name)”的位置已改变，请刷新文件列表后再试。"
         case .unsaved(let path, let reason, _):
-            Self.unsavedMessage(name: WorkspacePath.name(of: path), reason: reason)
+            Self.unsavedMessage(name: path.name, reason: reason)
         }
     }
 
@@ -64,7 +64,7 @@ public enum FileOperationBlocked: LocalizedError {
 @Observable
 open class SessionPool<Session: DocumentSessionCore> {
     @ObservationIgnored private var sessions: [SessionID: Session] = [:]
-    @ObservationIgnored private var sessionIDByPath: [PathIdentity: SessionID] = [:]
+    @ObservationIgnored private var sessionIDByPath: [WorkspacePath: SessionID] = [:]
     @ObservationIgnored private var snapshots: PathRecords<SavedViewportSnapshot>
     /// 单独设过显不显示行号的文稿。没和原件断开的会话，它的`showsLineNumbers`总和这里记的一样。
     private var lineNumbers: PathRecords<Bool>
@@ -81,24 +81,20 @@ open class SessionPool<Session: DocumentSessionCore> {
     public let backups: SessionBackups?
     public let fileChanges: FileChangeChannel
     @ObservationIgnored private var fileChangeSubscription: UUID?
-    @ObservationIgnored public var backupOrigin: ((String, URL) -> BackupOrigin?)?
+    @ObservationIgnored public var backupOrigin: ((WorkspacePath, URL) -> BackupOrigin?)?
     @ObservationIgnored public var backupTabIDs: ((SessionID) -> [UUID])?
-    @ObservationIgnored public var isCloudUnavailableForSession: ((String) -> Bool)?
-    @ObservationIgnored public var isWorkspaceInaccessible: ((String) -> Bool)?
-    private let persist: ([String: SavedViewportSnapshot]) -> Void
-    private let persistLineNumbers: ([String: Bool]) -> Void
-
-    private static func pathKey(_ path: String) -> PathIdentity {
-        PathIdentity(path, caseSensitive: true)
-    }
+    @ObservationIgnored public var isCloudUnavailableForSession: ((WorkspacePath) -> Bool)?
+    @ObservationIgnored public var isWorkspaceInaccessible: ((WorkspacePath) -> Bool)?
+    private let persist: ([WorkspacePath: SavedViewportSnapshot]) -> Void
+    private let persistLineNumbers: ([WorkspacePath: Bool]) -> Void
 
     public init(
         workspace: (any SessionWorkspace)? = nil, files: any SessionFileSystem,
-        backups: SessionBackups? = nil, snapshots: [String: SavedViewportSnapshot] = [:],
-        lineNumbers: [String: Bool] = [:],
+        backups: SessionBackups? = nil, snapshots: [WorkspacePath: SavedViewportSnapshot] = [:],
+        lineNumbers: [WorkspacePath: Bool] = [:],
         fileChanges: FileChangeChannel = FileChangeChannel(),
-        persist: @escaping ([String: SavedViewportSnapshot]) -> Void = { _ in },
-        persistLineNumbers: @escaping ([String: Bool]) -> Void = { _ in }
+        persist: @escaping ([WorkspacePath: SavedViewportSnapshot]) -> Void = { _ in },
+        persistLineNumbers: @escaping ([WorkspacePath: Bool]) -> Void = { _ in }
     ) {
         self.backups = backups
         self.fileChanges = fileChanges
@@ -126,7 +122,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         // 先清理同一批次里的内部删除（例如同名替换时被盖掉的目标），再迁移改名/移动的快照，避免新快照被误清。
         for event in batch.changes where event.operationID != nil && event.kind == .deleted {
             if batch.internalRewrites[event.path] == nil {
-                forgetRecords { WorkspacePathMigration.matches($0, prefix: event.path) }
+                forgetRecords { $0.isSameOrDescendant(of: event.path) }
             }
         }
         if !batch.internalRewrites.isEmpty {
@@ -135,13 +131,11 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
         if !batch.caseOrNFCRenames.isEmpty {
             for (oldPath, newPath) in batch.caseOrNFCRenames.sorted(by: { $0.key < $1.key }) {
-                let oldKey = Self.pathKey(oldPath)
-                let newKey = Self.pathKey(newPath)
-                if let id = sessionIDByPath[oldKey], let session = sessions[id], !session.isClosed, !session.isDetached, !session.isFrozen {
+                if let id = sessionIDByPath[oldPath], let session = sessions[id], !session.isClosed, !session.isDetached, !session.isFrozen {
                     guard !session.backing.isWriteLockedPermanently,
-                          sessionIDByPath[newKey] == nil || sessionIDByPath[newKey] == id else { continue }
-                    sessionIDByPath.removeValue(forKey: oldKey)
-                    sessionIDByPath[newKey] = id
+                          sessionIDByPath[newPath] == nil || sessionIDByPath[newPath] == id else { continue }
+                    sessionIDByPath.removeValue(forKey: oldPath)
+                    sessionIDByPath[newPath] = id
                     session.refreshPathSpelling(newPath)
                     closedSessionRevision += 1
                 }
@@ -155,11 +149,11 @@ open class SessionPool<Session: DocumentSessionCore> {
             if event.operationID != nil { continue }
             switch event.kind {
             case .added:
-                if let id = sessionIDByPath[Self.pathKey(event.path)] { sessions[id]?.retryRemovalCheck() }
+                if let id = sessionIDByPath[event.path] { sessions[id]?.retryRemovalCheck() }
             case .updated:
                 if let sourceID = event.sourceSessionID, let session = sessions[sourceID], !session.isClosed, !session.isDetached, !session.isFrozen {
                     session.scheduleExternalModificationCheck(force: event.forceDiskCheck)
-                } else if let id = sessionIDByPath[Self.pathKey(event.path)], let session = sessions[id],
+                } else if let id = sessionIDByPath[event.path], let session = sessions[id],
                           !session.isClosed, !session.isDetached, !session.isFrozen {
                     session.scheduleExternalModificationCheck(force: event.forceDiskCheck)
                 }
@@ -168,10 +162,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                     session.detach(.deletedRemotely, movedToURL: event.movedToURL)
                 } else {
                     for session in sessions.values where !session.isClosed && !session.isDetached && !session.isFrozen {
-                        let affected = event.isDirectory
-                            ? PathIdentity.matches(session.logicalPath, prefix: event.path, caseSensitive: true)
-                            : PathIdentity(session.logicalPath, caseSensitive: true) == Self.pathKey(event.path)
-                        if affected {
+                        if event.isDirectory ? session.logicalPath.isSameOrDescendant(of: event.path) : session.logicalPath == event.path {
                             session.scheduleExternalAbsenceVerification()
                         }
                     }
@@ -204,14 +195,14 @@ open class SessionPool<Session: DocumentSessionCore> {
         return sessions[id]
     }
 
-    public func existingSession(for path: String) -> Session? {
+    public func existingSession(for path: WorkspacePath) -> Session? {
         matches(path).first
     }
 
     /// 打开只借出一个仍连接原件的会话；外部移动不跟随，不再按新旧双地址匹配。
-    private func matches(_ path: String, underPrefix: Bool = false, fileURL: URL? = nil) -> [Session] {
+    private func matches(_ path: WorkspacePath, underPrefix: Bool = false, fileURL: URL? = nil) -> [Session] {
         _ = closedSessionRevision
-        let indexed = sessionIDByPath[Self.pathKey(path)].flatMap { sessions[$0] }
+        let indexed = sessionIDByPath[path].flatMap { sessions[$0] }
         let url = fileURL ?? store?.url(for: path)
         if !underPrefix {
             guard let indexed, !indexed.isClosed, !indexed.isDetached, !indexed.isFrozen else { return [] }
@@ -219,7 +210,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             return [indexed]
         }
         return sessions.values.filter { session in
-            guard WorkspacePathMigration.matches(session.logicalPath, prefix: path) else { return false }
+            guard session.logicalPath.isSameOrDescendant(of: path) else { return false }
             // 有未保留的字仍须先补救。已经另存的旧页不能因为新原件改名、删除而被关掉。
             if session.detachment == .deletedRemotely, !session.hasUnkeptChanges,
                store?.hasPhysicalEntry(at: session.logicalPath) == true { return false }
@@ -227,26 +218,25 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
     }
 
-    public func allSessionPaths() -> [String] {
+    public func allSessionPaths() -> [WorkspacePath] {
         sessions.values.map(\.logicalPath)
     }
 
     private func unbind(_ session: DocumentSessionCore) {
-        let key = Self.pathKey(session.logicalPath)
-        guard sessionIDByPath[key] == session.id else { return }
-        sessionIDByPath.removeValue(forKey: key)
+        guard sessionIDByPath[session.logicalPath] == session.id else { return }
+        sessionIDByPath.removeValue(forKey: session.logicalPath)
         closedSessionRevision += 1
     }
 
     /// 查找、借用或登记在同一次主线程调用中完成。工厂只在确实要新建时执行。
-    public func obtain(path: String, fileURL: URL, reuse: (Session) -> Void, create: () -> Session) -> Session? {
+    public func obtain(path: WorkspacePath, fileURL: URL, reuse: (Session) -> Void, create: () -> Session) -> Session? {
         guard !isBusy(path) else { return nil }
         // 物理地址先变、主线程通知后到。只核对同一名称的呈现者，避免在新名下借出第二个写入者。
-        if let indexed = sessionIDByPath[Self.pathKey(path)].flatMap({ sessions[$0] }) {
+        if let indexed = sessionIDByPath[path].flatMap({ sessions[$0] }) {
             indexed.reconcilePresentation()
         } else {
             for session in Array(sessions.values) where !session.isClosed && !session.isDetached && !session.isFrozen
-                && PathIdentity.equals(path, session.logicalPath) {
+                && path.folded == session.logicalPath.folded {
                 session.reconcilePresentation()
             }
         }
@@ -256,8 +246,8 @@ open class SessionPool<Session: DocumentSessionCore> {
             return existing
         }
         // 同名槽位仍被另一份活会话或尚未重载完成的冻结会话占用时不能复用或覆盖；已断开/外移的会话已解绑槽位。
-        if sessionIDByPath[Self.pathKey(path)] != nil { return nil }
-        if sessions.values.contains(where: { !$0.isClosed && $0.isFrozen && Self.pathKey($0.logicalPath) == Self.pathKey(path) }) {
+        if sessionIDByPath[path] != nil { return nil }
+        if sessions.values.contains(where: { !$0.isClosed && $0.isFrozen && $0.logicalPath == path }) {
             return nil
         }
         let created = create()
@@ -270,10 +260,10 @@ open class SessionPool<Session: DocumentSessionCore> {
     public func restore(_ draft: SessionBackup, at url: URL?, create: () -> Session) -> Session? {
         guard sessions[draft.id] == nil else { return nil }
         let path = draft.logicalPath
-        let shouldRestoreFrozen = !draft.detached && WorkspacePath.isICloudContainerPath(path) && isICloudFrozen
+        let shouldRestoreFrozen = !draft.detached && path.isInICloud && isICloudFrozen
         let current = url.flatMap { backupOrigin?(path, $0) }
         let attach = !shouldRestoreFrozen && !draft.detached && draft.origin.sameLocation(current)
-            && !isBusy(path) && sessionIDByPath[Self.pathKey(path)] == nil && existingSession(for: path) == nil
+            && !isBusy(path) && sessionIDByPath[path] == nil && existingSession(for: path) == nil
         let created = create()
         guard created.id == draft.id, created.logicalPath == path else { return nil }
         created.pendingRecovery = draft
@@ -287,7 +277,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         return created
     }
 
-    private func register(_ created: Session, path: String) {
+    private func register(_ created: Session, path: WorkspacePath) {
         openedSessionRevision += 1
         created.backups = backups
         created.currentOrigin = { [weak self, weak created] in
@@ -300,13 +290,13 @@ open class SessionPool<Session: DocumentSessionCore> {
         created.onDetach = { [weak self] session in self?.unbind(session) }
         created.onWillUnbindPath = { [weak self] session in self?.unbind(session) }
         created.onSpellingChange = { [weak self, weak created] newPath in
-            guard let self, let created, sessionIDByPath[Self.pathKey(created.logicalPath)] == id,
-                  sessionIDByPath[Self.pathKey(newPath)] == nil || sessionIDByPath[Self.pathKey(newPath)] == id
+            guard let self, let created, sessionIDByPath[created.logicalPath] == id,
+                  sessionIDByPath[newPath] == nil || sessionIDByPath[newPath] == id
             else { return false }
-            if !created.logicalPath.utf8.elementsEqual(newPath.utf8) {
+            if !created.logicalPath.isSpelledLike(newPath) {
                 fileChanges.publish(FileChangeBatch(caseOrNFCRenames: [created.logicalPath: newPath]))
             }
-            return sessionIDByPath[Self.pathKey(newPath)] == id
+            return sessionIDByPath[newPath] == id
         }
         created.onFileChange = { [weak self] event in
             self?.fileChanges.publish(FileChangeBatch(changes: [event]))
@@ -319,7 +309,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             self?.isWorkspaceInaccessible?(targetPath) ?? false
         }
         sessions[created.id] = created
-        if !created.isDetached && !created.isFrozen { sessionIDByPath[Self.pathKey(path)] = created.id }
+        if !created.isDetached && !created.isFrozen { sessionIDByPath[path] = created.id }
         touchSessionOrder(created.id)
         created.showsLineNumbers = lineNumbers[path]
         created.startOpening(snapshot: snapshots[path])
@@ -332,36 +322,34 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 外部文件夹换了名字（改名后重选、重新授权、前面的移除后顺移），里面的会话跟着换。可能一批互相顶替：
     /// 先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
     /// 和原件断开的旧页也跟着换：留着旧名字，那个名字以后归了别的文件夹，旧页就会显示成别人的文稿。它们只换名字，不占槽。
-    public func migrateActiveSessions(using mappings: [String: String]) {
-        let next: (Session) -> String? = { WorkspacePathMigration.rewritten($0.logicalPath, using: mappings) }
+    public func migrateActiveSessions(using mappings: [WorkspacePath: WorkspacePath]) {
+        let next: (Session) -> WorkspacePath? = { $0.logicalPath.rewritten(using: mappings) }
         // 移动通知可能已经到了还没处理。先处理，才分得清哪些已经移走、不能占新名字的槽
         for session in sessions.values where !session.isClosed && next(session) != nil { session.reconcilePresentation() }
         let moves = sessions.values.compactMap { session in next(session).map { (session, $0) } }
             .sorted { $0.0.logicalPath < $1.0.logicalPath }
         // 已经放弃、系统文稿还没关完的也占着槽：一起让开，跟着自己的文件夹走，不然后面的同名文件夹顶上来时会被它挡住
-        let holding = Set(moves.map(\.0).filter { sessionIDByPath[Self.pathKey($0.logicalPath)] == $0.id }.map(\.id))
+        let holding = Set(moves.map(\.0).filter { sessionIDByPath[$0.logicalPath] == $0.id }.map(\.id))
         for (session, _) in moves { unbind(session) }
         for (session, path) in moves where !session.isClosed {
             session.detachIfMoved()
             session.updateLogicalPath(path)
             guard !session.isDetached, !session.isFrozen else { continue }
-            let key = Self.pathKey(path)
             // 只比地址，不要求文件此刻在索引里：盘拔着、等重新授权的照样跟着换名、留着核对，不当成删了
             let target = store?.url(for: path) ?? store?.candidateFileAddress(for: path)
-            guard !session.backing.isWriteLockedPermanently, sessionIDByPath[key] == nil,
+            guard !session.backing.isWriteLockedPermanently, sessionIDByPath[path] == nil,
                   target.map(session.matchesFile) ?? true else {
                 // 没打开成功过的页放掉会话，按新地址重新打开；留着的话，它认着旧地址，点「重试」也没有反应
                 if session.closeIfNeverOpened() { removeClosedSession(session) } else { session.detachAfterFolderRename(expecting: target) }
                 continue
             }
-            sessionIDByPath[key] = session.id
+            sessionIDByPath[path] = session.id
             // 索引里没有的核对一次，真删了的由它断开
             if store?.url(for: path) == nil { session.scheduleExternalAbsenceVerification() }
         }
         for (session, path) in moves where session.isClosed && sessions[session.id] === session {
             session.followClosedPath(path)
-            let key = Self.pathKey(path)
-            if holding.contains(session.id), sessionIDByPath[key] == nil { sessionIDByPath[key] = session.id }
+            if holding.contains(session.id), sessionIDByPath[path] == nil { sessionIDByPath[path] = session.id }
         }
         if !moves.isEmpty { closedSessionRevision += 1 }
     }
@@ -380,7 +368,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     public func snapshotAllAndPersist() {
-        for session in sessions.values where session.isLoaded && sessionIDByPath[Self.pathKey(session.logicalPath)] == session.id {
+        for session in sessions.values where session.isLoaded && sessionIDByPath[session.logicalPath] == session.id {
             snapshots[session.logicalPath] = session.viewportSnapshot()
         }
         saveSnapshots()
@@ -397,7 +385,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     /// 按路径记着的都去掉：看到哪儿、显不显示行号。
-    public func forgetRecords(matching isGone: (String) -> Bool) {
+    public func forgetRecords(matching isGone: (WorkspacePath) -> Bool) {
         if snapshots.remove(where: isGone) { saveSnapshots() }
         guard lineNumbers.remove(where: isGone) else { return }
         saveLineNumbers()
@@ -405,13 +393,13 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     /// 这一篇单独设的显不显示行号；没设过为 nil。还没有会话时也答得出，菜单可能先于会话求值。
-    public func showsLineNumbers(for path: String) -> Bool? { lineNumbers[path] }
+    public func showsLineNumbers(for path: WorkspacePath) -> Bool? { lineNumbers[path] }
 
     /// 这一篇显不显示行号，它开着的窗口一起变，以后再打开也是这样。
     public func setShowsLineNumbers(_ shows: Bool, for session: Session) {
         session.showsLineNumbers = shows
         // 和原件断开的旧页只改它自己：这个路径现在可能是另一篇的。冻结的还占着路径，照记
-        guard session.isFrozen || sessionIDByPath[Self.pathKey(session.logicalPath)] == session.id else { return }
+        guard session.isFrozen || sessionIDByPath[session.logicalPath] == session.id else { return }
         lineNumbers[session.logicalPath] = shows
         saveLineNumbers()
     }
@@ -419,14 +407,14 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 共享与拷贝都要覆盖子文稿。之前的保存可能已取过旧快照，等待后再补存一次。
     /// 和原件断开了、没有没留下的改动的会话（改动已经另存成副本，或者本来就没有改动）不管：原件上没有要存的，
     /// 也不挡这次拷贝、共享（修复重构计划 3E-6 补）。
-    public func flushSaves(under prefix: String) async throws {
+    public func flushSaves(under folder: WorkspacePath) async throws {
         func matchingSessions() throws -> [Session] {
-            if isBusy(prefix, includingAncestors: true) { throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix)) }
-            return try matches(prefix, underPrefix: true).filter { session in
+            if isBusy(folder, includingAncestors: true) { throw FileOperationBlocked.busy(folder.name) }
+            return try matches(folder, underPrefix: true).filter { session in
                 if session.isDetached || session.isFrozen { return session.hasUnkeptChanges }
                 if session.isPendingExternalMoveDetach { return session.hasUnkeptChanges }
                 guard let url = store?.url(for: session.logicalPath), session.matchesFile(at: url) else {
-                    throw FileOperationBlocked.changed(WorkspacePath.name(of: session.logicalPath))
+                    throw FileOperationBlocked.changed(session.logicalPath.name)
                 }
                 return true
             }
@@ -435,15 +423,15 @@ open class SessionPool<Session: DocumentSessionCore> {
         for _ in 0..<2 {
             for session in try matchingSessions() {
                 if session.isClosed {
-                    if isBusy(prefix, includingAncestors: true) {
-                        throw FileOperationBlocked.busy(WorkspacePath.name(of: session.logicalPath))
+                    if isBusy(folder, includingAncestors: true) {
+                        throw FileOperationBlocked.busy(session.logicalPath.name)
                     }
                     continue
                 }
                 guard !session.hasExternalConflict, await session.flushSaveIfNeeded() else {
                     if session.isClosed {
-                        if isBusy(prefix, includingAncestors: true) {
-                            throw FileOperationBlocked.busy(WorkspacePath.name(of: session.logicalPath))
+                        if isBusy(folder, includingAncestors: true) {
+                            throw FileOperationBlocked.busy(session.logicalPath.name)
                         }
                         continue
                     }
@@ -458,7 +446,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                 throw FileOperationBlocked.unsaved(path: dirty.logicalPath, reason: dirty.unsavedCloseReason, sessionID: dirty.id)
             }
         }
-        throw FileOperationBlocked.busy(WorkspacePath.name(of: prefix))
+        throw FileOperationBlocked.busy(folder.name)
     }
 
     /// 回前台、重扫后巡检所有会话。只排进各篇自己的队列，发起方不等：一篇停在协调上，不能拖住重扫、下拉刷新和iCloud状态处理。
@@ -474,7 +462,7 @@ open class SessionPool<Session: DocumentSessionCore> {
 
     /// 同时锁逻辑路径和物理地址，后者即使索引尚未扫描也能挡下。会话再次移动时追加当前地址。
     private struct FileOperationProtection {
-        let paths: Set<String>
+        let paths: Set<WorkspacePath>
         var addresses: Set<URL>
         let ids: Set<SessionID>
     }
@@ -526,7 +514,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         var unreferencedCleanIDs: [SessionID] = []
         for session in Array(sessions.values) {
             guard !session.isClosed, !session.isDetached else { continue }
-            let isICloud = WorkspacePath.isICloudContainerPath(session.logicalPath)
+            let isICloud = session.logicalPath.isInICloud
                 || oldRoot.map {
                     files.isSameOrDescendant(session.originalURL, of: $0)
                         || files.isSameOrDescendant(session.fileURL, of: $0)
@@ -650,9 +638,9 @@ open class SessionPool<Session: DocumentSessionCore> {
             switch outcome {
             case .resumedDirty, .alreadySaved, .reloadedClean, .enteredConflict:
                 guard sessions[session.id] === session, !session.isClosed, !session.isDetached, !session.isFrozen else { continue }
-                let key = Self.pathKey(session.logicalPath)
-                if sessionIDByPath[key] == nil || sessionIDByPath[key] == session.id {
-                    sessionIDByPath[key] = session.id
+                let path = session.logicalPath
+                if sessionIDByPath[path] == nil || sessionIDByPath[path] == session.id {
+                    sessionIDByPath[path] = session.id
                     closedSessionRevision += 1
                 } else {
                     session.detach(.deletedRemotely)
@@ -711,23 +699,22 @@ open class SessionPool<Session: DocumentSessionCore> {
         return outcomes
     }
 
-    public func isBusy(_ path: String, includingAncestors: Bool = false, allowingFrozenICloud: Bool = false) -> Bool {
+    public func isBusy(_ path: WorkspacePath, includingAncestors: Bool = false, allowingFrozenICloud: Bool = false) -> Bool {
         // 明确放弃在主线程当场核准。等旧UIDocument真正关闭前，既不借出它也不新开同址原件。
         _ = closedSessionRevision
         let target = store?.candidateFileAddress(for: path)
-        if let id = sessionIDByPath[Self.pathKey(path)], sessions[id]?.isClosed == true { return true }
+        if let id = sessionIDByPath[path], sessions[id]?.isClosed == true { return true }
         if includingAncestors, hasClosingBoundSession(matching: path, target: target) { return true }
         let blockICloud = isICloudColdStartConnecting || activeFrozenReload != nil || (isICloudFrozen && !allowingFrozenICloud)
         if blockICloud {
-            if WorkspacePath.isICloudContainerPath(path) { return true }
+            if path.isInICloud { return true }
             if let frozenICloudRoot, let target,
                files.isSameOrDescendant(target, of: frozenICloudRoot) { return true }
         }
         guard !fileOperations.isEmpty else { return false }
         return fileOperations.values.contains { operation in
             if operation.paths.contains(where: {
-                WorkspacePathMigration.matches(path, prefix: $0)
-                    || (includingAncestors && WorkspacePathMigration.matches($0, prefix: path))
+                path.isSameOrDescendant(of: $0) || (includingAncestors && $0.isSameOrDescendant(of: path))
             }) { return true }
             guard let target else { return false }
             let addresses = operation.addresses.union(operation.ids.compactMap { sessions[$0].flatMap { ($0.isDetached || $0.isFrozen) ? nil : $0.fileURL } })
@@ -738,14 +725,12 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
     }
 
-    private func hasClosingBoundSession(matching path: String, target: URL?) -> Bool {
-        sessionIDByPath.contains { boundKey, id in
+    private func hasClosingBoundSession(matching path: WorkspacePath, target: URL?) -> Bool {
+        sessionIDByPath.values.contains { id in
             guard let session = sessions[id], session.isClosed else { return false }
             let boundPath = session.logicalPath
-            if WorkspacePathMigration.matches(boundPath, prefix: path)
-                || WorkspacePathMigration.matches(path, prefix: boundPath) { return true }
+            if boundPath.isSameOrDescendant(of: path) || path.isSameOrDescendant(of: boundPath) { return true }
             guard let target, !session.isDetached else { return false }
-            _ = boundKey
             return files.isSameOrDescendant(session.fileURL, of: target)
                 || files.isSameOrDescendant(target, of: session.fileURL)
         }
@@ -753,7 +738,7 @@ open class SessionPool<Session: DocumentSessionCore> {
 
     /// 先存好关掉受影响的文稿。已打开的会话、要操作的位置与文稿的实际地址一直保护到事务返回。
     public func withClosedDocuments<T>(
-        at paths: [String],
+        at paths: [WorkspacePath],
         allowingFrozenICloud: Bool = false,
         perform: @MainActor () async throws -> T
     ) async throws -> T {
@@ -769,7 +754,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             if let target = store?.existingLogicalPath(forFileURL: session.fileURL, incoming: false) { protected.insert(target) }
         }
         if let busy = protected.first(where: { isBusy($0, includingAncestors: true, allowingFrozenICloud: allowingFrozenICloud) }) {
-            throw FileOperationBlocked.busy(WorkspacePath.name(of: busy))
+            throw FileOperationBlocked.busy(busy.name)
         }
         let operation = UUID()
         fileOperations[operation] = FileOperationProtection(paths: protected, addresses: addresses, ids: affected)
@@ -782,11 +767,11 @@ open class SessionPool<Session: DocumentSessionCore> {
         try Task.checkCancellation()
         // 等的时候外部文件夹可能换了名字，同一个名字已经是别的文件夹的：不能做到它头上
         for (path, address) in requested where !Self.isSameAddress(address, store?.candidateFileAddress(for: path)) {
-            throw FileOperationBlocked.changed(WorkspacePath.name(of: path))
+            throw FileOperationBlocked.changed(path.name)
         }
         // 等待期间如又有文稿搬进，不能在它仍打开时执行操作。
         if let path = paths.first(where: { !matches($0, underPrefix: true).isEmpty }) {
-            throw FileOperationBlocked.busy(WorkspacePath.name(of: path))
+            throw FileOperationBlocked.busy(path.name)
         }
         return try await perform()
     }
@@ -815,7 +800,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                 removeClosedSession(session)
                 continue
             }
-            if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
+            if session.isLoaded, sessionIDByPath[session.logicalPath] == id {
                 snapshots[session.logicalPath] = session.viewportSnapshot()
             }
             if #available(macOS 15, iOS 18, *) {
@@ -862,7 +847,7 @@ open class SessionPool<Session: DocumentSessionCore> {
         guard sessions[id] === session else { return false }
         return session.beginClosingWithoutSaving(decision) {
             willClose()
-            if sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
+            if sessionIDByPath[session.logicalPath] == id {
                 snapshots[session.logicalPath] = nil
             }
             session.retireBackup(through: session.mutationRevision)
@@ -910,7 +895,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             guard let self else { return false }
             return borrowMarks[id] == mark && isStillUnused(id)
         }
-        if session.isLoaded, sessionIDByPath[Self.pathKey(session.logicalPath)] == id {
+        if session.isLoaded, sessionIDByPath[session.logicalPath] == id {
             snapshots[session.logicalPath] = session.viewportSnapshot()
         }
         if session.isDetached || session.isFrozen {

@@ -79,7 +79,7 @@ extension WindowModel {
 
     /// 在大纲里长按 `title`，点「删除章节」（`all`：及其子章节），再在确认框里点「删除」。没有问的返回 false。
     @discardableResult
-    func deleteInOutline(_ title: String, all: Bool = false, in path: String, beforeConfirming: () -> Void = {}) async -> Bool {
+    func deleteInOutline(_ title: String, all: Bool = false, in path: WorkspacePath, beforeConfirming: () -> Void = {}) async -> Bool {
         guard let text = openText(of: path) else { return false }
         let headings = OutlineScanner.headings(in: text)
         guard let index = headings.firstIndex(where: { $0.title == title }) else { return false }
@@ -110,8 +110,8 @@ extension WindowModel {
     }
 
     /// 不经确认框，直接从列表里移除。
-    func removeWorkspace(named name: String) {
-        removeWorkspace(store.workspace(named: name)?.id, named: name)
+    func removeWorkspace(at path: WorkspacePath) {
+        removeWorkspace(store.workspace(at: path)?.id, at: path)
     }
 
     /// 按队列里第一个上面的按钮，和系统提示框按下去时做的一样。没有这个按钮返回 false。

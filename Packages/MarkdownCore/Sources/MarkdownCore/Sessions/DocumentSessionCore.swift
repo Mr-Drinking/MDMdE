@@ -14,40 +14,35 @@ open class DocumentSessionCore {
     public private(set) var files: any SessionFileSystem
     public let clock: any SessionClock
     public let onFilesChanged: () -> Void
-    nonisolated public static let markdownExtensions = WorkspacePath.markdownExtensions
-
-    nonisolated public static func isMarkdownFile(_ path: String) -> Bool { WorkspacePath.isMarkdownFile(path) }
 
     public let id: SessionID
-    public private(set) var logicalPath: String
+    public private(set) var logicalPath: WorkspacePath
     public private(set) var isMarkdown: Bool
 
     public var fileURL: URL { backing.fileURL }
 
     /// 更新仅大小写或 NFC/NFD 写法变化后的显示路径（不断开、不重建预览）。
-    public func refreshPathSpelling(_ newPath: String) {
-        guard !isClosed, !newPath.utf8.elementsEqual(logicalPath.utf8) else { return }
+    public func refreshPathSpelling(_ newPath: WorkspacePath) {
+        guard !isClosed, !newPath.isSpelledLike(logicalPath) else { return }
         logicalPath = newPath
-        let markdown = Self.isMarkdownFile(newPath)
-        isMarkdown = markdown
-        backing.isMarkdown = markdown
+        isMarkdown = newPath.isMarkdown
+        backing.isMarkdown = newPath.isMarkdown
         backupOrigin = currentOrigin?()
         backUpNow()
     }
 
-    /// 供应用内重编号外挂工作区时迁移逻辑路径。
-    public func updateLogicalPath(_ newPath: String) {
+    /// 所在的外部文件夹在列表里换了名字，跟着换。
+    public func updateLogicalPath(_ newPath: WorkspacePath) {
         logicalPath = newPath
-        let markdown = Self.isMarkdownFile(newPath)
-        isMarkdown = markdown
-        backing.isMarkdown = markdown
+        isMarkdown = newPath.isMarkdown
+        backing.isMarkdown = newPath.isMarkdown
         // 断开的旧页只换名字：原址上后来可能是别人的文件，备份记着的原件不能重取。
         if !isDetached { backupOrigin = currentOrigin?() }
         backUpNow()
     }
 
     /// 已经核准关闭、系统文稿还没关完的：只换名字，不再写备份。
-    func followClosedPath(_ newPath: String) { logicalPath = newPath }
+    func followClosedPath(_ newPath: WorkspacePath) { logicalPath = newPath }
 
     /// 这个会话打开的是不是 `url` 那个文件（会话池用：同一个逻辑路径后来指向了别的原件时，旧会话不能借出去）。
     public func matchesFile(at url: URL) -> Bool {
@@ -618,7 +613,7 @@ open class DocumentSessionCore {
     @ObservationIgnored private var removalGeneration: UInt64 = 0
     /// 旧稿的相对链接、预览与备份不能随呈现者的物理地址漂移。
     @ObservationIgnored public private(set) var originalURL: URL
-    @ObservationIgnored var onSpellingChange: ((String) -> Bool)?
+    @ObservationIgnored var onSpellingChange: ((WorkspacePath) -> Bool)?
     @ObservationIgnored private var pendingMovedToURL: URL?
     /// 所在的外部文件夹换名字时断开的，照新名字算它应该移去了哪。只是推断，等移动通知证实（`handlePresentedMove`）。
     @ObservationIgnored private var expectedMove: URL?
@@ -628,7 +623,7 @@ open class DocumentSessionCore {
     /// 统一文件变化通道出口（由会话池接入；独立使用会话时为空，直接落到本会话处理）。
     @ObservationIgnored var onFileChange: ((FileChange) -> Void)?
     @ObservationIgnored var isCloudUnavailableForSession: (() -> Bool)?
-    @ObservationIgnored var isWorkspaceInaccessible: ((String) -> Bool)?
+    @ObservationIgnored var isWorkspaceInaccessible: ((WorkspacePath) -> Bool)?
     public var lastSaveError: String? {
         get { state.saveError }
         set { state.saveError = newValue }
@@ -652,7 +647,7 @@ open class DocumentSessionCore {
     }
     public init(
         id: SessionID = SessionID(),
-        logicalPath: String,
+        logicalPath: WorkspacePath,
         document: any SessionDocument,
         files: any SessionFileSystem,
         clock: any SessionClock = SystemSessionClock(),
@@ -660,7 +655,7 @@ open class DocumentSessionCore {
     ) {
         self.id = id
         self.logicalPath = logicalPath
-        self.isMarkdown = Self.isMarkdownFile(logicalPath)
+        self.isMarkdown = logicalPath.isMarkdown
         self.backing = document
         self.originalURL = document.fileURL
         self.files = files
@@ -952,7 +947,7 @@ open class DocumentSessionCore {
 
         if !backing.isWriteLockedPermanently, state.pendingMoveSequence == nil {
             // 回收时呈现者地址可能指向隐藏文件。只有回到正文地址才允许再存。
-            if (WorkspacePath.isICloudContainerPath(logicalPath) || files.isPlaceholder(at: originalURL)),
+            if logicalPath.isInICloud || files.isPlaceholder(at: originalURL),
                PathIdentity.equalsDiskURL(newURL, ICloudPlaceholder.placeholderURL(forRealURL: originalURL)) {
                 beginRemovalCheck()
                 requestCloudUpdate()
@@ -974,17 +969,7 @@ open class DocumentSessionCore {
 
     /// 仅大小写或NFC/NFD写法变化：先让池按原ID核准新槽位，一次改完索引、快照和窗口。新槽位已有另一篇时绝不覆盖，返回false。
     private func adoptSpelling(of newURL: URL) -> Bool {
-        let parent = WorkspacePath.parent(of: logicalPath)
-        let name = newURL.lastPathComponent
-        let updatedPath: String
-        if !parent.isEmpty {
-            updatedPath = "\(parent)/\(name)"
-        } else if WorkspacePath.isICloudContainerPath(logicalPath) {
-            updatedPath = WorkspacePath.iCloudLogicalRoot(forFolderName: name)
-        } else {
-            updatedPath = WorkspacePath.isExternalScopePath(logicalPath)
-                ? WorkspacePath.externalLogicalRoot(forFolderName: name) : name
-        }
+        let updatedPath = logicalPath.container.appending(newURL.lastPathComponent)
         guard onSpellingChange?(updatedPath) != false else { return false }
         originalURL = newURL
         moveAccess(to: newURL)
@@ -1178,7 +1163,7 @@ open class DocumentSessionCore {
                 refreshConflictState()
             }
         } else {
-            state.load = .failed("无法打开文稿：\(WorkspacePath.name(of: logicalPath))", download: false)
+            state.load = .failed("无法打开文稿：\(logicalPath.name)", download: false)
         }
     }
 
@@ -1501,7 +1486,7 @@ open class DocumentSessionCore {
     private func reportSaveError() {
         backUpNow()
         guard lastSaveError == nil else { return }
-        let message = "无法保存“\(WorkspacePath.name(of: logicalPath))”，请检查磁盘空间或权限。"
+        let message = "无法保存“\(logicalPath.name)”，请检查磁盘空间或权限。"
         lastSaveError = message
         notifySaveError(message)
     }

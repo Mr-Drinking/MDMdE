@@ -27,7 +27,7 @@ final class SessionTimingTests: XCTestCase {
         }()
 
         func open(_ name: String, cloud: Bool = false, text: String = "原文\n") async throws -> DocumentSessionCore {
-            let path = (cloud ? "iCloud:" : "") + name + ".md"
+            let path: WorkspacePath = cloud ? "iCloud://\(name).md" : "\(name).md"
             let url = URL(fileURLWithPath: (cloud ? "/cloud/" : "/local/") + name + ".md")
             files.install(text, at: url)
             let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
@@ -49,14 +49,14 @@ final class SessionTimingTests: XCTestCase {
         var currentAccount = accountA
         var generation = UUID()
         w.pool.backupOrigin = { path, url in
-            let cloud = WorkspacePath.isICloudContainerPath(path)
+            let cloud = path.isInICloud
             return BackupOrigin(url: url, fileID: url.path, account: cloud ? currentAccount : nil, generation: cloud ? generation : nil)
         }
         let a = try await w.open("甲", cloud: true)
         let b = try await w.open("乙", cloud: true)
         let local = try await w.open("本地")
         local.applyExternalBatchReplacement("本地的输入")
-        for draft in [a, b] { draft.applyExternalBatchReplacement(draft.logicalPath) }
+        for draft in [a, b] { draft.applyExternalBatchReplacement(draft.logicalPath.address) }
 
         let frozen = w.pool.freezeICloudSessions(
             generation: 1,
@@ -77,7 +77,7 @@ final class SessionTimingTests: XCTestCase {
         for draft in [a, b] {
             let backup = try XCTUnwrap(w.disk.drafts[draft.id])
             XCTAssertFalse(backup.detached)
-            XCTAssertEqual(backup.text, draft.logicalPath)
+            XCTAssertEqual(backup.text, draft.logicalPath.address)
             XCTAssertEqual(w.files.text(at: draft.originalURL), "原文\n")
             XCTAssertTrue(w.pool.session(id: draft.id) === draft)
             XCTAssertTrue(draft.isFrozen && draft.hasUnkeptChanges)
@@ -101,7 +101,7 @@ final class SessionTimingTests: XCTestCase {
             let backup = try XCTUnwrap(w.disk.drafts[draft.id])
             let reopened = try await SessionBackupTests.Device().restart(backup, at: draft.originalURL)
             XCTAssertTrue(reopened.isDetached)
-            XCTAssertEqual(reopened.currentText, draft.logicalPath)
+            XCTAssertEqual(reopened.currentText, draft.logicalPath.address)
         }
     }
 
@@ -446,7 +446,7 @@ extension SessionTimingTests {
             XCTAssertEqual(blocked.blockedBy?.reason, .conflict(hasLocalChanges: false))
         }
         // 新目录与新文件不受旧会话牵制
-        for path in ["新目录", "新目录/乙.md"] {
+        for path: WorkspacePath in ["新目录", "新目录/乙.md"] {
             var entered = false
             try await w.pool.withClosedDocuments(at: [path]) { entered = true }
             XCTAssertTrue(entered, "外部移动不跟随，\(path)不应被旧会话锁住")

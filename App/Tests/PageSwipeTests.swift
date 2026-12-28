@@ -79,7 +79,7 @@ final class PageSwipeTests: SwipeTestCase {
     /// 上一页、退到起始页、前进都一样。
     func testTheAddressChangesTheMomentTheFingerLifts() async throws {
         let app = try await openInAWindow(.phone), win = app.win
-        func go(back: Bool, to expected: String?, line: UInt = #line) async throws {
+        func go(back: Bool, to expected: WorkspacePath?, line: UInt = #line) async throws {
             let old = win.currentDocument, sign: CGFloat = back ? 1 : -1
             for (distance, velocity, turns) in [(CGFloat(300), CGFloat(-900), false), (60, 900, true)] {
                 app.hand.onBegan(back ? .content : .rightEdge)
@@ -320,7 +320,7 @@ final class PageSwipeTests: SwipeTestCase {
     func testSwitchingTabsWhileThePageIsTurningLeavesTheOtherTabAlone() async throws {
         for isDirty in [false, true] {
             let app = try await openInAWindow(.wide), win = app.win, swiped = win.selectedID
-            let other = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "旁边")
+            let other = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "旁边")
             win.openFile(other, inNewTab: true)
             win.presentSettings()
             let beside = win.selectedID, page = win.currentPage

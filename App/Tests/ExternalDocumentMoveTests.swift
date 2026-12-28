@@ -99,7 +99,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await waitUntil { session.isDetached }
         await store.rescanAllWorkspacesAsync()
 
-        let newPath = "\(folder)/切换新名.md"
+        let newPath: WorkspacePath = "\(folder)/切换新名.md"
         win.openFile(newPath, display: .preview, inNewTab: true)
         let previewTabID = win.selectedID
         XCTAssertNotEqual(previewTabID, oldTabID)
@@ -125,7 +125,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         try await waitUntil { session.isDetached }
         await store.rescanAllWorkspacesAsync()
 
-        let newPath = "\(folder)/干净新名.md"
+        let newPath: WorkspacePath = "\(folder)/干净新名.md"
         win.openMovedDocument(from: tabID, sessionID: session.id)
         try await waitUntil { win.currentDocument == newPath && shared.sessions.session(id: session.id) == nil }
         XCTAssertEqual(win.tabs.count, 1)
@@ -290,7 +290,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         XCTAssertTrue(shared.isFavorite(oldFav))
 
         win.rename(path: doc, to: "内部新名.md")
-        let renamed = "\(folder)/内部新名.md"
+        let renamed: WorkspacePath = "\(folder)/内部新名.md"
         try await waitUntil { win.currentDocument == renamed && shared.isFavorite(renamed) }
         XCTAssertFalse(session.isDetached)
         XCTAssertFalse(shared.isFavorite(oldFav))
@@ -352,7 +352,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let from = try await store.createFolder(in: folder, named: "旧")
         let to = try await store.createFolder(in: folder, named: "新")
         let path = try await store.createDocument(in: from, named: "甲")
-        let next = "\(to)/乙.md"
+        let next: WorkspacePath = "\(to)/乙.md"
         let before = try XCTUnwrap(store.url(for: path))
         let after = try XCTUnwrap(store.url(for: to)).appending(path: "乙.md")
         win.openFile(path)
@@ -488,7 +488,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
         let incoming = try await loadedSession(path, in: second)
         XCTAssertNotEqual(incoming.id, original.id)
         second.rename(path: path, to: "新名字.md")
-        let renamed = "\(folder)/新名字.md"
+        let renamed: WorkspacePath = "\(folder)/新名字.md"
         try await waitUntil { second.currentDocument == renamed || second.pendingErrorAlert != nil }
         XCTAssertNil(second.pendingErrorAlert)
         XCTAssertEqual(first.currentDocument, path)
@@ -540,7 +540,7 @@ final class ExternalDocumentMoveTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     private func letEditorReportEdits() async {
         await withCheckedContinuation { continuation in
@@ -735,13 +735,13 @@ extension ExternalDocumentMoveTests {
     func testSpellingChangeUpdatesTabAndRecentBytes() async throws {
         let app = try makeTwoWindowApp()
         let path = try await app.store.createDocument(in: folder, named: "café")
-        let alt = path.decomposedStringWithCanonicalMapping
+        let alt = path.container.appending(path.name.decomposedStringWithCanonicalMapping)
         app.first.openFile(path, display: .preview)
         let session = try await loadedSession(path, in: app.first)
         app.shared.noteRecent(path)
         app.shared.fileChanges.publish(.init(caseOrNFCRenames: [path: alt]))
-        XCTAssertEqual(Array(try XCTUnwrap(app.first.currentDocument).utf8), Array(alt.utf8))
-        XCTAssertEqual(Array(try XCTUnwrap(app.shared.recent.first).utf8), Array(alt.utf8))
+        XCTAssertTrue(try XCTUnwrap(app.first.currentDocument).isSpelledLike(alt))
+        XCTAssertTrue(try XCTUnwrap(app.shared.recent.first).isSpelledLike(alt))
         XCTAssertEqual(app.first.existingSession(for: app.first.currentTab)?.id, session.id)
         await session.discardAndCloseDocument()
     }
@@ -864,7 +864,7 @@ extension ExternalDocumentMoveTests {
         app.first.openFile(path)
         let session = try await loadedSession(path, in: app.first)
         let destination = session.fileURL.deletingLastPathComponent().appending(path: "落点.md")
-        let target = "\(folder)/落点.md"
+        let target: WorkspacePath = "\(folder)/落点.md"
         try FileManager.default.moveItem(at: session.fileURL, to: destination)
         session.document.presentedItemDidMove(to: destination)
         XCTAssertTrue(session.document.isWriteLockedPermanently)
@@ -945,8 +945,8 @@ extension ExternalDocumentMoveTests {
         try Data("另一篇。\n".utf8).write(to: renamedURL)
         try await waitUntil { session.isDetached }
         await store.rescanAllWorkspacesAsync()
-        let renamed = "\(folder)/甲改名.md"
-        let moved = "\(subfolder)/甲改名.md"
+        let renamed: WorkspacePath = "\(folder)/甲改名.md"
+        let moved: WorkspacePath = "\(subfolder)/甲改名.md"
 
         XCTAssertTrue(store.isFile(renamed) && store.isFile(moved))
         XCTAssertEqual(session.logicalPath, doc, "不跟随，留在原路径")
@@ -1004,8 +1004,8 @@ extension ExternalDocumentMoveTests {
         let tab = win.selectedID
         appendTextWithoutKeyboard("移动前输入。", to: draft, in: win)
         await letEditorReportEdits()
-        let middle = "\(folder)/中间.md"
-        let final = "\(folder)/终点.md"
+        let middle: WorkspacePath = "\(folder)/中间.md"
+        let final: WorkspacePath = "\(folder)/终点.md"
         let movedURL = draft.fileURL.deletingLastPathComponent().appending(path: "中间.md")
         try await coordinatedMove(draft.fileURL, to: movedURL)
         try await waitUntil { draft.isDetached }
@@ -1030,7 +1030,7 @@ extension ExternalDocumentMoveTests {
     func testMovedAndThenReallyGoneStaysOnTheOldPages() async throws {
         let app = try makeTwoWindowApp()
         let (store, first) = (app.store, app.first)
-        var docs: [(path: String, session: DocumentSession, originalURL: URL, renamedURL: URL, text: String)] = []
+        var docs: [(path: WorkspacePath, session: DocumentSession, originalURL: URL, renamedURL: URL, text: String)] = []
         for (index, name) in ["乙", "丙", "丁"].enumerated() {
             let path = try await store.createDocument(in: folder, named: name)
             let url = try XCTUnwrap(store.url(for: path))
@@ -1061,7 +1061,7 @@ extension ExternalDocumentMoveTests {
 
         XCTAssertEqual(first.tabs.map(\.documentPath), docs.map(\.path), "标签页都留在原页")
         for doc in docs {
-            let name = WorkspacePath.name(of: doc.path)
+            let name = doc.path.name
             XCTAssertEqual(doc.session.detachment, .deletedRemotely, "\(name)和原件断开")
             XCTAssertEqual(doc.session.logicalPath, doc.path, "\(name)没有迁走")
             XCTAssertTrue(first.documentSession(for: doc.path) === doc.session, "\(name)留着给用户另存或放弃")
@@ -1135,7 +1135,7 @@ extension ExternalDocumentMoveTests {
         XCTAssertEqual(session.logicalPath, doc)
         try await waitUntil { session.isDetached }
         await store.rescanAllWorkspacesAsync()
-        let moved = "\(subfolder)/甲改名.md"
+        let moved: WorkspacePath = "\(subfolder)/甲改名.md"
 
         XCTAssertEqual(session.movedToURL?.standardizedFileURL, movedURL.standardizedFileURL, "横幅指向最后的位置")
         XCTAssertEqual(first.movedLocationPath(for: session), moved)
@@ -1210,7 +1210,7 @@ extension ExternalDocumentMoveTests {
         try await waitUntil { session.isDetached }
         await sampler.value
         await store.rescanAllWorkspacesAsync()
-        let renamed = "\(folder)/甲改名.md"
+        let renamed: WorkspacePath = "\(folder)/甲改名.md"
         XCTAssertFalse(samples.isEmpty)
         XCTAssertTrue(samples.allSatisfy { $0 }, "改名到断开之间，两个窗口一直取到原会话")
         XCTAssertEqual(first.currentDocument, doc)
@@ -1259,8 +1259,8 @@ extension ExternalDocumentMoveTests {
         try await coordinatedMove(bingURL, to: bingURL.deletingLastPathComponent().appending(path: "丙改名.md"))
         try await waitUntil { jiaSession.isDetached && bingSession.isDetached }
         await store.rescanAllWorkspacesAsync()
-        let jiaMoved = "\(folder)/甲改名.md"
-        let bingMoved = "\(folder)/丙改名.md"
+        let jiaMoved: WorkspacePath = "\(folder)/甲改名.md"
+        let bingMoved: WorkspacePath = "\(folder)/丙改名.md"
         XCTAssertTrue(store.isFile(jiaMoved) && store.isFile(bingMoved) && store.isFile(yi))
 
         second.openFile(yi)
@@ -1342,7 +1342,7 @@ extension ExternalDocumentMoveTests {
         try FileManager.default.moveItem(at: originalURL, to: renamedURL)
         session.document.presentedItemDidMove(to: renamedURL)
         await store.rescanAllWorkspacesAsync()
-        let renamed = "\(folder)/甲改名.md"
+        let renamed: WorkspacePath = "\(folder)/甲改名.md"
         XCTAssertTrue(store.isFile(renamed))
         XCTAssertFalse(store.isFile(doc))
         XCTAssertTrue(first.documentSession(for: doc, tabID: oldTab) === session, "旧页照样取到原会话")
@@ -1404,7 +1404,7 @@ extension ExternalDocumentMoveTests {
         let directory = draft.fileURL.deletingLastPathComponent()
         let middleURL = directory.appending(path: "中间.md")
         let finalURL = directory.appending(path: "终点.md")
-        let middle = "\(folder)/中间.md"
+        let middle: WorkspacePath = "\(folder)/中间.md"
         try await coordinatedMove(draft.fileURL, to: middleURL)
         try await waitUntil { draft.isDetached }
         await store.rescanAllWorkspacesAsync()
@@ -1528,7 +1528,7 @@ extension ExternalDocumentMoveTests {
         try await coordinatedMove(originalURL, to: renamedURL)
         try await waitUntil { session.isDetached }
         await store.rescanAllWorkspacesAsync()
-        let renamed = "\(folder)/甲改名.md"
+        let renamed: WorkspacePath = "\(folder)/甲改名.md"
         XCTAssertTrue(store.isFile(renamed))
 
         first.openFile(renamed)
@@ -1566,7 +1566,7 @@ extension ExternalDocumentMoveTests {
         try await coordinatedMove(originalURL, to: movedURL)
         try await waitUntil { session.isDetached }
         await store.rescanAllWorkspacesAsync()
-        let moved = "\(subfolder)/甲.md"
+        let moved: WorkspacePath = "\(subfolder)/甲.md"
 
         second.openFile(moved)
         XCTAssertEqual(second.currentDocument, moved)

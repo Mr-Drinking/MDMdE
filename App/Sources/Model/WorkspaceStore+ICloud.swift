@@ -118,7 +118,7 @@ extension WorkspaceStore {
 
     /// 合并磁盘扫描、实时元数据查询与活跃下载任务得出的完整可用性（普通本地文件直接 O(1) 返回 `.localCurrent`）。
     /// 文件夹给的是它下面各级文件的汇总。
-    func availability(for logicalPath: String) -> ICloudItemAvailability {
+    func availability(for logicalPath: WorkspacePath) -> ICloudItemAvailability {
         if isFolder(logicalPath) {
             return iCloudItems.folderAvailability(for: logicalPath)
         }
@@ -126,76 +126,67 @@ extension WorkspaceStore {
     }
 
     /// 同上，已经知道是文件的时候用，省掉一次「是不是文件夹」。
-    func fileAvailability(for logicalPath: String) -> ICloudItemAvailability {
+    func fileAvailability(for logicalPath: WorkspacePath) -> ICloudItemAvailability {
         iCloudItems.fileAvailability(for: logicalPath)
     }
 
     /// 合并磁盘扫描、实时元数据与活跃下载得出的展示状态（支持文件与文件夹，O(1) 查询）。
-    func syncStatus(for logicalPath: String) -> ICloudItemSyncStatus {
+    func syncStatus(for logicalPath: WorkspacePath) -> ICloudItemSyncStatus {
         availability(for: logicalPath).syncStatus
     }
 
     /// 该文件或文件夹是否支持长按「立即下载」（含未下载、云端有更新、上次下载出错或文件夹含未下载子项）。
-    func canRequestDownload(for logicalPath: String) -> Bool {
+    func canRequestDownload(for logicalPath: WorkspacePath) -> Bool {
         availability(for: logicalPath).canRequestDownload
     }
 
     /// 若文件正在下载且系统上报了有效进度（0...1），返回进度值；否则返回 nil。
-    func downloadProgress(for logicalPath: String) -> Double? {
+    func downloadProgress(for logicalPath: WorkspacePath) -> Double? {
         guard !isFolder(logicalPath) else { return nil }
         return fileAvailability(for: logicalPath).downloadProgress
     }
 
     /// 若文件在磁盘上仍是 `.文件名.icloud` 占位符，返回该占位符 URL；否则返回 nil。
-    func placeholderURL(for logicalPath: String) -> URL? {
+    func placeholderURL(for logicalPath: WorkspacePath) -> URL? {
         iCloudItems.placeholderURL(for: logicalPath)
     }
 
     /// 磁盘上实际存在的 URL（未下载占位符文件优先返回 `.icloud` 占位符 URL，供直接删除等操作）。
-    func diskURL(for logicalPath: String) -> URL? {
+    func diskURL(for logicalPath: WorkspacePath) -> URL? {
         iCloudItems.placeholderURL(for: logicalPath) ?? urlByLogicalPath[logicalPath]
     }
 
     /// 该文件当前是否仅存在于云端（含正在下载中或上次下载出错但仍缺本地内容的 dataless / `.icloud` 文件）。
-    func isCloudOnlyFile(_ logicalPath: String) -> Bool {
+    func isCloudOnlyFile(_ logicalPath: WorkspacePath) -> Bool {
         guard !isFolder(logicalPath) else { return false }
         if iCloudItems.placeholderURL(for: logicalPath) != nil { return true }
         return fileAvailability(for: logicalPath).isMissingLocalContent
     }
 
-    /// 判断路径是否位于专属 iCloud 工作区。
-    func isInICloudWorkspace(_ logicalPath: String) -> Bool {
-        if WorkspacePath.isICloudContainerPath(logicalPath) { return true }
-        let wsName = WorkspacePath.workspace(of: logicalPath)
-        return workspace(named: wsName)?.isICloud == true
-    }
-
     /// iCloud 处于整块冻结态时，保留并灰显历史 iCloud 路径（不清空最近项目、个人收藏和标签页）。
-    func isFrozenICloudPath(_ logicalPath: String) -> Bool {
-        isICloudFrozen && WorkspacePath.isICloudContainerPath(logicalPath)
+    func isFrozenICloudPath(_ logicalPath: WorkspacePath) -> Bool {
+        isICloudFrozen && logicalPath.isInICloud
     }
 
     /// 判断新建或导入目的地是否指向专属 iCloud 容器。
     func isICloudDestination(_ destination: CreateItemDestination) -> Bool {
         switch destination {
         case .iCloudDocumentsRoot, .iCloudBuiltIn: true
-        case .folder(let path): isInICloudWorkspace(path)
+        case .folder(let path): path.isInICloud
         case .appDocumentsRoot, .builtIn: false
         }
     }
 
-    /// 重载冻结的 iCloud 会话时，在已恢复的容器目录里解析该逻辑路径对应的真实文件状态：
+    /// 重载冻结的 iCloud 会话时，在已恢复的容器目录里看这一篇的真实文件状态：
     /// 区分已就位、确认缺失、占位符下载失败/暂不可读与代次过期，下载经 `inFlightDownloads` 随代次取消。
     func resolveReloadTarget(
-        for logicalPath: String,
+        for logicalPath: WorkspacePath,
         in iCloudDocs: URL,
         expectedGeneration: UUID
     ) async -> DocumentSessionCore.FrozenReloadTarget {
         guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
-        guard WorkspacePath.isICloudContainerPath(logicalPath) else { return .confirmedMissing }
-        let relative = WorkspacePath.stripScopePrefix(logicalPath)
-        guard !relative.isEmpty else { return .confirmedMissing }
-        let candidate = iCloudDocs.appending(path: relative)
+        guard logicalPath.isInICloud, !logicalPath.names.isEmpty else { return .confirmedMissing }
+        let candidate = iCloudDocs.appending(path: logicalPath.inner)
         let fm = FileManager.default
         var isDir: ObjCBool = false
         if fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {
@@ -259,21 +250,21 @@ extension WorkspaceStore {
         return .confirmedMissing
     }
 
-    /// 专属 iCloud 容器当前平铺根工作区的名称映射表（供跨设备同步个人收藏；根散文件由 `ICloudFavoriteCodec` 直接按 `iCloud:<文件名>` 编解码）。
+    /// 专属 iCloud 容器里的各个根文件夹在列表里叫什么、在容器里叫什么（供跨设备同步个人收藏，`ICloudFavoriteCodec`）。
     func iCloudRootMappings() -> [ICloudRootMapping] {
         workspaces.compactMap { ws in
             guard ws.origin == .iCloudDocumentsFolder, let url = ws.rootURL else { return nil }
-            return ICloudRootMapping(workspaceName: ws.name, relativeRoot: url.lastPathComponent)
+            return ICloudRootMapping(root: ws.path, folderName: url.lastPathComponent)
         }
     }
 
     // MARK: - 批量下载
 
     /// 返回指定路径（文件或文件夹）下所有可发起「立即下载」的文件列表。
-    func downloadableFiles(under path: String) -> [String] {
+    func downloadableFiles(under path: WorkspacePath) -> [WorkspacePath] {
         if isFolder(path) {
             return files.filter { child in
-                guard PathIdentity.isStrictDescendant(child, of: path) else { return false }
+                guard child.isDescendant(of: path) else { return false }
                 let avail = fileAvailability(for: child)
                 return avail.canRequestDownload || avail.isMissingLocalContent
             }.sorted()
@@ -287,7 +278,7 @@ extension WorkspaceStore {
 
     /// 供「立即下载」菜单项调用：支持单个文件或整个文件夹有限并发下载未下载与有更新的子项，全部完成后统一重扫一次。
     @discardableResult
-    func downloadICloudItems(under path: String) async throws -> Int {
+    func downloadICloudItems(under path: WorkspacePath) async throws -> Int {
         let targets = downloadableFiles(under: path)
         guard !targets.isEmpty else { return 0 }
         try await downloadPathsConcurrently(targets, waitForCurrent: true)
@@ -296,9 +287,9 @@ extension WorkspaceStore {
     }
 
     /// 若 `path` 是文件夹且内部含未下载的云端文件，先按需并发下载到位（防止移动/拷贝文件夹把 `.icloud` 占位符当隐藏文件带走）。
-    func ensureSubtreeDownloaded(under path: String) async throws {
+    func ensureSubtreeDownloaded(under path: WorkspacePath) async throws {
         if isFolder(path) {
-            let cloudDescendants = files.filter { PathIdentity.isStrictDescendant($0, of: path) && isCloudOnlyFile($0) }.sorted()
+            let cloudDescendants = files.filter { $0.isDescendant(of: path) && isCloudOnlyFile($0) }.sorted()
             guard !cloudDescendants.isEmpty else { return }
             try await downloadPathsConcurrently(cloudDescendants, waitForCurrent: false)
             await rescan(touching: [.iCloud])
@@ -307,7 +298,7 @@ extension WorkspaceStore {
         }
     }
 
-    private func downloadPathsConcurrently(_ paths: [String], waitForCurrent: Bool, maxConcurrency: Int = 4) async throws {
+    private func downloadPathsConcurrently(_ paths: [WorkspacePath], waitForCurrent: Bool, maxConcurrency: Int = 4) async throws {
         let store = self
         try await withThrowingTaskGroup(of: Void.self) { group in
             var nextIndex = 0

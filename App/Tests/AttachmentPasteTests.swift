@@ -349,7 +349,7 @@ final class AttachmentPasteTests: XCTestCase {
 
     @MainActor
     private final class App {
-        let root: URL, folder: URL, path: String
+        let root: URL, folder: URL, path: WorkspacePath
         let shared: SharedAppStore, win: WindowModel, session: DocumentSession, editor: EditorViewController, window: UIWindow
         var textView: EditorTextView { editor.textView }
 

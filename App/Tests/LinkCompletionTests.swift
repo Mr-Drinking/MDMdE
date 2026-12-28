@@ -10,7 +10,7 @@ import XCTest
 /// 这里看的是：字怎么进来都认，触屏、屏幕键盘、实体键盘都选得了，气泡摆得对、该收的时候收，列的是真的文件和标题。
 @MainActor
 final class LinkCompletionTests: XCTestCase {
-    private static let children = ["库/docs", "库/README.md", "库/release-notes.md", "库/读书笔记.md", "库/会议-笔记.md"]
+    private static let children: [WorkspacePath] = ["库/docs", "库/README.md", "库/release-notes.md", "库/读书笔记.md", "库/会议-笔记.md"]
     private static let all = ["docs", "README.md", "release-notes.md", "读书笔记.md", "会议-笔记.md"]
 
     /// 屏幕上的编辑器。候选写死：文稿在「库」里，`docs` 里只有 guide.md；标题由用例一批批给。
@@ -460,7 +460,7 @@ final class LinkCompletionTests: XCTestCase {
         let shown = try await show("[甲](|)")
         defer { shown.close() }
         // 是文件还是标题，对这里都一样
-        func batch(_ titles: [String]) throws -> [LinkCompletion.Item] {
+        func batch(_ titles: [WorkspacePath]) throws -> [LinkCompletion.Item] {
             LinkCompletion.items(for: titles, folders: [], at: try XCTUnwrap(LinkCompletion.place(in: "[甲](#)", caret: 5)), in: "库/稿.md")
         }
         shown.view.insertText("/")
@@ -524,7 +524,7 @@ final class LinkCompletionTests: XCTestCase {
         let app = makeApp(env)
         let session = try await loadedSession("斟酌笔记/稿.md", in: app.window), other = try await loadedSession("斟酌笔记/第2章.md", in: app.window)
         // 和文件列表一样的先后
-        let own = app.shared.store.children(of: "斟酌笔记").map { ($0 as NSString).lastPathComponent }
+        let own = app.shared.store.children(of: "斟酌笔记").map(\.name)
         let withParent = try await listed("./", in: session, app.shared), inFolder = Array(withParent.dropFirst())
         XCTAssertEqual(withParent.first, "..（本地工作区） ../", "旁边还有一个根文件夹")
         XCTAssertEqual(inFolder.map { String($0.split(separator: " ").dropLast().joined(separator: " ")) }, own)
@@ -587,7 +587,7 @@ final class LinkCompletionTests: XCTestCase {
         let folder = try makeFolder(env, "Cloud/斟酌笔记", ["稿.md": "# 稿\n"])
         try Data().write(to: folder.appending(path: ".乙.md.icloud"))
         let app = makeApp(env, cloud: env.root.appending(path: "Cloud", directoryHint: .isDirectory), gate: gate)
-        let session = try await loadedSession("iCloud:斟酌笔记/稿.md", in: app.window)
+        let session = try await loadedSession("iCloud://斟酌笔记/稿.md", in: app.window)
         let files = try await listed("./", in: session, app.shared), headings = try await listed("乙.md#", in: session, app.shared)
         let everywhere = try await listed("##", in: session, app.shared)
         XCTAssertEqual(Set(files), ["稿.md 稿.md", "乙.md 乙.md"])

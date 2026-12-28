@@ -19,17 +19,25 @@ nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, 
     var id: Self { self }
 
     /// 文件面板里这一节的标题：本地工作区、iCloud工作区、我的iPhone（iPad 上为我的iPad）。拼法在
-    /// `MarkdownCore.WorkspaceDisplayScope.sectionTitle`，挂整个「我的iPhone」时那一行的名字也用它。
+    /// `MarkdownCore.WorkspaceScope.sectionTitle`，挂整个「我的iPhone」时那一行的名字也用它。
     func sectionTitle(localDeviceName: String) -> String {
-        displayScope.sectionTitle(localDeviceName: localDeviceName)
+        scope.sectionTitle(localDeviceName: localDeviceName)
     }
 
-    /// 路径写全时用哪个开头：`Local://`、`iCloud://` 或 `External://`。
-    var displayScope: WorkspaceDisplayScope {
+    /// 这一节里的路径在哪一处。
+    var scope: WorkspaceScope {
         switch self {
-        case .workspace: return .workspace
-        case .iCloud: return .iCloud
-        case .external: return .external
+        case .workspace: .local
+        case .iCloud: .iCloud
+        case .external: .external
+        }
+    }
+
+    init(_ scope: WorkspaceScope) {
+        self = switch scope {
+        case .local: .workspace
+        case .iCloud: .iCloud
+        case .external: .external
         }
     }
 }
@@ -113,7 +121,8 @@ nonisolated enum WorkspaceOrigin: Equatable, Hashable, Sendable {
 
 nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable {
     let id: UUID
-    var name: String
+    /// 这个根文件夹在哪。里面的路径都从它往下接。
+    var path: WorkspacePath
     var section: WorkspaceSection
     var rootURL: URL?
     let origin: WorkspaceOrigin
@@ -126,8 +135,8 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     /// 先照上次的名字列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
     var externalStage: DataStage = .complete
 
-    /// 界面展示名称：自动剥除内部 `iCloud:` / `External:` 作用域前缀。
-    var displayName: String { WorkspacePath.name(of: name) }
+    /// 在列表里的名字。
+    var displayName: String { path.name }
     var isICloud: Bool { section == .iCloud }
     var isBuiltIn: Bool { origin == .builtIn }
     var isExternalBookmark: Bool { origin == .externalBookmark }
@@ -147,19 +156,19 @@ enum MoveConflictPolicy: Equatable, Sendable {
 
 struct MoveConflict: Identifiable, Equatable, Sendable {
     let id = UUID()
-    let sourcePath: String
-    let destinationFolder: String
-    let existingPath: String
+    let sourcePath: WorkspacePath
+    let destinationFolder: WorkspacePath
+    let existingPath: WorkspacePath
     /// 提问时见到的磁盘项。回答前换过原件或无法核实身份时不能沿用这次同意。
     var existingIdentity: ImportDiskIdentity? = nil
 }
 
 struct MoveResult: Sendable {
-    var mapping: [String: String]
+    var mapping: [WorkspacePath: WorkspacePath]
     var conflicts: [MoveConflict]
-    var replacedPaths: [String]
+    var replacedPaths: [WorkspacePath]
 
-    func mapPaths(_ transform: (String) -> String) -> MoveResult {
+    func mapPaths(_ transform: (WorkspacePath) -> WorkspacePath) -> MoveResult {
         MoveResult(
             mapping: Dictionary(mapping.map { (transform($0.key), transform($0.value)) }) { first, _ in first },
             conflicts: conflicts.map {
@@ -182,17 +191,17 @@ nonisolated struct PartialFileOperationError<Completed: Sendable>: LocalizedErro
 }
 
 struct DeleteResult: Sendable {
-    var deletedPaths: [String]
-    var needsPermanentConfirmation: [String]
+    var deletedPaths: [WorkspacePath]
+    var needsPermanentConfirmation: [WorkspacePath]
 
-    func mapPaths(_ transform: (String) -> String) -> DeleteResult {
+    func mapPaths(_ transform: (WorkspacePath) -> WorkspacePath) -> DeleteResult {
         DeleteResult(deletedPaths: deletedPaths.map(transform), needsPermanentConfirmation: needsPermanentConfirmation.map(transform))
     }
 }
 
 /// 某一刻各外部文件夹在列表里叫什么（`WorkspaceStore.folderNames`）。
 nonisolated struct FolderNames: Equatable, Sendable {
-    var ids: [String: UUID] = [:]
+    var ids: [WorkspacePath: UUID] = [:]
 }
 
 /// 安全作用域和书签的四个系统调用。正式运行用 `live`；测试里换成记账的：系统的开始、结束访问从外面数不出来，

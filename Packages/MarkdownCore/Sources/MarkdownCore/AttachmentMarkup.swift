@@ -63,8 +63,8 @@ public enum AttachmentMarkup {
         return (base, ext)
     }
 
-    /// 文件名里不能有「/」「:」、控制符和换行（组合表情里的零宽连接符这类格式字符留着）；
-    /// 去掉开头的「.」（文件面板不显示点开头的文件）和首尾空白。
+    /// 系统给的名字里「/」多半是磁盘上的「:」，都换成「-」，链接里不用编码；去掉控制符和换行（组合表情里的零宽连接符这类格式字符留着）、
+    /// 开头的「.」（文件面板不显示点开头的文件）和首尾空白。
     static func sanitized(_ raw: String) -> String {
         var scalars = String.UnicodeScalarView()
         for scalar in raw.unicodeScalars {

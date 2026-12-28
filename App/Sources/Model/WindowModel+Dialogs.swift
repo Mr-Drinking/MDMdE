@@ -88,7 +88,7 @@ enum WindowDialog: Identifiable {
     /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
     /// - 出错的提示：说的是已经发生的事。「打开文稿」认会话，点的时候已经关掉了就说明；
     /// - 移除外部文件夹认ID，不认路径，在`isStale`里看。
-    fileprivate func asksAbout(_ isAffected: (String) -> Bool) -> Bool {
+    fileprivate func asksAbout(_ isAffected: (WorkspacePath) -> Bool) -> Bool {
         switch self {
         case .unsavedClose(let request):
             isAffected(request.path) || request.destination.map { isAffected($0.path) } == true
@@ -104,7 +104,7 @@ enum WindowDialog: Identifiable {
     }
 
     /// 重新载入、转UTF-8、从大纲里删掉一节说的那一篇，删掉以后也没有对象了。
-    fileprivate func concernsDocument(_ isGone: (String) -> Bool) -> Bool {
+    fileprivate func concernsDocument(_ isGone: (WorkspacePath) -> Bool) -> Bool {
         switch self {
         case .conflictReload(let request), .utf8Convert(let request): isGone(request.path)
         case .deleteSection(let request): isGone(request.document.path)
@@ -114,20 +114,19 @@ enum WindowDialog: Identifiable {
 
     /// 要往 iCloud 里写的。冻结时撤下；离不开文稿的补救框不撤，字还是提问时的，答了以后按冻结的说法再问一次。
     fileprivate var writesToICloud: Bool {
-        let isICloud = WorkspacePath.isICloudContainerPath
-        return switch self {
-        case .conflictReload(let request), .utf8Convert(let request): isICloud(request.path)
-        case .deleteSection(let request): isICloud(request.document.path)
+        switch self {
+        case .conflictReload(let request), .utf8Convert(let request): request.path.isInICloud
+        case .deleteSection(let request): request.document.path.isInICloud
         case .create(let request): request.targetsICloud
         case .missingLink(let request): request.targetsICloud
         case .fileImporter(let request, _): request.targetsICloud
-        case .rename, .delete, .moveConflict: asksAbout(isICloud)
+        case .rename, .delete, .moveConflict: asksAbout(\.isInICloud)
         case .unsavedClose, .removeWorkspace, .externalURL, .error, .turnOffICloudDrive, .question, .quickLook: false
         }
     }
 
     /// 还问着，名字变了的跟着改。
-    fileprivate mutating func follow(_ rewritten: (String) -> String?) {
+    fileprivate mutating func follow(_ rewritten: (WorkspacePath) -> WorkspacePath?) {
         switch self {
         case .conflictReload(var request):
             if let next = rewritten(request.path) { request.path = next; self = .conflictReload(request) }
@@ -141,7 +140,7 @@ enum WindowDialog: Identifiable {
     }
 
     /// 同名冲突里，原来占着位置的那几项没了或者换了：不再许可替换它们。
-    fileprivate mutating func revokeReplacements(of isAffected: (String) -> Bool) {
+    fileprivate mutating func revokeReplacements(of isAffected: (WorkspacePath) -> Bool) {
         guard case .moveConflict(var request) = self,
               request.replacementIdentities.keys.contains(where: isAffected) else { return }
         request.replacementIdentities = request.replacementIdentities.filter { !isAffected($0.key) }
@@ -277,7 +276,7 @@ extension WindowModel {
         case .deleteSection(let request): request.target(in: sessions) == nil
         // 标题里写着名字，换了名字也作废
         case .removeWorkspace(let request):
-            store.workspaces.first { $0.id == request.workspaceID }?.name != request.name
+            store.workspaces.first { $0.id == request.workspaceID }?.path != request.path
         case .question(let question): !shared.openQuestions.contains(question)
         case .turnOffICloudDrive: !isICloudDriveEnabled
         case .create, .rename, .delete, .moveConflict, .externalURL, .missingLink, .error, .fileImporter, .quickLook: false
@@ -323,7 +322,7 @@ extension WindowModel {
     }
 
     /// 收起问的是这些路径的。`keepsUnsavedClose`：外部删除、移走不关已经打开的页，旧稿的补救框照旧等着。
-    func dismissDialogs(about isAffected: (String) -> Bool, keepsUnsavedClose: Bool = false) {
+    func dismissDialogs(about isAffected: (WorkspacePath) -> Bool, keepsUnsavedClose: Bool = false) {
         guard !dialogs.all.isEmpty else { return }
         dialogs.update { $0.revokeReplacements(of: isAffected) }
         let destinationIsGone = pendingUnsavedClose?.destination.map { isAffected($0.path) } == true
@@ -334,12 +333,12 @@ extension WindowModel {
         if destinationIsGone { showToast("目标文稿已更改或移动，请重新打开") }
     }
 
-    func rewriteDialogs(_ rewritten: (String) -> String?) {
+    func rewriteDialogs(_ rewritten: (WorkspacePath) -> WorkspacePath?) {
         guard !dialogs.all.isEmpty else { return }
         dialogs.update { $0.follow(rewritten) }
     }
 
-    func dismissDocumentDialogs(where isGone: (String) -> Bool) {
+    func dismissDocumentDialogs(where isGone: (WorkspacePath) -> Bool) {
         withdrawDialogs { $0.concernsDocument(isGone) }
     }
 

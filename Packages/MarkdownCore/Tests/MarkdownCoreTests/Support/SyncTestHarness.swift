@@ -178,7 +178,7 @@ final class FakeDevice {
     func launch() {
         switch FavoriteEntryStorage.decode(defaults.data(forKey: Self.entriesKey)) {
         case .absent: entries = []
-        case .entries(let loaded): entries = loaded
+        case .entries(let loaded), .withoutUnknownLocal(let loaded): entries = loaded
         case .unreadable(let recovered):
             entries = recovered
             defaults.set(true, forKey: Self.unreadableKey)
@@ -256,13 +256,13 @@ final class FakeDevice {
     /// 在 App 里改名：`from` 是磁盘上的写法（可能和收藏记的大小写不同）。
     func renameFavorite(from: String, to: String) {
         setEntries(FavoriteEntries.rewriting(
-            entries, mappings: ["iCloud:" + from: "iCloud:" + to], roots: [], account: identity
+            entries, mappings: ["iCloud://\(from)": "iCloud://\(to)"], roots: [], account: identity
         ))
         engine.localStateDidChange()
     }
 
     func deleteFile(_ path: String) {
-        setEntries(FavoriteEntries.removing(under: ["iCloud:" + path], from: entries, roots: []))
+        setEntries(FavoriteEntries.removing(under: ["iCloud://\(path)"], from: entries, roots: []))
         engine.localStateDidChange()
     }
 

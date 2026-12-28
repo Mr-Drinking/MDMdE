@@ -308,7 +308,7 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertNil(WorkspacePath.resolveLink("tel:12345", from: "WS/a.md"))
         XCTAssertEqual(WorkspacePath.resolveLink("sub/b.md?raw=1#top", from: "WS/dir/a.md"), "WS/dir/sub/b.md")
         XCTAssertEqual(WorkspacePath.resolveLink("/root.md", from: "WS/dir/a.md"), "WS/root.md")
-        XCTAssertEqual(WorkspacePath.relative("WS"), "")
+        XCTAssertEqual(("WS" as WorkspacePath).pathInRoot, "")
 
         // 新建文件名扩展名白名单
         XCTAssertEqual(DocumentFileNaming.normalizedNewFileName("版本1.2"), "版本1.2.md")
@@ -344,11 +344,11 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertTrue(safeRelative.contains("href=\"notes/intro.md#top\""))
     }
 
-    func testWorkspaceLinkRejectsPercentEncodedScopeEscapeAndColonSegments() {
-        // 去别处要写全（`iCloud://…`）；内部的写法 `iCloud:`、`External:` 不认，写成 %3A 的也不认
-        XCTAssertNil(WorkspacePath.resolveLink("iCloud%3A日记/秘密.md", from: "草稿.md"))
-        XCTAssertNil(WorkspacePath.resolveLink("External%3A外部/a.md", from: "草稿.md"))
-        XCTAssertNil(WorkspacePath.resolveLink("iCloud%3Afoo.md", from: "斟酌笔记/a.md"))
+    func testWorkspaceLinkCannotReachAnotherPlaceByItsName() {
+        // 去别处要写全（`iCloud://…`）；名字写得再像也还在这一处
+        XCTAssertEqual(WorkspacePath.resolveLink("iCloud%3A日记/秘密.md", from: "草稿.md"), WorkspacePath(.local, ["iCloud:日记", "秘密.md"]))
+        XCTAssertEqual(WorkspacePath.resolveLink("External%3A外部/a.md", from: "草稿.md"), WorkspacePath(.local, ["External:外部", "a.md"]))
+        XCTAssertEqual(WorkspacePath.resolveLink("iCloud%3Afoo.md", from: "斟酌笔记/a.md"), WorkspacePath(.local, ["斟酌笔记", "iCloud:foo.md"]))
 
         // 文件夹不区分大小写判重：已存在 Archive.v1 时不得建议新建 archive.v1，说出真名
         let match = LocalLinkMatch.resolve(
@@ -409,8 +409,8 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(merged.downloadProgress, 0.42)
         XCTAssertFalse(merged.canRequestDownload)
 
-        XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "../secret.md", roots: []))
-        XCTAssertNil(ICloudFavoriteCodec.logicalPath(forCanonicalPath: "a:b/c.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "../secret.md", roots: []))
+        XCTAssertNil(ICloudFavoriteCodec.path(forCanonicalPath: "甲/./乙.md", roots: []))
     }
 
     func testInlineParserLinearPerformanceOnPathologicalInput() {

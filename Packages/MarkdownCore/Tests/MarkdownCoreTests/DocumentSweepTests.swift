@@ -22,7 +22,7 @@ final class DocumentSweepTests: XCTestCase {
                 cancelled.withLock { $0 = true }
                 return nil
             },
-            looking: { path, text in [path + (text ?? "读不出")] }
+            looking: { path, text in [path.inner + (text ?? "读不出")] }
         )
         for await found in results { last = found }
         XCTAssertEqual(Set(last), ["甲开着的", "乙盘上的"])
@@ -31,17 +31,26 @@ final class DocumentSweepTests: XCTestCase {
         XCTAssertTrue(cancelled.withLock { $0 }, "不等了，就别让它还在读")
     }
 
+    /// 几处一起看的，先看本机的，再看 iCloud、外部的，同文件面板：够数就停的时候，不会一篇本机的都没有。
+    func testPlacesAreReadInTheOrderOfTheFilePanel() async {
+        let paths: [WorkspacePath] = ["External://a/1.md", "iCloud://a/1.md", "资料/1.md", "External://a/2.md", "资料/2.md"]
+        var last: [WorkspaceScope] = []
+        let results = DocumentSweep.results(in: paths.map { .init(path: $0, text: nil) }, reading: { _ in "" }, looking: { path, _ in [path.scope] })
+        for await found in results { last = found }
+        XCTAssertEqual(last, [.local, .local, .iCloud, .external, .external])
+    }
+
     /// 取消也停不下来的（盘读到一半没反应，一篇怪文稿算不完），到时限照样不等它。
     func testTimeLimitDoesNotWaitForWorkThatCannotStop() async {
         let stuck = DispatchSemaphore(value: 0)
         let start = ContinuousClock.now
         var last: [String] = []
         let results = DocumentSweep.results(
-            in: ["停不下", "甲"].map { .init(path: $0, text: nil) }, within: .milliseconds(300), reading: { $0 },
+            in: ["停不下", "甲"].map { .init(path: $0, text: nil) }, within: .milliseconds(300), reading: { $0.inner },
             looking: { path, _ in
                 // 占着自己的线程等，不占协作线程池
                 if path == "停不下" { await withCheckedContinuation { done in Thread.detachNewThread { _ = stuck.wait(timeout: .now() + 20); done.resume() } } }
-                return [path]
+                return [path.inner]
             }
         )
         for await found in results { last = found }
@@ -53,43 +62,44 @@ final class DocumentSweepTests: XCTestCase {
     /// 一处（这里是一个外部文件夹）整个不回应，里面有几百篇：等够时限就都当作读不出，不一批一批等下去；别处的照常读到。
     /// 同一处里只有几篇没有回应的，别的照样读到。
     func testPlaceThatDoesNotAnswerIsGivenUpAsAWhole() async {
-        let dead = (0..<400).map { "External:停住的/\($0).md" }, stuck = (0..<DocumentSweep.concurrentReads + 2).map { "库/a\($0).md" }
-        let fine = (0..<60).map { "库/b\($0).md" } + ["iCloud:云.md", "External:好的/甲.md"], started = Mutex(0), start = ContinuousClock.now
+        let dead: [WorkspacePath] = (0..<400).map { "External://停住的/\($0).md" }
+        let stuck: [WorkspacePath] = (0..<DocumentSweep.concurrentReads + 2).map { "库/a\($0).md" }
+        let fine: [WorkspacePath] = (0..<60).map { "库/b\($0).md" } + ["iCloud://云.md", "External://好的/甲.md"], started = Mutex(0), start = ContinuousClock.now
         var last: [String] = []
         let results = DocumentSweep.results(
             in: (dead + stuck + fine).map { .init(path: $0, text: nil) }, patience: .seconds(2),
             reading: { path in
                 if fine.contains(path) { return "有" }
-                if path.hasPrefix("External:停住的") { started.withLock { $0 += 1 } }
+                if path.root == "External://停住的" { started.withLock { $0 += 1 } }
                 // 取消也停不下来的
                 await withCheckedContinuation { done in Thread.detachNewThread { Thread.sleep(forTimeInterval: 8); done.resume() } }
                 return "太晚了"
             },
-            looking: { path, text in [path + (text ?? "没看成")] }
+            looking: { path, text in [path.inner + (text ?? "没看成")] }
         )
         for await found in results { last = found }
-        XCTAssertEqual(Set(last), Set(fine.map { $0 + "有" } + (dead + stuck).map { $0 + "没看成" }))
+        XCTAssertEqual(Set(last), Set(fine.map { $0.inner + "有" } + (dead + stuck).map { $0.inner + "没看成" }))
         XCTAssertLessThan(start.duration(to: .now), .seconds(7))
         XCTAssertLessThan(started.withLock { $0 }, 100, "不回应了还接着往那一处塞")
     }
 
     /// 读得慢、一直有回应的一处：同时只取得到两篇，排在后面的等得比 `patience` 还久，也都读到。
     func testSlowPlaceThatKeepsAnsweringIsReadToTheEnd() async {
-        let lane = OperationQueue(), paths = (0..<24).map { "External:网盘/\($0).md" }
+        let lane = OperationQueue(), paths: [WorkspacePath] = (0..<24).map { "External://网盘/\($0).md" }
         lane.maxConcurrentOperationCount = 2
         var last: [String] = []
         let results = DocumentSweep.results(
             in: paths.map { .init(path: $0, text: nil) }, patience: .milliseconds(600),
             reading: { _ in await withCheckedContinuation { done in lane.addOperation { Thread.sleep(forTimeInterval: 0.2); done.resume(returning: "有") } } },
-            looking: { path, text in [path + (text ?? "没看成")] }
+            looking: { path, text in [path.inner + (text ?? "没看成")] }
         )
         for await found in results { last = found }
-        XCTAssertEqual(Set(last), Set(paths.map { $0 + "有" }))
+        XCTAssertEqual(Set(last), Set(paths.map { $0.inner + "有" }))
     }
 
     /// 一处里有一篇卡住，别的都读到了：只放弃那一篇。同一处里排在很后面的，隔了很久才轮到，照样读。
     func testOneStuckDocumentDoesNotSilenceItsPlace() async {
-        let slow = (0..<24).map { "External:网盘/\($0).md" }, late = (0..<5).map { "库/\($0).md" }
+        let slow: [WorkspacePath] = (0..<24).map { "External://网盘/\($0).md" }, late: [WorkspacePath] = (0..<5).map { "库/\($0).md" }
         var last: [String] = []
         let results = DocumentSweep.results(
             in: (["A/卡住.md", "A/好的.md"] + slow + late).map { .init(path: $0, text: nil) },
@@ -97,13 +107,13 @@ final class DocumentSweepTests: XCTestCase {
             startingWith: { !late.contains($0) }, patience: .milliseconds(800),
             reading: { path in
                 if path == "A/卡住.md" { try? await Task.sleep(for: .seconds(30)) }
-                if path.hasPrefix("External") { try? await Task.sleep(for: .milliseconds(500)) }
+                if path.isExternal { try? await Task.sleep(for: .milliseconds(500)) }
                 return Task.isCancelled ? nil : "有"
             },
-            looking: { path, text in [path + (text ?? "没看成")] }
+            looking: { path, text in [path.inner + (text ?? "没看成")] }
         )
         for await found in results { last = found }
-        XCTAssertEqual(Set(last), Set((["A/好的.md"] + slow + late).map { $0 + "有" } + ["A/卡住.md没看成"]))
+        XCTAssertEqual(Set(last), Set((["A/好的.md"] + slow + late).map { $0.inner + "有" } + ["A/卡住.md没看成"]))
     }
 
     /// App 挂起的时候钟照走，读却停着：那一段不算等过。
@@ -125,7 +135,7 @@ final class DocumentSweepTests: XCTestCase {
             in: ["甲.md", "乙.md"].map { .init(path: $0, text: nil) }, patience: .milliseconds(200), reading: { _ in "有" },
             looking: { path, text in
                 try? await Task.sleep(for: .milliseconds(700))
-                return [path + (text ?? "没看成")]
+                return [path.inner + (text ?? "没看成")]
             }
         )
         for await found in results { last = found }
@@ -136,7 +146,7 @@ final class DocumentSweepTests: XCTestCase {
     func testUnreadableDocumentsAreReported() async {
         var last: [String] = []
         for await found in DocumentSweep.results(in: [.init(path: "坏", text: nil)], reading: { _ in nil }, looking: { path, text in
-            text == nil ? ["\(path)没看成"] : []
+            text == nil ? ["\(path.inner)没看成"] : []
         }) { last = found }
         XCTAssertEqual(last, ["坏没看成"])
     }

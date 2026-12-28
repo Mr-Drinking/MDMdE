@@ -148,7 +148,7 @@ final class LinkAnalyzerTests: XCTestCase {
     func testRawVariationSelectorAfterTheHash() async throws {
         let text = "<p><a href=\"#\u{FE0F}-设置\">设置</a><a href=\"乙.md#\u{FE0F}-设置\">乙</a></p>\n\n## \u{2699}\u{FE0F} 设置\n"
         let result = await analyzer.analysis(of: text)
-        let analysis = try XCTUnwrap(result), files: Set<String> = ["库/甲.md", "库/乙.md"]
+        let analysis = try XCTUnwrap(result), files: Set<WorkspacePath> = ["库/甲.md", "库/乙.md"]
         let report = await LinkCheck.report(on: analysis, of: text, at: "库/甲.md", files: files, folders: ["库"], settings: SettingsMap(), presence: { _ in [:] }, analyses: { _ in ["库/乙.md": analysis] })
         XCTAssertEqual(report, .init())
         XCTAssertEqual(Backlinks.links(to: "库/乙.md", in: analysis, at: "库/甲.md", text: text, files: files, folders: ["库"]).count, 1)
@@ -209,7 +209,7 @@ final class LinkAnalyzerTests: XCTestCase {
         let seed = ProcessInfo.processInfo.environment["MDMDE_LINKS_SEED"].flatMap(UInt64.init) ?? .random(in: 0..<1_000_000)
         var random = SeededGenerator(seed: seed)
         let pieces = [
-            "笔记", "a", "Z9", "é", "が", "_", "-", " ", "(", ")", "&", "'", "#", "%", "[", "]", "！", "·", "🚀", ".",
+            "笔记", "a", "Z9", "é", "が", "_", "-", " ", ":", "(", ")", "&", "'", "#", "%", "[", "]", "！", "·", "🚀", ".",
             "\u{FA19}社", "k\u{2126}", "\u{212B}", "\u{1EC5}", "\u{EA}\u{303}", "e\u{301}",
         ]
         var found = 0
@@ -217,11 +217,11 @@ final class LinkAnalyzerTests: XCTestCase {
             let name = (0..<Int.random(in: 1...6, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined()
             let stem = name.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
             guard !stem.isEmpty else { continue }
-            let (source, folder, heads) = [
-                ("库/稿.md", "库", [""]), ("日记/稿.md", "库", ["../库/", "Local://库/"]), ("日记/稿.md", "iCloud:库", ["iCloud://库/"]),
-                ("iCloud:日记/稿.md", "库", ["Local://库/"]), ("External:别的/稿.md", "External:库", ["External://库/"]),
+            let (source, folder, heads): (WorkspacePath, WorkspacePath, [String]) = [
+                ("库/稿.md", "库", [""]), ("日记/稿.md", "库", ["../库/", "Local://库/"]), ("日记/稿.md", "iCloud://库", ["iCloud://库/"]),
+                ("iCloud://日记/稿.md", "库", ["Local://库/"]), ("External://别的/稿.md", "External://库", ["External://库/"]),
             ].randomElement(using: &random)!
-            let target = "\(folder)/\(stem).md", plainHead = heads.randomElement(using: &random)!
+            let target = folder.appending(stem + ".md"), plainHead = heads.randomElement(using: &random)!
             let head = Bool.random(using: &random) ? plainHead : plainHead.unicodeScalars.map { "&#\($0.value);" }.joined()
             var written = Bool.random(using: &random) ? stem + ".md" : stem
             // 照原样写，全拆开，全拼上，或者一个字一个写法

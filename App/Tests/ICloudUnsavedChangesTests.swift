@@ -88,7 +88,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         let shared = SharedAppStore(store: store, defaults: defaults, iCloudSync: iCloudSync,
                                     backupDirectory: root.appending(path: "Backups"))
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
-        try await waitUntil { files.keys.allSatisfy { store.isFile("iCloud:\($0)") } }
+        try await waitUntil { files.keys.allSatisfy { store.isFile("iCloud://\($0)") } }
         return Device(containerURL: containerURL, containerBox: box, token: token, store: store, iCloudSync: iCloudSync, shared: shared, window: window)
     }
 
@@ -109,7 +109,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     }
 
     /// 在这个窗口里打开这几篇（第一篇在当前标签页，其余各开一个新标签页），等全部载入完，按顺序返回会话。
-    private func open(_ paths: [String], in window: WindowModel) async throws -> [DocumentSession] {
+    private func open(_ paths: [WorkspacePath], in window: WindowModel) async throws -> [DocumentSession] {
         var opened: [DocumentSession] = []
         for (index, path) in paths.enumerated() {
             window.openFile(path, inNewTab: index > 0)
@@ -119,7 +119,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         return opened
     }
 
-    private func tabID(showing path: String, in window: WindowModel) throws -> UUID {
+    private func tabID(showing path: WorkspacePath, in window: WindowModel) throws -> UUID {
         try XCTUnwrap(window.tabs.first { $0.documentPath == path }?.id)
     }
 
@@ -135,12 +135,12 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testIdentityChangeLocksCleanAndMovingSessionsBeforeAwaitAndRejectsReopen() async throws {
         let device = try await makeDevice(files: ["甲.md": "旧账号甲。\n", "乙.md": "旧账号乙。\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let (a, b) = ("iCloud:甲.md", "iCloud:乙.md")
+        let (a, b): (WorkspacePath, WorkspacePath) = ("iCloud://甲.md", "iCloud://乙.md")
         let cloud = try await open([a, b], in: win)
         let (dirty, clean) = (cloud[0], cloud[1])
         let cleanURL = clean.fileURL
         dirty.applyExternalBatchReplacement("要抢救的输入")
-        let local = try await store.createDocument(in: WorkspaceStore.defaultWorkspaceName, named: "移进云盘")
+        let local = try await store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "移进云盘")
         win.openFile(local, inNewTab: true)
         let original = try XCTUnwrap(win.documentSession(for: local))
         try await waitUntil { original.isLoaded }
@@ -182,7 +182,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try await waitUntil { device.store.iCloudState == .disabledByUser }
         switchAppleAccount(on: device)
         XCTAssertFalse(device.shared.isICloudFrozen, "用户主动关云盘期间不进入冻结")
-        XCTAssertFalse(device.shared.sessions.isBusy("iCloud:甲.md"))
+        XCTAssertFalse(device.shared.sessions.isBusy("iCloud://甲.md"))
         try await waitUntil { device.store.iCloudState == .disabledByUser }
         XCTAssertEqual(device.store.iCloudState, .disabledByUser)
     }
@@ -190,7 +190,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testUnscannedCloudPlaceholderAtOldAddressIsNotBorrowedFromMovingSession() async throws {
         let device = try await makeDevice(files: ["甲.md": "旧稿。\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let path = "iCloud:甲.md"
+        let path: WorkspacePath = "iCloud://甲.md"
         let draft = try await open([path], in: win)[0]
         let original = draft.fileURL
         let destination = original.deletingLastPathComponent().appending(path: "移走.md")
@@ -225,8 +225,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testUnsavedCloudDocumentIsFrozenInsteadOfDroppedWhenICloudBecomesUnavailable() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let dirtyPath = "iCloud:笔记/甲.md"
-        let cleanPath = "iCloud:笔记/乙.md"
+        let dirtyPath: WorkspacePath = "iCloud://笔记/甲.md"
+        let cleanPath: WorkspacePath = "iCloud://笔记/乙.md"
         let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
         let sessions = try await open([cleanPath, dirtyPath], in: win)
         let (clean, dirty) = (sessions[0], sessions[1])
@@ -284,8 +284,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testUnsavedCloudDocumentStaysReachableWhenItsContainerIsGone() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let dirtyPath = "iCloud:笔记/甲.md"
-        let cleanPath = "iCloud:笔记/乙.md"
+        let dirtyPath: WorkspacePath = "iCloud://笔记/甲.md"
+        let cleanPath: WorkspacePath = "iCloud://笔记/乙.md"
         let sessions = try await open([cleanPath, dirtyPath], in: win)
         let dirty = sessions[1]
         let dirtyTab = try tabID(showing: dirtyPath, in: win)
@@ -311,7 +311,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testFrozenDocumentBlocksDisableICloudDriveAndAllowsOpenBlockingDocument() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let path = "iCloud:笔记/甲.md"
+        let path: WorkspacePath = "iCloud://笔记/甲.md"
         let dirty = try await open([path], in: win)[0]
         let dirtyTab = try tabID(showing: path, in: win)
         dirty.applyExternalBatchReplacement("iCloud冻结前没存的字。")
@@ -353,7 +353,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testFrozenDocumentTitlesFollowICloudAbnormalAndRecoveredStates() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let path = "iCloud:笔记/甲.md"
+        let path: WorkspacePath = "iCloud://笔记/甲.md"
         let frozen = try await open([path], in: win)[0]
         let docTab = try tabID(showing: path, in: win)
         frozen.applyExternalBatchReplacement("冻结前没存的字。")
@@ -404,8 +404,8 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testAccountChangeFreezesSynchronouslyAndReloadDetachesDirtyWithoutWritingNewAccount() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let dirtyPath = "iCloud:笔记/甲.md"
-        let cleanPath = "iCloud:笔记/乙.md"
+        let dirtyPath: WorkspacePath = "iCloud://笔记/甲.md"
+        let cleanPath: WorkspacePath = "iCloud://笔记/乙.md"
         let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
         let sessions = try await open([cleanPath, dirtyPath], in: win)
         let (clean, dirty) = (sessions[0], sessions[1])
@@ -432,10 +432,10 @@ final class ICloudUnsavedChangesTests: XCTestCase {
     func testDetachedCopyReportsLocationAndKeepsOriginalLocked() async throws {
         let device = try await makeDevice(files: ["甲.md": "原文\n"])
         let (store, win) = (device.store, device.window)
-        let session = try await open(["iCloud:甲.md"], in: win)[0]
+        let session = try await open(["iCloud://甲.md"], in: win)[0]
         session.applyExternalBatchReplacement("本地输入。")
         makeICloudUnavailable(on: device)
-        try await waitUntil { session.isFrozen && !store.isFile("iCloud:甲.md") }
+        try await waitUntil { session.isFrozen && !store.isFile("iCloud://甲.md") }
         let fm = FileManager.default
         try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: store.builtInRootURL.path)
         await win.saveLocalCopy(of: session, beforeLeaving: false)
@@ -448,9 +448,9 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         try fm.removeItem(at: store.builtInRootURL)
         win.pendingErrorAlert = nil
         await win.saveLocalCopy(of: session, beforeLeaving: false)
-        let name = try XCTUnwrap(store.rootLooseFiles(in: .workspace).first { $0.hasPrefix("甲 (未保存的更改 ") })
+        let name = try XCTUnwrap(store.rootLooseFiles(in: .workspace).map(\.name).first { $0.hasPrefix("甲 (未保存的更改 ") })
         XCTAssertEqual(win.toastMessage, "已将“\(name)”保存到“本地工作区”")
-        XCTAssertEqual(win.currentDocument, "iCloud:甲.md")
+        XCTAssertEqual(win.currentDocument, "iCloud://甲.md")
         XCTAssertTrue(session.isFrozen)
         XCTAssertFalse(session.hasUnkeptChanges)
         XCTAssertTrue(session.document.isWriteBlocked)
@@ -462,7 +462,7 @@ final class ICloudUnsavedChangesTests: XCTestCase {
 
     func testAccountChangeKeepsLiveDraftIfBackupFails() async throws {
         let d = try await makeDevice(files: ["甲.md": "旧稿"])
-        let draft = try await open(["iCloud:甲.md"], in: d.window)[0]
+        let draft = try await open(["iCloud://甲.md"], in: d.window)[0]
         try Data([0]).write(to: d.backups)
         draft.applyExternalBatchReplacement("换号时磁盘满")
         switchAppleAccount(on: d)
@@ -488,9 +488,9 @@ final class ICloudUnsavedChangesTests: XCTestCase {
             "笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n", "笔记/丙.md": "丙的原文\n",
         ])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let cleanPath = "iCloud:笔记/丙.md"
-        let keptPath = "iCloud:笔记/甲.md"
-        let retypedPath = "iCloud:笔记/乙.md"
+        let cleanPath: WorkspacePath = "iCloud://笔记/丙.md"
+        let keptPath: WorkspacePath = "iCloud://笔记/甲.md"
+        let retypedPath: WorkspacePath = "iCloud://笔记/乙.md"
         let keptURL = try XCTUnwrap(store.url(for: keptPath))
         let retypedURL = try XCTUnwrap(store.url(for: retypedPath))
         let sessions = try await open([cleanPath, keptPath, retypedPath], in: win)
@@ -585,7 +585,7 @@ extension ICloudUnsavedChangesTests {
     /// 旧保护映射第 2 项：两篇脏稿在换号时即使本机副本目录被协调卡住，也必须同步锁写并写私有备份，不丢字不卡死。
     func testReviewTwoDirty() async throws {
         let device = try await makeDevice(files: ["甲.md": "甲的原文\n", "乙.md": "乙的原文\n"])
-        let drafts = try await open(["iCloud:甲.md", "iCloud:乙.md"], in: device.window)
+        let drafts = try await open(["iCloud://甲.md", "iCloud://乙.md"], in: device.window)
         let originals = drafts.map(\.fileURL)
         let lock = try await holdCopyDirectory(device.store.localCopyDestination.folder)
         defer { lock.signal() }
@@ -612,7 +612,7 @@ extension ICloudUnsavedChangesTests {
     func testReviewUnregister() async throws {
         let d = try await makeDevice(files: ["甲.md": "原本的字\n"])
         let extra = WindowModel(shared: d.shared, isPrimaryWindow: false)
-        let path = "iCloud:甲.md"
+        let path: WorkspacePath = "iCloud://甲.md"
         let draft = try await open([path], in: extra)[0]
         let original = draft.fileURL
         draft.applyExternalBatchReplacement("没存的字")
@@ -634,10 +634,10 @@ extension ICloudUnsavedChangesTests {
 
     func testUnregisterWithoutSpaceLeavesDraftInNextWindow() async throws {
         let d = try await makeDevice(files: ["甲.md": "原文\n"])
-        let draft = try await open(["iCloud:甲.md"], in: d.window)[0]
+        let draft = try await open(["iCloud://甲.md"], in: d.window)[0]
         draft.applyExternalBatchReplacement("写不下的字")
         makeICloudUnavailable(on: d)
-        try await waitUntil { draft.isFrozen && !d.store.isFile("iCloud:甲.md") }
+        try await waitUntil { draft.isFrozen && !d.store.isFile("iCloud://甲.md") }
         await d.shared.sessions.backups?.drain()
         let root = d.backups.path
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root)
@@ -646,7 +646,7 @@ extension ICloudUnsavedChangesTests {
         try await Task.sleep(for: .milliseconds(200))
         let successor = WindowModel(shared: d.shared, isPrimaryWindow: true)
         try await waitUntil { successor.existingSession(for: successor.currentTab) === draft }
-        XCTAssertEqual(successor.openText(of: "iCloud:甲.md"), "写不下的字")
+        XCTAssertEqual(successor.openText(of: "iCloud://甲.md"), "写不下的字")
         XCTAssertEqual(d.shared.currentNotice?.notice.title, "无法备份更改", "没有窗口的时候出的错，留给下一个窗口")
         XCTAssertTrue(draft.hasUnkeptChanges)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root)
@@ -658,8 +658,8 @@ extension ICloudUnsavedChangesTests {
     func testUnregisterSkipsStillVisibleAndExplicitlyDiscardedDrafts() async throws {
         let d = try await makeDevice(files: ["甲.md": "甲\n", "乙.md": "乙\n"])
         let extra = WindowModel(shared: d.shared, isPrimaryWindow: false)
-        let drafts = try await open(["iCloud:甲.md", "iCloud:乙.md"], in: extra)
-        _ = try await open(["iCloud:甲.md"], in: d.window)
+        let drafts = try await open(["iCloud://甲.md", "iCloud://乙.md"], in: extra)
+        _ = try await open(["iCloud://甲.md"], in: d.window)
         for draft in drafts { draft.applyExternalBatchReplacement("没存的字") }
         makeICloudUnavailable(on: d)
         try await waitUntil { drafts.allSatisfy(\.isFrozen) }
@@ -678,10 +678,10 @@ extension ICloudUnsavedChangesTests {
     /// 冻结期间重连中（.loading）仍算不正常，横幅与补救框标题不在中途来回跳变（决定二12、二13）。
     func testFrozenTitlesStayUnavailableWhileSameAccountReconnects() async throws {
         let d = try await makeDevice(files: ["甲.md": "原文\n"])
-        let draft = try await open(["iCloud:甲.md"], in: d.window)[0]
+        let draft = try await open(["iCloud://甲.md"], in: d.window)[0]
         draft.applyExternalBatchReplacement("没有写回的字")
         makeICloudUnavailable(on: d)
-        try await waitUntil { draft.isFrozen && !d.store.isFile("iCloud:甲.md") }
+        try await waitUntil { draft.isFrozen && !d.store.isFile("iCloud://甲.md") }
         let banner = FrozenBannerWatcher(d.window, session: draft)
         d.iCloudSync.onStateChanged?(.loading)
         try await waitUntil { d.window.iCloudState.isLoading }
@@ -702,10 +702,10 @@ extension ICloudUnsavedChangesTests {
     func testFailedRecoveryDoesNotReuseAStartPageThatIsClosing() async throws {
         let d = try await makeDevice(files: ["甲.md": "甲\n"])
         let extra = WindowModel(shared: d.shared, isPrimaryWindow: false)
-        let draft = try await open(["iCloud:甲.md"], in: extra)[0]
+        let draft = try await open(["iCloud://甲.md"], in: extra)[0]
         draft.applyExternalBatchReplacement("窗口断开前")
         makeICloudUnavailable(on: d)
-        try await waitUntil { draft.isFrozen && !d.store.isFile("iCloud:甲.md") }
+        try await waitUntil { draft.isFrozen && !d.store.isFile("iCloud://甲.md") }
         let start = d.window.selectedID
         d.window.beginSettlingTabs([start])
         defer { d.window.endSettlingTabs([start]) }
@@ -725,7 +725,7 @@ extension ICloudUnsavedChangesTests {
     func testColdCloudBackupWaitsForIndexAndMatchesGeneration() async throws {
         for switched in [false, true] {
             let d = try await makeDevice(files: ["甲.md": "原文\n"])
-            let session = try await open(["iCloud:甲.md"], in: d.window)[0]
+            let session = try await open(["iCloud://甲.md"], in: d.window)[0]
             session.applyExternalBatchReplacement("留给原账号")
             _ = await session.backUpNow()?.value
             await session.discardAndCloseDocument()
@@ -762,7 +762,7 @@ extension ICloudUnsavedChangesTests {
         await store.rescanAllWorkspacesAsync()
         XCTAssertFalse(store.hasDefaultWorkspace)
 
-        let dirty = try await open(["iCloud:斟酌笔记/甲.md"], in: win)[0]
+        let dirty = try await open(["iCloud://斟酌笔记/甲.md"], in: win)[0]
         dirty.applyExternalBatchReplacement("只在本地。")
 
         switchAppleAccount(on: device)
@@ -782,7 +782,7 @@ extension ICloudUnsavedChangesTests {
 
         // 用户主动另存才回落到本机根目录，不放云端也不重建已删的默认文件夹
         await win.saveLocalCopy(of: dirty, beforeLeaving: false)
-        let copyName = try XCTUnwrap(store.rootLooseFiles(in: .workspace).first { $0.hasPrefix("甲 (未保存的更改 ") })
+        let copyName = try XCTUnwrap(store.rootLooseFiles(in: .workspace).map(\.name).first { $0.hasPrefix("甲 (未保存的更改 ") })
         XCTAssertEqual(win.toastMessage, "已将“\(copyName)”保存到“本地工作区”")
         XCTAssertEqual(try String(contentsOf: store.documentsDirectoryURL.appending(path: copyName), encoding: .utf8), "只在本地。\n")
         XCTAssertFalse(store.hasDefaultWorkspace)
@@ -792,7 +792,7 @@ extension ICloudUnsavedChangesTests {
     func testAccountChangePreservesLiveDraftWhenLocalCopyDirectoryReadOnly() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let dirtyPath = "iCloud:笔记/甲.md"
+        let dirtyPath: WorkspacePath = "iCloud://笔记/甲.md"
         let dirtyURL = try XCTUnwrap(store.url(for: dirtyPath))
         let dirty = try await open([dirtyPath], in: win)[0]
         dirty.applyExternalBatchReplacement("副本目录只读时的字。")
@@ -826,8 +826,8 @@ extension ICloudUnsavedChangesTests {
     func testAccountChangeAfterSaveCopyBacksUpOnlyRetypedDocument() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n", "笔记/乙.md": "乙的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let keptPath = "iCloud:笔记/甲.md"
-        let retypedPath = "iCloud:笔记/乙.md"
+        let keptPath: WorkspacePath = "iCloud://笔记/甲.md"
+        let retypedPath: WorkspacePath = "iCloud://笔记/乙.md"
         let keptURL = try XCTUnwrap(store.url(for: keptPath))
         let retypedURL = try XCTUnwrap(store.url(for: retypedPath))
         let sessions = try await open([keptPath, retypedPath], in: win)
@@ -873,7 +873,7 @@ extension ICloudUnsavedChangesTests {
     func testAccountChangeBacksUpUndetachedReadOnlyDocumentWithCopy() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let path = "iCloud:笔记/甲.md"
+        let path: WorkspacePath = "iCloud://笔记/甲.md"
         let originalURL = try XCTUnwrap(store.url(for: path))
         let session = try await open([path], in: win)[0]
         let tab = try tabID(showing: path, in: win)
@@ -919,7 +919,7 @@ extension ICloudUnsavedChangesTests {
     func testFrozenDocumentStopsBlockingDisableICloudDriveOnceSavedAsACopy() async throws {
         let device = try await makeDevice(files: ["笔记/甲.md": "甲的原文\n"])
         let (store, shared, win) = (device.store, device.shared, device.window)
-        let path = "iCloud:笔记/甲.md"
+        let path: WorkspacePath = "iCloud://笔记/甲.md"
         let originalURL = try XCTUnwrap(store.url(for: path))
         let frozen = try await open([path], in: win)[0]
         frozen.applyExternalBatchReplacement("冻结前未保存的字。")

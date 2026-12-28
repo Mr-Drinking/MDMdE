@@ -167,8 +167,8 @@ final class UnfinishedFileOperationTests: XCTestCase {
             let lock = try await holdCopyDirectory(source)
             let task = Task { @MainActor in
                 switch name {
-                case "粘贴": _ = try await env.store.copy(paths: ["iCloud:云夹/资料"], toFolder: "乙夹", conflictPolicy: .ask)
-                default: _ = try await env.store.duplicate(path: "iCloud:云夹/资料")
+                case "粘贴": _ = try await env.store.copy(paths: ["iCloud://云夹/资料"], toFolder: "乙夹", conflictPolicy: .ask)
+                default: _ = try await env.store.duplicate(path: "iCloud://云夹/资料")
                 }
             }
             try await Task.sleep(for: .milliseconds(120))
@@ -241,14 +241,14 @@ final class UnfinishedFileOperationTests: XCTestCase {
     /// 等文件协调的时候 iCloud 冻结了：什么都没改，提示说清是 iCloud 的缘故，和别的时候冻结说的一样。
     func testFreezeWhileWaitingIsExplained() async throws {
         let actions: [(String, @MainActor (WindowModel) -> Void)] = [
-            ("新建", { $0.createDocument(at: .folder("iCloud:云夹"), named: "新") }),
-            ("新建文件夹", { $0.createFolder(at: .folder("iCloud:云夹"), named: "新夹") }),
-            ("改名", { $0.rename(path: "iCloud:云夹/云稿.md", to: "改.md") }),
-            ("复制", { $0.duplicate(path: "iCloud:云夹/云稿.md") }),
-            ("移动", { $0.move(paths: ["甲夹/稿.md"], toFolder: "iCloud:云夹") }),
+            ("新建", { $0.createDocument(at: .folder("iCloud://云夹"), named: "新") }),
+            ("新建文件夹", { $0.createFolder(at: .folder("iCloud://云夹"), named: "新夹") }),
+            ("改名", { $0.rename(path: "iCloud://云夹/云稿.md", to: "改.md") }),
+            ("复制", { $0.duplicate(path: "iCloud://云夹/云稿.md") }),
+            ("移动", { $0.move(paths: ["甲夹/稿.md"], toFolder: "iCloud://云夹") }),
             ("粘贴", {
                 $0.setFileClipboard(.copy, path: "甲夹/稿.md")
-                $0.pasteFileTreeItem(intoFolder: "iCloud:云夹")
+                $0.pasteFileTreeItem(intoFolder: "iCloud://云夹")
             }),
         ]
         for (name, action) in actions {

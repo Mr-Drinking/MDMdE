@@ -36,7 +36,7 @@ struct SheetRouter: View {
 // MARK: - 文稿统计（上面是 v0.1.3 的田字格四张卡片，下面是系统分组列表；作者要求两者结合，2026-12-09）
 
 struct DocumentStatsSheet: View {
-    let documentPath: String
+    let documentPath: WorkspacePath
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var textOnDisk: String?
@@ -96,8 +96,8 @@ struct DocumentStatsSheet: View {
                 }
 
                 Section("文件") {
-                    LabeledContent("名称", value: WorkspacePath.name(of: documentPath))
-                    LabeledContent("位置", value: model.displayParent(of: documentPath))
+                    LabeledContent("名称", value: documentPath.name)
+                    LabeledContent("位置", value: documentPath.parentAddress)
                     if let size = fileSizeText(for: fileURL) {
                         LabeledContent("大小", value: size)
                     }
@@ -195,47 +195,31 @@ struct MovePickerSheet: View {
 
     @State private var movingContainsGit = true
 
-    private var candidateFolders: [String] {
+    private var candidateFolders: [WorkspacePath] {
         model.store.allFoldersSorted.filter { folder in
             // 等重新授权的、刚打开App还没扫到的，没有地址
             if model.store.url(for: folder) == nil { return false }
-            if movingContainsGit && model.store.isInICloudWorkspace(folder) { return false }
+            if movingContainsGit && folder.isInICloud { return false }
             return !request.paths.contains { moving in
-                folder == moving || PathIdentity.isStrictDescendant(folder, of: moving) || WorkspacePath.parent(of: moving) == folder
+                folder == moving || folder.isDescendant(of: moving) || moving.parent == folder
             }
         }
     }
 
-    private var localFolders: [String] {
-        candidateFolders.filter { folder in
-            let root = WorkspacePath.workspace(of: folder)
-            return model.store.workspace(named: root)?.section == .workspace
-        }
-    }
+    private var localFolders: [WorkspacePath] { candidateFolders.filter { $0.scope == .local } }
 
-    private var iCloudFolders: [String] {
-        candidateFolders.filter { model.store.isInICloudWorkspace($0) }
-    }
+    private var iCloudFolders: [WorkspacePath] { candidateFolders.filter(\.isInICloud) }
 
-    private var externalFolders: [String] {
-        candidateFolders.filter { folder in
-            let root = WorkspacePath.workspace(of: folder)
-            return model.store.workspace(named: root)?.section == .external
-        }
-    }
+    private var externalFolders: [WorkspacePath] { candidateFolders.filter(\.isExternal) }
 
     private var canMoveToLocalRoot: Bool {
-        !request.paths.contains { moving in
-            !WorkspacePath.isICloudContainerPath(moving)
-                && !WorkspacePath.isExternalScopePath(moving)
-                && WorkspacePath.parent(of: moving).isEmpty
-        }
+        !request.paths.contains { $0.scope == .local && $0.parent == nil }
     }
 
     private var canMoveToICloudRoot: Bool {
         guard model.store.isICloudContainerAvailable, !movingContainsGit else { return false }
         return !request.paths.contains { moving in
-            WorkspacePath.isICloudContainerPath(moving) && WorkspacePath.parent(of: moving).isEmpty
+            moving.isInICloud && moving.parent == nil
         }
     }
 
@@ -320,7 +304,7 @@ struct MovePickerSheet: View {
                     ContentUnavailableView("没有可移入的文件夹", systemImage: "folder")
                 }
             }
-            .navigationTitle(request.paths.count == 1 ? "移动“\(WorkspacePath.name(of: request.paths[0]))”" : "移动\(request.paths.count)个项目")
+            .navigationTitle(request.paths.count == 1 ? "移动“\(request.paths[0].name)”" : "移动\(request.paths.count)个项目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -330,26 +314,23 @@ struct MovePickerSheet: View {
         }
     }
 
-    private func folderRow(_ folder: String) -> some View {
+    private func folderRow(_ folder: WorkspacePath) -> some View {
         Button {
             dismiss()
             model.move(paths: request.paths, toFolder: folder)
         } label: {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(WorkspacePath.name(of: folder))
+                    Text(folder.name)
                         .foregroundStyle(Color.primary)
-                    let parent = model.displayParent(of: folder)
-                    if !parent.isEmpty {
-                        Text(parent)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.head)
-                    }
+                    Text(folder.parentAddress)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
                 }
             } icon: {
-                if let rootWS = model.store.workspace(named: folder) {
+                if let rootWS = model.store.workspace(at: folder) {
                     WorkspaceFolderIcon(workspace: rootWS)
                 } else {
                     Image(systemName: "folder")
@@ -364,7 +345,7 @@ struct MovePickerSheet: View {
 /// 列表照文件面板：标题按级别套着，有下级的右边有系统的收起箭头，前面的图标是 H1 到 H6。
 /// 和文件夹行不同，点标题是跳过去，只有点箭头才收起、展开。长按出菜单：在第几行，拷贝、删掉这一节，连不连下级各一项，写明有几行。
 struct OutlineSheet: View {
-    let documentPath: String
+    let documentPath: WorkspacePath
     @Environment(WindowModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var textOnDisk: String?
@@ -505,7 +486,7 @@ private struct OutlineRows: View {
 
 /// 长按大纲里的一行。没有下级的不列「及其子章节」。用词照系统 App：「提醒事项」里是「删除提醒事项及其子任务」。
 private struct OutlineRowMenu: View {
-    let documentPath: String
+    let documentPath: WorkspacePath
     let text: String
     let tree: OutlineTree
     let node: OutlineNode

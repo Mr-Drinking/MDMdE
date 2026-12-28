@@ -9,16 +9,16 @@ import Foundation
 public enum TextSearch {
     /// 有这个词的一篇。
     public struct Hit: Identifiable, Equatable, Sendable {
-        public let path: String
+        public let path: WorkspacePath
         public let first: Line
         /// 第一处后面的，展开才看得见。
         public let others: [Line]
         /// 有这个词的行比 `linesPerDocument` 还多，再后面的没有列。
         public let isCutOff: Bool
-        public var id: String { path }
+        public var id: WorkspacePath { path }
 
         /// 文稿改名、挪走以后的同一篇。
-        public func moved(to path: String) -> Hit { Hit(path: path, first: first, others: others, isCutOff: isCutOff) }
+        public func moved(to path: WorkspacePath) -> Hit { Hit(path: path, first: first, others: others, isCutOff: isCutOff) }
     }
 
     /// 有这个词的一行。同一行里有几次也只算一处。
@@ -98,7 +98,8 @@ public enum TextSearch {
     /// 按路径的先后，一次次交出目前找到的全部；都读完了结束。不再要了（任务取消），在读的一起取消。
     /// `patience`：一处这么久没有回应就不等了，见 `DocumentSweep.results`。`read`：读一篇的正文，读不出为空，取消了要马上返回。
     public static func reports(
-        for needle: String, in sources: [DocumentSweep.Source], patience: Duration? = nil, reading read: @escaping @Sendable (String) async -> String?
+        for needle: String, in sources: [DocumentSweep.Source], patience: Duration? = nil,
+        reading read: @escaping @Sendable (WorkspacePath) async -> String?
     ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
         DocumentSweep.results(in: sources, limit: limit, counting: \.hits.count, patience: patience, reading: read) { path, text in
             guard let text else { return [Report(unread: 1)] }
@@ -109,7 +110,7 @@ public enum TextSearch {
     }
 
     /// 正文里有这个词的各行，不分大小写。一行都没有时为空。
-    static func hit(for needle: String, in text: String, at path: String) -> Hit? {
+    static func hit(for needle: String, in text: String, at path: WorkspacePath) -> Hit? {
         var lines: [Line] = [], isCutOff = false
         for (index, line) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             guard let excerpt = Excerpt(of: line, finding: needle) else { continue }

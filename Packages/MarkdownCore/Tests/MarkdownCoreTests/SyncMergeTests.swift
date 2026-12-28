@@ -165,6 +165,10 @@ final class FavoriteSyncTests: XCTestCase {
         // KVS 读回来的数字是 NSNumber
         let bridged: [String: Any] = ["path": "笔记", "folder": NSNumber(value: true), "addedAt": NSNumber(value: 12)]
         XCTAssertEqual(FavoriteSyncRecord(propertyList: bridged), FavoriteSyncRecord(path: "笔记", isFolder: true, addedAt: 12))
+        for path in ["2026-12-27T12:12.md", "iCloud:笔记/甲.md"] {
+            let odd = FavoriteSyncRecord(path: path, isFolder: false, addedAt: 1)
+            XCTAssertEqual(FavoriteSyncRecord(propertyList: odd.propertyList), odd, path)
+        }
     }
 
     func testMalformedRecordsAreRejected() {
@@ -173,7 +177,6 @@ final class FavoriteSyncTests: XCTestCase {
         XCTAssertNil(FavoriteSyncRecord(propertyList: ["path": "笔记/甲.md", "folder": false]))
         XCTAssertNil(FavoriteSyncRecord(propertyList: ["path": "", "folder": false, "addedAt": 1.0]))
         XCTAssertNil(FavoriteSyncRecord(propertyList: ["path": "../甲.md", "folder": false, "addedAt": 1.0]))
-        XCTAssertNil(FavoriteSyncRecord(propertyList: ["path": "a:b.md", "folder": false, "addedAt": 1.0]))
         XCTAssertNil(FavoriteSyncRecord(propertyList: ["path": "甲.md", "folder": false, "addedAt": Double.nan]))
     }
 
@@ -184,7 +187,7 @@ final class FavoriteSyncTests: XCTestCase {
     }
 
     func testEntriesRoundTripThroughJSON() throws {
-        let entries = [entry(.workspace("本地/草稿.md"), 3), entry(.iCloud("笔记"), 2, folder: true), entry(.workspace("External:外部/甲.md"), 1)]
+        let entries = [entry(.workspace("本地/草稿.md"), 3), entry(.iCloud("笔记"), 2, folder: true), entry(.workspace("External://外部/甲.md"), 1)]
         let data = try JSONEncoder().encode(entries)
         XCTAssertEqual(try JSONDecoder().decode([FavoriteEntry].self, from: data), entries)
     }
@@ -244,8 +247,8 @@ final class FavoriteSyncTests: XCTestCase {
             entry(.workspace("目录.md"), 4), entry(.workspace("已变成文件"), 3, folder: true),
             entry(.workspace("暂时失联"), 2, folder: true), entry(.workspace("旧收藏"), 1),
         ]
-        let folders: Set<String> = ["目录.md", "未收藏"]
-        let files: Set<String> = ["已变成文件"]
+        let folders: Set<WorkspacePath> = ["目录.md", "未收藏"]
+        let files: Set<WorkspacePath> = ["已变成文件"]
         let items = FavoriteEntries.displayList(entries, roots: [], showsICloud: true)
         let updated = FavoriteEntries.updatingFolderFlags(entries, listed: items) { path in
             folders.contains(path) ? true : files.contains(path) ? false : nil

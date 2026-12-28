@@ -36,21 +36,20 @@ extension WindowDialog {
     }
 
     func title(in model: WindowModel) -> String {
-        func name(_ path: String) -> String { WorkspacePath.name(of: path) }
         switch self {
         case .unsavedClose(let request): return request.wording(in: model).title
         case .conflictReload: return "重新载入磁盘版本？"
         case .create(let request): return request.kind == .folder ? "新建文件夹" : "新建文稿"
         case .rename: return "重新命名"
         case .delete(let request):
-            if request.isRootFolder { return "删除文件夹“\(name(request.paths[0]))”？" }
-            let subject = request.paths.count == 1 ? "“\(name(request.paths[0]))”" : "\(request.paths.count)个项目"
+            if request.isRootFolder { return "删除文件夹“\(request.paths[0].name)”？" }
+            let subject = request.paths.count == 1 ? "“\(request.paths[0].name)”" : "\(request.paths.count)个项目"
             return request.isPermanentFallback ? "永久删除\(subject)？" : "删除\(subject)？"
         case .deleteSection(let request):
             let subject = request.heading.isEmpty ? "此章节" : "“\(request.heading)”"
             return request.includesSubsections ? "删除\(subject)及其子章节？" : "删除\(subject)？"
-        case .moveConflict(let request): return "“\(name(request.conflict.existingPath))”已存在"
-        case .removeWorkspace(let request): return "从列表中移除“\(name(request.name))”？"
+        case .moveConflict(let request): return "“\(request.conflict.existingPath.name)”已存在"
+        case .removeWorkspace(let request): return "从列表中移除“\(request.path.name)”？"
         case .externalURL: return "打开外部链接？"
         case .missingLink(let request):
             if request.correction != nil { return "链接写法有误" }
@@ -78,9 +77,9 @@ extension WindowDialog {
             return FileTreeCreateRules.promptMessage(
                 destination: request.destination, defaultName: request.defaultName, showsLongPressHint: request.showsLongPressHint
             )
-        case .rename(let request): return "为“\(WorkspacePath.name(of: request.path))”输入新名称。"
+        case .rename(let request): return "为“\(request.path.name)”输入新名称。"
         case .delete(let request):
-            let isInICloud = request.paths.contains(where: model.store.isInICloudWorkspace)
+            let isInICloud = request.paths.contains(where: \.isInICloud)
             if request.isRootFolder {
                 return isInICloud
                     ? "文件夹及其中的项目会移到“最近删除”，并从iCloud云盘及所有设备移除。"
@@ -103,13 +102,13 @@ extension WindowDialog {
             guard let existing = request.caseMismatchPath else {
                 let kind = WorkspacePath.isFolderLink(request.rawLink) ? "文件夹" : "文稿"
                 // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`。写着本地、外部文件夹的，也许是在别的设备上写的
-                let reason = WorkspacePath.isICloudContainerPath(request.target) ? "可能尚未从iCloud同步，或已被删除"
+                let reason = request.target.isInICloud ? "可能尚未从iCloud同步，或已被删除"
                     : AddressInput(link: request.rawLink) != nil ? "不在这台设备上，或已被移动" : "不存在或已被移动"
                 return "链接“\(request.shownLink)”指向的\(kind)\(reason)。"
             }
             let kind = model.store.isFolder(existing) ? "文件夹" : "文稿", shown = WorkspacePath.correctedPart(of: request.target, as: existing)
             // 写全的、出了根文件夹的，在 GitHub 上本来就打不开
-            let isPortable = AddressInput(link: request.rawLink) == nil && WorkspacePath.workspace(of: request.source) == WorkspacePath.workspace(of: existing)
+            let isPortable = AddressInput(link: request.rawLink) == nil && request.source.root == existing.root
             return "链接“\(request.shownLink)”的大小写与\(kind)“\(shown)”不一致" + (isPortable ? "，在GitHub等区分大小写的环境中会失效。" : "。")
         case .error(let alert): return alert.message
         case .turnOffICloudDrive:
@@ -173,7 +172,7 @@ extension WindowDialog {
         case .missingLink(let request):
             if request.correction != nil { return [DialogButton("打开") { model, _ in model.confirmMissingLink(request) }, done] }
             if let existing = request.caseMismatchPath {
-                return [DialogButton("打开“\(WorkspacePath.name(of: existing))”") { model, _ in model.confirmMissingLink(request) }, done]
+                return [DialogButton("打开“\(existing.name)”") { model, _ in model.confirmMissingLink(request) }, done]
             }
             return request.suggestedPath == nil ? [done] : [DialogButton("新建并打开") { model, _ in model.confirmMissingLink(request) }, done]
         case .error(let alert):

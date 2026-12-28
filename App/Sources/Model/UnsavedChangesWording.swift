@@ -25,7 +25,7 @@ struct UnsavedCloseWording: Equatable {
     /// 按离不开的原因取字。`iCloudIsAbnormal` 为 true 表示 iCloud 当前处于不正常态（含连接中）；为 false 表示 iCloud 已恢复、等待重新载入（决定二12）。
     init(request: PendingUnsavedClose, iCloudIsAbnormal: Bool, copyLocation: String) {
         let reason = request.reason
-        title = Self.title(for: reason, documentName: WorkspacePath.name(of: request.path), iCloudIsAbnormal: iCloudIsAbnormal)
+        title = Self.title(for: reason, documentName: request.path.name, iCloudIsAbnormal: iCloudIsAbnormal)
         message = Self.message(for: reason, iCloudIsAbnormal: iCloudIsAbnormal, copyLocation: copyLocation)
         if reason == .conflict(hasLocalChanges: false) {
             // 此设备上没有要保住的更改：离开不丢东西，冲突留到下次打开再解决

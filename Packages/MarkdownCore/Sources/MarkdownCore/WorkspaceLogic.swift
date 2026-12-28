@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 工作区路径规范化、地址栏路径直达解析、逐标签页浏览历史栈、新建文件扩展名白名单与路径迁移规则
-// （纯逻辑，配单元测试，AGENTS.md 第 1 条）。
+// 链接和地址栏里写的路径怎么认、同名怎么判断、新建文件扩展名白名单、逐标签页浏览历史栈
+// （纯逻辑，配单元测试，AGENTS.md 第 1 条）。路径本身在 WorkspacePath.swift。
 
 import Foundation
 import UniformTypeIdentifiers
@@ -18,152 +18,21 @@ public enum CopyPathStyle: String, CaseIterable, Identifiable, Hashable, Sendabl
     public var id: Self { self }
 }
 
-/// 文稿存在哪一处：App 自己的本机工作区、专属 iCloud 容器、用「打开文件夹…」挂进来的本机文件夹，都含里面的 Git 仓库。
-public enum WorkspaceDisplayScope: String, Equatable, Hashable, Sendable {
-    case workspace
-    case iCloud
-    case external
-
-    /// 路径写全时的开头（作者定）。写法照网址，只写一段的`iCloud/…`会和同名的文件夹分不清。地址栏里照它认，见 `AddressInput`。
-    public var prefix: String {
-        switch self {
-        case .workspace: "Local://"
-        case .iCloud: "iCloud://"
-        case .external: "External://"
-        }
-    }
-
-    /// 文件面板里这一节的标题（作者定，2026-12-14）：本地工作区、iCloud工作区、我的iPhone（iPad 上为我的iPad，和「文件」App 一致）。
-    /// `localDeviceName` 是 `iPhone` 或 `iPad`（App 的 `WorkspaceStore.localDeviceName`）。
-    /// 「我的」加设备名只在这里拼：用「打开文件夹…」挂整个「我的iPhone」时那一行也叫这个名字（`ExternalFolderNaming`）。
-    public func sectionTitle(localDeviceName: String) -> String {
-        switch self {
-        case .workspace: return "本地工作区"
-        case .iCloud: return "iCloud工作区"
-        case .external: return "我的\(localDeviceName)"
-        }
-    }
-}
-
-/// 内部统一逻辑路径工具：
-/// - 本地工作区（`Documents/`）：无前缀（根文件夹 `斟酌笔记`、子文稿 `斟酌笔记/a.md`、根目录散文件 `草稿.md`）；
-/// - 专属 iCloud 容器（`iCloud/Documents/`）：`iCloud:` 前缀（根文件夹 `iCloud:斟酌笔记`、子文稿 `iCloud:斟酌笔记/a.md`、根目录散文件 `iCloud:草稿.md`）；
-/// - 外部挂载目录（`我的iPhone` / `我的iPad`）：`External:` 前缀（`External:外部文件夹/a.md`）。
-/// 三分区命名空间完全隔离、互不撞名也不漂移；界面展示统一通过 `name(of:)` / `displayPath(of:)` 输出分区前缀。
-public enum WorkspacePath {
-    /// 专属 iCloud 容器的内部作用域前缀。
-    public static let iCloudScopePrefix = "iCloud:"
-    /// 外部挂载文件夹的内部作用域前缀。
-    public static let externalScopePrefix = "External:"
-
-    public static func iCloudLogicalRoot(forFolderName name: String) -> String {
-        isICloudContainerPath(name) ? name : iCloudScopePrefix + name
-    }
-
-    public static func externalLogicalRoot(forFolderName name: String) -> String {
-        isExternalScopePath(name) ? name : externalScopePrefix + name
-    }
-
-    public static func isICloudContainerPath(_ path: String) -> Bool {
-        path.utf8.starts(with: iCloudScopePrefix.utf8)
-    }
-
-    public static func isExternalScopePath(_ path: String) -> Bool {
-        path.utf8.starts(with: externalScopePrefix.utf8)
-    }
-
+/// 链接、地址栏里写的文字怎么认成路径。
+extension WorkspacePath {
     /// 名字以点开头：隐藏的，或者 iCloud 的占位符。按字节看，理由同下：占位符 `.` 后面跟着零宽连接符时，`hasPrefix(".")` 认不出。
     public static func isDotName(_ name: String) -> Bool { name.utf8.first == UInt8(ascii: ".") }
 
-    /// 路径切成各级名字，`joined(separator: "/")` 反过来。切路径都用它，不用 `split(separator: "/")`：
+    /// 一串写着斜杠的文字（链接、磁盘地址、设置的路径）切成各级名字，`joined(separator: "/")` 反过来。都用它切，不用 `split(separator: "/")`：
     /// 名字以单独的附标、零宽连接符开头的，和前面的 `/` 凑成一个 `Character`，按字符切不开。
-    public static func components(of path: String, omittingEmpty: Bool = true) -> [Substring] {
-        path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: omittingEmpty).map(Substring.init)
-    }
-
-    public static func displayScope(of path: String) -> WorkspaceDisplayScope {
-        if isICloudContainerPath(path) { return .iCloud }
-        if isExternalScopePath(path) { return .external }
-        return .workspace
-    }
-
-    /// 在哪一处：本机、iCloud，或者哪一个外部文件夹。相对路径走不到别处；一处不回应，别处的照常。
-    public static func location(of path: String) -> String {
-        isExternalScopePath(path) ? workspace(of: path) : displayScope(of: path).prefix
-    }
-
-    /// 这一处里面的 `path` 的逻辑路径，`stripScopePrefix` 反过来。
-    static func logicalPath(_ path: String, in scope: WorkspaceDisplayScope) -> String {
-        switch scope {
-        case .workspace: path
-        case .iCloud: iCloudScopePrefix + path
-        case .external: externalScopePrefix + path
-        }
-    }
-
-    public static func stripScopePrefix(_ segment: String) -> String {
-        segment.removing(prefix: iCloudScopePrefix) ?? segment.removing(prefix: externalScopePrefix) ?? segment
-    }
-
-    public static func workspace(of path: String) -> String {
-        components(of: path).first.map(String.init) ?? ""
+    public static func components(of text: String, omittingEmpty: Bool = true) -> [Substring] {
+        text.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: omittingEmpty).map(Substring.init)
     }
 
     /// Markdown 文稿的扩展名。
     public static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn"]
 
-    public static func isMarkdownFile(_ path: String) -> Bool {
-        markdownExtensions.contains((name(of: path) as NSString).pathExtension.lowercased())
-    }
-
-    /// 末段展示名：对根目录与根散文件自动剥离内部作用域前缀，子项直接返回最后一段。
-    public static func name(of path: String) -> String {
-        guard let last = components(of: path).last else {
-            return stripScopePrefix(path)
-        }
-        let raw = String(last)
-        return path.hasScalar("/") ? raw : stripScopePrefix(raw)
-    }
-
-    /// 副标题、统计页、搜索结果、地址栏点开时写的路径（如 `Local://斟酌笔记/a.md`、`iCloud://草稿.md`、`External://外部文件夹/a.md`）。
-    public static func displayPath(of path: String) -> String {
-        path.isEmpty ? "" : displayScope(of: path).prefix + stripScopePrefix(path)
-    }
-
-    /// 副标题与「位置」写的所在文件夹。根文件夹、根目录散文件只有开头（`Local://`）。
-    public static func displayParent(of path: String) -> String {
-        displayScope(of: path).prefix + stripScopePrefix(parent(of: path))
-    }
-
-    /// 「拷贝路径」拷出来的文字。
-    public static func copyablePath(of path: String, style: CopyPathStyle) -> String {
-        switch style {
-        case .long: displayPath(of: path)
-        case .short: relative(path).isEmpty ? name(of: path) : relative(path)
-        }
-    }
-
-    public static func parent(of path: String) -> String {
-        components(of: path).dropLast().joined(separator: "/")
-    }
-
-    /// 相对工作区根目录的路径（不含第一段工作区名；根工作区本身返回空字符串）。
-    public static func relative(_ path: String) -> String {
-        let parts = components(of: path)
-        guard parts.count > 1 else { return "" }
-        return parts.dropFirst().joined(separator: "/")
-    }
-
-    /// 各级父文件夹，从最近一级排到工作区根。
-    public static func ancestors(of path: String) -> [String] {
-        var result: [String] = []
-        var current = parent(of: path)
-        while !current.isEmpty {
-            result.append(current)
-            current = parent(of: current)
-        }
-        return result
-    }
+    public var isMarkdown: Bool { Self.markdownExtensions.contains(pathExtension.lowercased()) }
 
     /// 链接里写路径的那一截：`#`、`?` 前面的。
     static func place(in link: String) -> String {
@@ -176,70 +45,60 @@ public enum WorkspacePath {
         return !place.isEmpty && ["", ".", ".."].contains(last)
     }
 
-    /// 链接指着哪个逻辑路径：相对文稿所在的文件夹；`/` 开头的从文稿所在的根文件夹算起；写全的（`iCloud://笔记/甲.md`）从那一处算起，哪一篇里写都一样。
+    /// 链接指着哪个路径：相对文稿所在的文件夹；`/` 开头的从文稿所在的根文件夹算起；写全的（`iCloud://笔记/甲.md`）从那一处算起，哪一篇里写都一样。
     /// 锚点、网址、设置，和够不着的地方为 nil。
     ///
     /// `../` 走得出根文件夹：同一处的根文件夹和散文件在磁盘上本来就挨着，别的编辑器也这样认。外部文件夹各在各的地方，出不去。
     /// - Parameter isMedia: 图片、音视频。只读得到自己根文件夹里的，也不能写全（ADR-003「对不可信文稿设防」）。
-    public static func resolveLink(_ link: String, from documentPath: String, isMedia: Bool = false) -> String? {
-        let written = place(in: link), scope: WorkspaceDisplayScope, path: String
-        var parts: [Substring] = []
+    public static func resolveLink(_ link: String, from document: WorkspacePath, isMedia: Bool = false) -> WorkspacePath? {
+        target(of: link, from: document, isMedia: isMedia).flatMap { $0.names.isEmpty ? nil : $0 }
+    }
+
+    /// 链接正好指着放根文件夹的那一层时，是哪一处的：只写了开头（`iCloud://`），或者 `../` 走到了头。
+    static func section(of link: String, from document: WorkspacePath) -> WorkspaceScope? {
+        target(of: link, from: document, isMedia: false).flatMap { $0.names.isEmpty ? $0.scope : nil }
+    }
+
+    /// 上面两个合起来：指着的也许是一个文件、文件夹，也许是放着根文件夹的那一节自己。
+    private static func target(of link: String, from document: WorkspacePath, isMedia: Bool) -> WorkspacePath? {
+        let written = place(in: link), scope: WorkspaceScope, path: String
+        var names: [String] = []
         /// 往上最多走到只剩几级
         var top = 0
         if let address = AddressInput(link: link) {
             guard !isMedia, case .files(let place)? = address.place else { return nil }
             (scope, path) = (place, address.path)
         } else {
-            guard !hasExternalURIScheme(written) else { return nil }
+            guard !written.isEmpty, !hasExternalURIScheme(written) else { return nil }
             path = LinkAddress.decoded(written)
-            scope = displayScope(of: documentPath)
-            parts = components(of: stripScopePrefix(parent(of: documentPath)))
-            if isMedia || scope == .external { top = min(1, parts.count) }
-            if path.utf8.first == UInt8(ascii: "/") { parts = Array(parts.prefix(1)) }
+            scope = document.scope
+            names = document.container.names
+            if isMedia || scope == .external { top = min(1, names.count) }
+            if path.utf8.first == UInt8(ascii: "/") { names = Array(names.prefix(1)) }
         }
         for component in components(of: path) where component != "." {
             if component == ".." {
-                guard parts.count > top else { return nil }
-                parts.removeLast()
+                guard names.count > top else { return nil }
+                names.removeLast()
             } else {
-                // 带冒号的不认：`iCloud%3A笔记/甲.md` 解开以后会变成内部的写法，不声不响跑到另一处去
-                guard !component.hasScalar(":") else { return nil }
-                parts.append(component)
+                names.append(String(component))
             }
         }
-        return path.isEmpty || parts.isEmpty ? nil : logicalPath(parts.joined(separator: "/"), in: scope)
+        return WorkspacePath(scope, names)
     }
 
-    /// 链接里有哪一级的名字带冒号：文件在那里，也怎么写都指不到（`resolveLink`）。
-    public static func hasColonInName(_ link: String) -> Bool {
-        let place = place(in: link)
-        return (AddressInput(link: link)?.path ?? LinkAddress.decoded(place)).hasScalar(":")
+    /// 只差大小写的，从写错的那一级起应该是什么：也许错的是上面的文件夹。
+    public static func correctedPart(of written: WorkspacePath, as actual: WorkspacePath) -> String {
+        let start = zip(written.names, actual.names).prefix { $0 == $1 }.count
+        return actual.names.dropFirst(min(start, actual.names.count - 1)).joined(separator: "/")
     }
 
-    /// 链接正好指着放根文件夹的那一层时，是哪一处的：只写了开头（`iCloud://`），或者 `../` 走到了头。
-    static func section(of link: String, from documentPath: String) -> WorkspaceDisplayScope? {
-        let place = place(in: link)
-        // 随便加个名字去认，看它是不是散在那一层的
-        guard !place.isEmpty, let inside = resolveLink(place + "/a", from: documentPath), parent(of: inside).isEmpty else { return nil }
-        return displayScope(of: inside)
-    }
-
-    /// 只差大小写的，从写错的那一级起应该是什么：也许错的是上面的文件夹。两个都是逻辑路径。
-    public static func correctedPart(of written: String, as actual: String) -> String {
-        let written = components(of: written), found = components(of: actual)
-        let start = zip(written, found).prefix { $0 == $1 }.count
-        return stripScopePrefix(found.dropFirst(min(start, found.count - 1)).joined(separator: "/"))
-    }
-
+    /// 开头是不是网址的协议（`https:`、`mailto:`）：冒号前面字母打头，只有字母、数字和 `+`、`.`、`-`。`a:b.md` 是，`2026-12-27T12:12.md` 不是。
     static func hasExternalURIScheme(_ text: String) -> Bool {
-        guard let colonIdx = text.firstIndex(of: ":") else { return false }
-        let prefix = text[..<colonIdx]
-        guard !prefix.isEmpty,
-              !prefix.contains("/"),
-              let first = prefix.unicodeScalars.first,
+        guard case (let scheme, _?) = text.split(atFirst: ":"), let first = scheme.unicodeScalars.first,
               (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A)
         else { return false }
-        return prefix.unicodeScalars.allSatisfy {
+        return scheme.unicodeScalars.allSatisfy {
             ($0.value >= 0x41 && $0.value <= 0x5A)
                 || ($0.value >= 0x61 && $0.value <= 0x7A)
                 || ($0.value >= 0x30 && $0.value <= 0x39)
@@ -247,25 +106,13 @@ public enum WorkspacePath {
         }
     }
 
-    /// 把逻辑路径中已存在的各级父文件夹规范成索引里真实的大小写，避免新建文稿时造出仅大小写不同的平行目录。
-    public static func canonicalizingExistingAncestors(of logicalPath: String, folders: Set<String>) -> String {
-        let parts = components(of: logicalPath).map(String.init)
-        guard parts.count >= 2 else { return logicalPath }
-        let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let rootFolders = sortedFolders.filter { !$0.hasScalar("/") }
-        var resolved: [String] = [
-            FileNameCollisionRules.conflictingName(for: parts[0], in: rootFolders) ?? parts[0],
-        ]
-        for segment in parts.dropFirst().dropLast() {
-            let parentPrefix = resolved.joined(separator: "/") + "/"
-            let directChildNames = sortedFolders.compactMap { folder -> String? in
-                folder.removing(prefix: parentPrefix).flatMap { $0.hasScalar("/") ? nil : $0 }
-            }
-            let matched = FileNameCollisionRules.conflictingName(for: segment, in: directChildNames) ?? segment
-            resolved.append(matched)
+    /// 已经有的各级所在文件夹换成索引里真实的大小写，避免新建文稿时造出仅大小写不同的平行目录。
+    public func canonicalizingExistingAncestors(in folders: Set<WorkspacePath>) -> WorkspacePath {
+        names.indices.reduce(WorkspacePath(scope)) { place, level in
+            guard level < names.count - 1 else { return place.appending(names[level]) }
+            let siblings = folders.lazy.filter { $0.names.count == level + 1 && $0.isDescendant(of: place) }.map(\.name)
+            return place.appending(FileNameCollisionRules.conflictingName(for: names[level], in: siblings) ?? names[level])
         }
-        resolved.append(parts.last!)
-        return resolved.joined(separator: "/")
     }
 }
 
@@ -312,6 +159,17 @@ public enum FileNameCollisionRules {
         return caseInsensitiveMatches.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.first
     }
 
+    /// 同上，比的是整条路径：各级名字都不分大小写，在哪一处要一样。
+    public static func conflictingPath(for candidate: WorkspacePath, in existing: some Sequence<WorkspacePath>) -> WorkspacePath? {
+        let wanted = candidate.folded
+        var matches: [WorkspacePath] = []
+        for path in existing where path.scope == candidate.scope && path.names.count == candidate.names.count {
+            if path == candidate { return path }
+            if path.folded == wanted { matches.append(path) }
+        }
+        return matches.min { $0.isListed(before: $1) }
+    }
+
     public static func containsCaseInsensitively<S: Sequence>(
         _ candidate: String,
         in existingNames: S
@@ -343,7 +201,7 @@ extension StringProtocol {
 }
 
 extension String {
-    /// 去掉开头的 `prefix`，不是这样开头的为 nil。按字节比，理由同上：`hasPrefix("iCloud:")` 认不出附标开头的名字。
+    /// 去掉开头的 `prefix`，不是这样开头的为 nil。按字节比，理由同上：`hasPrefix("iCloud://")` 认不出附标开头的名字。
     func removing(prefix: String) -> String? {
         utf8.starts(with: prefix.utf8) ? String(Substring(utf8.dropFirst(prefix.utf8.count))) : nil
     }
@@ -361,44 +219,46 @@ extension String {
 /// 文稿内本地相对链接的匹配结果：严格按精确大小写命中（与 GitHub 及真机 APFS 对齐）；
 /// 仅大小写不同时提示现有的，不静默跳转、也不引导新建撞名文件。以 `/`、`.`、`..` 收尾的只认文件夹。
 public enum LocalLinkMatch: Equatable, Sendable {
-    case exact(String)
+    case exact(WorkspacePath)
     /// 指着一个文件夹。
-    case folder(String)
+    case folder(WorkspacePath)
     /// 真名是这个文件或者文件夹。
-    case caseMismatch(actualPath: String)
-    case missing(suggestedPath: String?)
+    case caseMismatch(actualPath: WorkspacePath)
+    case missing(suggestedPath: WorkspacePath?)
 
     /// 索引里有的一项。
-    enum Listed: Equatable { case file(String), folder(String) }
+    enum Listed: Equatable { case file(WorkspacePath), folder(WorkspacePath) }
 
     /// 链接写的 `path`（`WorkspacePath.resolveLink` 认出来的）可能是哪几个：头一个就是它，再是省略了 `.md` 的。图片（`isMedia`）、写成文件夹的没有省；
     /// 指着整个外部文件夹的（`External://资料`）也没有，外部文件夹外面放不了文件。
-    public static func names(writtenAs path: String, in link: String, isMedia: Bool = false) -> [String] {
-        let isWhole = isMedia || path.hasSuffix(".md") || WorkspacePath.isFolderLink(link) || WorkspacePath.isExternalScopePath(path) && !path.hasScalar("/")
-        return isWhole ? [path] : [path, path + ".md"]
+    public static func names(writtenAs path: WorkspacePath, in link: String, isMedia: Bool = false) -> [WorkspacePath] {
+        let isWhole = isMedia || path.name.hasSuffix(".md") || WorkspacePath.isFolderLink(link) || path.isExternal && path.parent == nil
+        return isWhole ? [path] : [path, path.appendingToName(".md")]
     }
 
     /// 在索引里是哪个文件、哪个文件夹，都不是为空。点链接、断链检查、反向链接都照它认。
     /// `docs.md` 和 `docs` 文件夹都有时，`docs` 是省了 `.md` 的那一篇，`docs/` 才是文件夹。
-    static func listed(_ names: [String], writtenAs link: String, files: Set<String>, folders: Set<String>) -> Listed? {
+    static func listed(_ names: [WorkspacePath], writtenAs link: String, files: Set<WorkspacePath>, folders: Set<WorkspacePath>) -> Listed? {
         let file = WorkspacePath.isFolderLink(link) ? nil : names.first(where: files.contains)
         return file.map(Listed.file) ?? (folders.contains(names[0]) ? .folder(names[0]) : nil)
     }
 
     /// 只差大小写时，真名是哪一个，先后同 `listed`。`files`、`folders` 是 `caseVariants` 查到的。
-    static func caseVariant(of names: [String], writtenAs link: String, files: [String: String], folders: [String: String]) -> String? {
+    static func caseVariant(
+        of names: [WorkspacePath], writtenAs link: String, files: [WorkspacePath: WorkspacePath], folders: [WorkspacePath: WorkspacePath]
+    ) -> WorkspacePath? {
         let file = WorkspacePath.isFolderLink(link) ? nil : names.lazy.compactMap { files[$0] }.first
         return file ?? folders[names[0]]
     }
 
     /// 这些路径里，索引中有只差大小写的，各是哪个。索引只过一遍，一次可以查一批。有几个都对得上时取排在前面的。
-    static func caseVariants(of paths: Set<String>, in names: Set<String>) -> [String: String] {
-        let wanted = Dictionary(paths.map { (PathIdentity.canonicalKey(for: $0), [$0]) }, uniquingKeysWith: +)
+    static func caseVariants(of paths: Set<WorkspacePath>, in names: Set<WorkspacePath>) -> [WorkspacePath: WorkspacePath] {
+        let wanted = Dictionary(grouping: paths, by: \.folded)
         guard !wanted.isEmpty else { return [:] }
-        var found: [String: String] = [:]
+        var found: [WorkspacePath: WorkspacePath] = [:]
         for name in names {
-            for path in wanted[PathIdentity.canonicalKey(for: name)] ?? [] {
-                if let known = found[path], known.localizedStandardCompare(name) != .orderedDescending { continue }
+            for path in wanted[name.folded] ?? [] {
+                if let known = found[path], !name.isListed(before: known) { continue }
                 found[path] = name
             }
         }
@@ -407,11 +267,11 @@ public enum LocalLinkMatch: Equatable, Sendable {
 
     public static func resolve(
         _ link: String,
-        from sourcePath: String,
-        files: Set<String>,
-        folders: Set<String> = []
+        from source: WorkspacePath,
+        files: Set<WorkspacePath>,
+        folders: Set<WorkspacePath> = []
     ) -> LocalLinkMatch {
-        guard let resolved = WorkspacePath.resolveLink(link, from: sourcePath) else {
+        guard let resolved = WorkspacePath.resolveLink(link, from: source) else {
             return .missing(suggestedPath: nil)
         }
         let candidates = names(writtenAs: resolved, in: link)
@@ -427,15 +287,13 @@ public enum LocalLinkMatch: Equatable, Sendable {
         }
 
         // 写成文件夹的不建议新建文稿
-        let segments = WorkspacePath.components(of: WorkspacePath.stripScopePrefix(resolved)).map(String.init)
-        guard !WorkspacePath.isFolderLink(link), segments.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else {
-            return .missing(suggestedPath: nil)
-        }
-        guard let rawSuggested = DocumentFileNaming.newDocument(linkedAs: resolved),
-              !FileNameCollisionRules.containsCaseInsensitively(rawSuggested, in: folders) else { return .missing(suggestedPath: nil) }
-        let suggested = WorkspacePath.canonicalizingExistingAncestors(of: rawSuggested, folders: folders)
+        guard !WorkspacePath.isFolderLink(link), resolved.names.allSatisfy(FileTreeCreateRules.isValidItemName),
+              let name = DocumentFileNaming.newDocument(linkedAs: resolved.name) else { return .missing(suggestedPath: nil) }
+        let written = resolved.container.appending(name)
+        guard FileNameCollisionRules.conflictingPath(for: written, in: folders) == nil else { return .missing(suggestedPath: nil) }
+        let suggested = written.canonicalizingExistingAncestors(in: folders)
         // 没有这个根文件夹的，建不出来；外部文件夹外面没有地方放。规矩同地址栏（`PathResolver.suggestedNewDocumentPath`）
-        let isPlaceKnown = suggested.hasScalar("/") ? folders.contains(WorkspacePath.workspace(of: suggested)) : !WorkspacePath.isExternalScopePath(suggested)
+        let isPlaceKnown = suggested.parent == nil ? !suggested.isExternal : folders.contains(suggested.root)
         return .missing(suggestedPath: isPlaceKnown ? suggested : nil)
     }
 }
@@ -459,78 +317,55 @@ public enum DocumentFileNaming {
         return trimmed + ".md"
     }
 
-    /// 链接指着 `path`，还没有这个文件，新建的话叫什么：`2026.12.26`、`版本1.2` 里的不是扩展名，省了的 `.md` 补上。
+    /// 链接里写的名字是 `name`，还没有这个文件，新建的话叫什么：`2026.12.26`、`版本1.2` 里的不是扩展名，省了的 `.md` 补上。
     /// 图片、PDF 这些系统认得、斟酌又不能编辑的为 nil：建出来的只会是一篇叫这个名字的文字。
-    static func newDocument(linkedAs path: String) -> String? {
-        let ext = (path as NSString).pathExtension
-        if knownTextExtensions.contains(ext.lowercased()) { return path }
-        return !ext.isEmpty && UTType(filenameExtension: ext)?.isDynamic == false ? nil : path + ".md"
-    }
-}
-
-/// 改名、移动与路径迁移规则（供工作区改名/移动前映射并更新全部会话与引用，保证父目录改名不遗漏子文稿）。
-public enum WorkspacePathMigration {
-
-    /// 判断 `candidate` 是否等于 `prefix` 或位于 `prefix/` 之下。
-    public static func matches(_ candidate: String, prefix: String) -> Bool {
-        PathIdentity.matches(candidate, prefix: prefix, caseSensitive: true)
-    }
-
-    /// 将 `candidate` 中的 `oldPrefix` 迁移为 `newPrefix`；不匹配时原样返回 nil。
-    public static func rewritten(_ candidate: String, from oldPrefix: String, to newPrefix: String) -> String? {
-        PathIdentity.rewritten(candidate, from: oldPrefix, to: newPrefix, caseSensitive: true)
-    }
-
-    /// 按原路径中的最长匹配前缀只改一次：A→B、B→C 时，A 不能因中间名又变成 C。
-    public static func rewritten(_ candidate: String, using mappings: [String: String]) -> String? {
-        PathIdentity.rewritten(candidate, using: mappings, caseSensitive: true)
+    static func newDocument(linkedAs name: String) -> String? {
+        let ext = (name as NSString).pathExtension
+        if knownTextExtensions.contains(ext.lowercased()) { return name }
+        return !ext.isEmpty && UTType(filenameExtension: ext)?.isDynamic == false ? nil : name + ".md"
     }
 }
 
 /// 地址栏路径直达解析结果。
 public enum PathResolution: Equatable, Sendable {
-    case document(String)
-    case folder(String)
+    case document(WorkspacePath)
+    case folder(WorkspacePath)
     case settings(SettingsPlace)
     case notFound
 }
 
 /// 地址栏路径直达解析器与模糊文件搜索（纯函数，无 UIKit/文件系统依赖）。
 public enum PathResolver {
+    /// 可以省掉的扩展名。
+    private static let optionalExtensions = [".md", ".markdown"]
 
-    private static func resolveCandidates(
-        _ candidates: [String],
-        documents: Set<String>,
-        folders: Set<String>,
-        sortedDocs: [String],
-        sortedFolders: [String]
-    ) -> PathResolution {
+    /// 索引里的一批，按列给人看的先后排好；`text` 是小写的 `inner`，不分大小写地找时用。
+    private struct Listing {
+        let paths: Set<WorkspacePath>
+        let sorted: [(path: WorkspacePath, text: String)]
+
+        init(_ paths: Set<WorkspacePath>) {
+            self.paths = paths
+            sorted = paths.sortedForListing().map { ($0, $0.inner.lowercased()) }
+        }
+    }
+
+    private static func resolveCandidates(_ candidates: [WorkspacePath], documents: Listing, folders: Listing) -> PathResolution {
         // 1. 精确匹配（含省略 .md / .markdown 扩展名）
         for candidate in candidates {
-            if documents.contains(candidate) { return .document(candidate) }
-            if !candidate.hasSuffix(".md"), documents.contains(candidate + ".md") {
-                return .document(candidate + ".md")
+            if documents.paths.contains(candidate) { return .document(candidate) }
+            for ext in optionalExtensions where !candidate.name.hasSuffix(ext) {
+                let whole = candidate.appendingToName(ext)
+                if documents.paths.contains(whole) { return .document(whole) }
             }
-            if !candidate.hasSuffix(".markdown"), documents.contains(candidate + ".markdown") {
-                return .document(candidate + ".markdown")
-            }
-            if folders.contains(candidate) { return .folder(candidate) }
+            if folders.paths.contains(candidate) { return .folder(candidate) }
         }
 
         // 2. 大小写不敏感精确匹配
-        let lowerCandidates = candidates.map { $0.lowercased() }
-        for lc in lowerCandidates {
-            if let hit = sortedDocs.first(where: {
-                let k = $0.lowercased()
-                return k == lc
-                    || (!lc.hasSuffix(".md") && k == lc + ".md")
-                    || (!lc.hasSuffix(".markdown") && k == lc + ".markdown")
-            }) {
-                return .document(hit)
-            }
-            if let hit = sortedFolders.first(where: { $0.lowercased() == lc }) {
-                return .folder(hit)
-            }
+        for candidate in candidates {
+            let text = candidate.inner.lowercased(), texts = [text] + optionalExtensions.filter { !text.hasSuffix($0) }.map { text + $0 }
+            if let hit = documents.sorted.first(where: { $0.path.scope == candidate.scope && texts.contains($0.text) }) { return .document(hit.path) }
+            if let hit = folders.sorted.first(where: { $0.path.scope == candidate.scope && $0.text == text }) { return .folder(hit.path) }
         }
 
         return .notFound
@@ -538,16 +373,16 @@ public enum PathResolver {
 
     public static func resolve(
         _ raw: String,
-        currentDocument: String?,
-        lastOpenedFolder: String?,
-        workspaceNames: [String],
-        documents: Set<String>,
-        folders: Set<String>,
+        currentDocument: WorkspacePath?,
+        lastOpenedFolder: WorkspacePath?,
+        roots: [WorkspacePath],
+        documents: Set<WorkspacePath>,
+        folders: Set<WorkspacePath>,
         settings: @autoclosure () -> SettingsMap = SettingsMap()
     ) -> PathResolution {
         func resolve(_ input: AddressInput) -> PathResolution {
             self.resolve(
-                input, currentDocument: currentDocument, lastOpenedFolder: lastOpenedFolder, workspaceNames: workspaceNames,
+                input, currentDocument: currentDocument, lastOpenedFolder: lastOpenedFolder, roots: roots,
                 documents: documents, folders: folders, settings: settings()
             )
         }
@@ -565,123 +400,60 @@ public enum PathResolver {
 
     private static func resolve(
         _ input: AddressInput,
-        currentDocument: String?,
-        lastOpenedFolder: String?,
-        workspaceNames: [String],
-        documents: Set<String>,
-        folders: Set<String>,
+        currentDocument: WorkspacePath?,
+        lastOpenedFolder: WorkspacePath?,
+        roots: [WorkspacePath],
+        documents: Set<WorkspacePath>,
+        folders: Set<WorkspacePath>,
         settings: @autoclosure () -> SettingsMap
     ) -> PathResolution {
         if input.place == .settings { return settings().place(at: input.path).map(PathResolution.settings) ?? .notFound }
         var cleaned = input.path
         while let rest = cleaned.removing(prefix: "~/") { cleaned = rest }
         while let rest = cleaned.removing(prefix: "./") { cleaned = rest }
-        cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        while cleaned.contains("//") { cleaned = cleaned.replacingOccurrences(of: "//", with: "/") }
-        guard !cleaned.isEmpty else { return .notFound }
+        let names = WorkspacePath.components(of: cleaned).map(String.init)
+        guard !names.isEmpty else { return .notFound }
         // 写了开头的只在那一处找，没有就是没有
         if case .files(let scope)? = input.place {
-            return resolve(cleaned, in: scope, workspaceNames: workspaceNames, documents: documents, folders: folders)
-        }
-
-        let sortedDocs = documents.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        let sortedFolders = folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-
-        // 1. 先尝试当前文稿相对路径与当前工作区字面路径。名字里真有 `#`、`%20` 的先照原样找，再当链接解开
-        var contextCandidates: [String] = []
-        if let doc = currentDocument {
-            contextCandidates += [LinkAddress.encoded(cleaned), cleaned].compactMap { WorkspacePath.resolveLink($0, from: doc) }
-        }
-        if let doc = currentDocument {
-            let parent = WorkspacePath.parent(of: doc)
-            let ws = parent.isEmpty ? "" : WorkspacePath.workspace(of: doc)
-            if !ws.isEmpty { contextCandidates.append("\(ws)/\(cleaned)") }
-        }
-        if !contextCandidates.isEmpty {
-            let contextHit = resolveCandidates(
-                contextCandidates,
-                documents: documents,
-                folders: folders,
-                sortedDocs: sortedDocs,
-                sortedFolders: sortedFolders
+            return resolveCandidates(
+                [WorkspacePath(scope, names)] + roots.filter { $0.scope == scope }.map { $0.appending(contentsOf: names) },
+                documents: Listing(documents.filter { $0.scope == scope }), folders: Listing(folders.filter { $0.scope == scope })
             )
-            if contextHit != .notFound {
-                return contextHit
-            }
         }
 
-        var candidates: [String] = []
-        if let last = lastOpenedFolder, !last.isEmpty {
-            let ws = WorkspacePath.workspace(of: last)
-            if !ws.isEmpty { candidates.append("\(ws)/\(cleaned)") }
-        }
-        candidates.append(cleaned)
-        // 支持省略前缀输入展示路径（如 `日记/a.md`、`草稿.md`）命中 `iCloud:` 与 `External:` 路径
-        if !WorkspacePath.isICloudContainerPath(cleaned) && !WorkspacePath.isExternalScopePath(cleaned) {
-            candidates.append(WorkspacePath.iCloudScopePrefix + cleaned)
-            candidates.append(WorkspacePath.externalScopePrefix + cleaned)
-        }
-        for ws in workspaceNames {
-            candidates.append("\(ws)/\(cleaned)")
+        let documents = Listing(documents), folders = Listing(folders)
+        // 1. 先尝试当前文稿相对路径与当前工作区字面路径。名字里真有 `#`、`%20` 的先照原样找，再当链接解开
+        if let document = currentDocument {
+            var beside = [LinkAddress.relative(names), names.joined(separator: "/")].compactMap { WorkspacePath.resolveLink($0, from: document) }
+            if document.parent != nil { beside.append(document.root.appending(contentsOf: names)) }
+            let hit = resolveCandidates(beside, documents: documents, folders: folders)
+            if hit != .notFound { return hit }
         }
 
-        let direct = resolveCandidates(
-            candidates,
-            documents: documents,
-            folders: folders,
-            sortedDocs: sortedDocs,
-            sortedFolders: sortedFolders
-        )
-        if direct != .notFound {
-            return direct
-        }
+        // 不写开头的，几处都找（如 `日记/a.md`、`草稿.md`）
+        let starts = [lastOpenedFolder?.root].compactMap(\.self).filter { !$0.names.isEmpty } + WorkspaceScope.allCases.map { WorkspacePath($0) } + roots
+        let direct = resolveCandidates(starts.map { $0.appending(contentsOf: names) }, documents: documents, folders: folders)
+        if direct != .notFound { return direct }
 
         // 2. 跨工作区后缀路径匹配（如在起始页输入 `docs/scope.md`）
-        let lowCleaned = cleaned.lowercased()
-        let suffixNeedle = "/" + lowCleaned
-        let suffixNeedleMd = lowCleaned.hasSuffix(".md") ? suffixNeedle : suffixNeedle + ".md"
-        let suffixNeedleMarkdown = lowCleaned.hasSuffix(".markdown") ? suffixNeedle : suffixNeedle + ".markdown"
-        if let hit = sortedDocs.first(where: {
-            let low = $0.lowercased()
-            return low.hasSuffix(suffixNeedle) || low.hasSuffix(suffixNeedleMd) || low.hasSuffix(suffixNeedleMarkdown)
-        }) {
-            return .document(hit)
-        }
-        if let hit = sortedFolders.first(where: { $0.lowercased().hasSuffix(suffixNeedle) }) {
-            return .folder(hit)
-        }
-
+        let text = names.joined(separator: "/").lowercased()
+        let endings = ([text] + optionalExtensions.filter { !text.hasSuffix($0) }.map { text + $0 }).map { "/" + $0 }
+        if let hit = documents.sorted.first(where: { document in endings.contains(where: document.text.hasSuffix) }) { return .document(hit.path) }
+        if let hit = folders.sorted.first(where: { $0.text.hasSuffix("/" + text) }) { return .folder(hit.path) }
         return .notFound
     }
 
-    private static func resolve(
-        _ path: String,
-        in scope: WorkspaceDisplayScope,
-        workspaceNames: [String],
-        documents: Set<String>,
-        folders: Set<String>
-    ) -> PathResolution {
-        let documents = documents.filter { WorkspacePath.displayScope(of: $0) == scope }
-        let folders = folders.filter { WorkspacePath.displayScope(of: $0) == scope }
-        let roots = workspaceNames.filter { WorkspacePath.displayScope(of: $0) == scope }
-        return resolveCandidates(
-            [WorkspacePath.logicalPath(path, in: scope)] + roots.map { "\($0)/\(path)" },
-            documents: documents,
-            folders: folders,
-            sortedDocs: documents.sorted { $0.localizedStandardCompare($1) == .orderedAscending },
-            sortedFolders: folders.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        )
-    }
-
-    /// 当用户输入了一个不存在但形态有效的路径时，建议新建并打开的完整路径。写了开头的只建在那一处，那里没有这个根文件夹就不建议；设置里不能新建。
+    /// 当用户输入了一个不存在但形态有效的路径时，建议新建并打开的完整路径。写了开头的只建在那一处，那里没有这个根文件夹就不建议；
+    /// 设置里不能新建；写得像网址的（`https:`、写错的 `Local:/`）也不建议，名字真是这样的要写上开头。头一级就是列着的根文件夹的
+    /// （`Q4:计划/新稿.md`）不是网址。
     public static func suggestedNewDocumentPath(
         from raw: String,
-        currentDocument: String?,
-        defaultWorkspace: String?,
-        workspaceNames: [String],
-        documents: Set<String>,
-        folders: Set<String>
-    ) -> String? {
+        currentDocument: WorkspacePath?,
+        defaultWorkspace: WorkspacePath?,
+        roots: [WorkspacePath],
+        documents: Set<WorkspacePath>,
+        folders: Set<WorkspacePath>
+    ) -> WorkspacePath? {
         let input = AddressInput(raw)
         var cleaned = input.path
         guard input.place != .settings,
@@ -690,66 +462,42 @@ public enum PathResolver {
               !cleaned.hasSuffix("/"),
               !cleaned.contains("//")
         else { return nil }
+        let looksLikeURL = input.place == nil && WorkspacePath.hasExternalURIScheme(cleaned)
 
         while let rest = cleaned.removing(prefix: "/") ?? cleaned.removing(prefix: "./") { cleaned = rest }
-        guard !cleaned.isEmpty else { return nil }
-        let segments = WorkspacePath.components(of: cleaned, omittingEmpty: false)
-        guard !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
-        let segmentStrings = segments.map(String.init)
-        guard segmentStrings.allSatisfy({ FileTreeCreateRules.isValidItemName($0) }) else { return nil }
-        let lowerCleaned = cleaned.lowercased()
-        guard input.place != nil || cleaned.hasScalar("/") || lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown")
-        else { return nil }
+        var names = WorkspacePath.components(of: cleaned, omittingEmpty: false).map(String.init)
+        guard !names.isEmpty, names.allSatisfy(FileTreeCreateRules.isValidItemName) else { return nil }
+        let hasExtension = optionalExtensions.contains(where: cleaned.lowercased().hasSuffix)
+        guard input.place != nil || names.count > 1 || hasExtension else { return nil }
+
+        // 打的头一级是哪个根文件夹。没写开头的几处依次找，先后同文件面板
+        let scopes = if case .files(let scope)? = input.place { [scope] } else { WorkspaceScope.allCases }
+        let root = names.count == 1 ? nil : scopes.lazy.compactMap {
+            FileNameCollisionRules.conflictingPath(for: WorkspacePath($0, [names[0]]), in: roots)
+        }.first
+        guard root != nil || !looksLikeURL else { return nil }
 
         guard resolve(
-            raw,
-            currentDocument: currentDocument,
-            lastOpenedFolder: nil,
-            workspaceNames: workspaceNames,
-            documents: documents,
-            folders: folders
+            raw, currentDocument: currentDocument, lastOpenedFolder: nil, roots: roots, documents: documents, folders: folders
         ) == .notFound else { return nil }
 
-        let finalName = (lowerCleaned.hasSuffix(".md") || lowerCleaned.hasSuffix(".markdown")) ? cleaned : cleaned + ".md"
-        let firstSeg = WorkspacePath.workspace(of: finalName)
-
-        let candidatePath: String
-        if case .files(let scope)? = input.place {
-            let suffix = WorkspacePath.relative(finalName)
-            let roots = workspaceNames.filter { WorkspacePath.displayScope(of: $0) == scope }
-            let root = WorkspacePath.logicalPath(firstSeg, in: scope)
-            if !suffix.isEmpty {
-                guard let known = FileNameCollisionRules.conflictingName(for: root, in: roots) else { return nil }
-                candidatePath = "\(known)/\(suffix)"
-            } else {
-                // 直接放在根目录下。外部文件夹外面没有地方放；iCloud 用不了时也不建议
-                guard scope == .workspace || scope == .iCloud && !roots.isEmpty else { return nil }
-                candidatePath = root
-            }
-        } else if let matchedWorkspace = FileNameCollisionRules.conflictingName(for: firstSeg, in: workspaceNames)
-            ?? FileNameCollisionRules.conflictingName(for: WorkspacePath.iCloudLogicalRoot(forFolderName: firstSeg), in: workspaceNames)
-            ?? FileNameCollisionRules.conflictingName(for: WorkspacePath.externalLogicalRoot(forFolderName: firstSeg), in: workspaceNames),
-            !WorkspacePath.relative(finalName).isEmpty
-        {
-            candidatePath = "\(matchedWorkspace)/\(WorkspacePath.relative(finalName))"
-        } else if let doc = currentDocument {
-            let parent = WorkspacePath.parent(of: doc)
-            if parent.isEmpty {
-                // 当前文稿在根目录（本地或 iCloud），同级相对建在根目录
-                candidatePath = WorkspacePath.isICloudContainerPath(doc)
-                    ? WorkspacePath.iCloudScopePrefix + finalName
-                    : finalName
-            } else {
-                let base = WorkspacePath.workspace(of: doc)
-                guard !base.isEmpty else { return nil }
-                candidatePath = "\(base)/\(finalName)"
-            }
+        if !hasExtension { names[names.count - 1] += ".md" }
+        let candidate: WorkspacePath
+        if let root {
+            candidate = root.appending(contentsOf: names.dropFirst())
+        } else if case .files(let scope)? = input.place {
+            // 直接放在根目录下。外部文件夹外面没有地方放；iCloud 用不了时也不建议
+            guard names.count == 1, scope == .local || scope == .iCloud && roots.contains(where: \.isInICloud) else { return nil }
+            candidate = WorkspacePath(scope, names)
+        } else if let document = currentDocument {
+            // 当前文稿散在根目录里的，建在它旁边；别的建在它的根文件夹里
+            candidate = (document.parent == nil ? document.container : document.root).appending(contentsOf: names)
         } else {
-            guard let base = defaultWorkspace, !base.isEmpty else { return nil }
-            candidatePath = "\(base)/\(finalName)"
+            guard let defaultWorkspace else { return nil }
+            candidate = defaultWorkspace.appending(contentsOf: names)
         }
 
-        return WorkspacePath.canonicalizingExistingAncestors(of: candidatePath, folders: folders)
+        return candidate.canonicalizingExistingAncestors(in: folders)
     }
 
     /// 打的字对得上哪几个：名字对得上的在前，再是路径对得上的。空着的全都要，先后不变。

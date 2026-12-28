@@ -25,8 +25,8 @@ extension Notification.Name {
 final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationControllerDelegate {
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
-    /// 正在写的是哪一篇（逻辑路径）。
-    private let documentPath: () -> String
+    /// 正在写的是哪一篇。
+    private let documentPath: () -> WorkspacePath?
     private let onDidProgrammaticEdit: () -> Void
     private let isHardwareKeyboardConnected: () -> Bool
 
@@ -50,7 +50,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView: EditorTextView,
         structure: DocumentStructureModule,
         preferences: EditorPreferences,
-        documentPath: @escaping () -> String,
+        documentPath: @escaping () -> WorkspacePath?,
         isHardwareKeyboardConnected: @escaping () -> Bool = { GCKeyboard.coalesced != nil },
         onDidProgrammaticEdit: @escaping () -> Void
     ) {
@@ -465,7 +465,8 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         guard isFormattingAllowed, textView.selectedRanges.count == 1, !board.hasImages else { return false }
         // 网址在哪儿都照原样写，没有选中字就不用读
         guard let address = CopiedPath.address ?? (selection.length > 0 ? board.string.flatMap(FormatToggle.webAddress) : nil),
-              let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: structure.index, of: documentPath())
+              let document = documentPath(),
+              let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: structure.index, of: document)
         else { return false }
         applyDocumentEdit(edit)
         return true

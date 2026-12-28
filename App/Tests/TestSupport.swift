@@ -42,11 +42,11 @@ final class MemoryDefaults: UserDefaults {
 
 extension UserDefaults {
     /// 存好这几条收藏，第一条最新。iCloud 里的，`kv` 里已经有的照它的记录存。
-    func saveFavorites(_ paths: [String], folders: Set<String> = [], matching kv: InMemoryCloudKVStore? = nil) {
+    func saveFavorites(_ paths: [WorkspacePath], folders: Set<WorkspacePath> = [], matching kv: InMemoryCloudKVStore? = nil) {
         let now = Date().timeIntervalSince1970
         let entries = paths.enumerated().map { offset, path in
             let entry = FavoriteEntry(
-                location: .forLogicalPath(path, roots: []), isFolder: folders.contains(path), addedAt: now - Double(offset)
+                location: FavoriteLocation(path, roots: []), isFolder: folders.contains(path), addedAt: now - Double(offset)
             )
             return kv?.favoriteRecords.first { $0.key == entry.syncRecord?.key }.map { FavoriteEntry(record: $0) } ?? entry
         }
@@ -173,7 +173,7 @@ extension XCTestCase {
 
     /// 窗口里这一篇的会话，等它读完。
     @MainActor @nonobjc
-    func loadedSession(_ path: String, in win: WindowModel) async throws -> DocumentSession {
+    func loadedSession(_ path: WorkspacePath, in win: WindowModel) async throws -> DocumentSession {
         let session = try XCTUnwrap(win.documentSession(for: path))
         try await waitUntil { session.isLoaded }
         return session

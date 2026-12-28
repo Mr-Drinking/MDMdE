@@ -14,7 +14,7 @@ final class FileActivityTests: XCTestCase {
     /// 每一种操作：提供器不回应时，那一行转圈、能取消；取消当场不转了，磁盘没变，不弹提示；提供器回来以后不补做；再做一次照常做成。
     func testEveryWaitingOperationCanBeCancelledFromItsRow() async throws {
         struct Case {
-            let name: String, kind: FileActivity.Kind, row: String, start: @MainActor (WindowModel) -> Void
+            let name: String, kind: FileActivity.Kind, row: WorkspacePath, start: @MainActor (WindowModel) -> Void
             let isDone: (Env) -> Bool
         }
         let cases: [Case] = [
@@ -131,14 +131,14 @@ final class FileActivityTests: XCTestCase {
     /// 没存的字也不丢。提供器回来以后照常存进原来的名字，不会又改了名。
     func testCancellingARenameGivesThePageBack() async throws {
         var waiting: [(Env, DocumentSession, DispatchSemaphore, String)] = []
-        let path = "甲夹/稿.md"
+        let path: WorkspacePath = "甲夹/稿.md"
         for keepsTyping in [true, false] {
             let env = try makeEnv()
             env.window.openFile(path)
             let session = try XCTUnwrap(env.window.documentSession(for: path))
             try await waitUntil { session.isLoaded }
             // 占着读：写不进去，编辑照常。占着写的话，系统会先锁住编辑，打不进字
-            let lock = await occupy(env.documents.appending(path: path), reading: true)
+            let lock = await occupy(env.documents.appending(path: path.inner), reading: true)
             session.applyExternalBatchReplacement("没存的字\n")
             XCTAssertTrue(session.hasUnsavedChanges)
             env.window.rename(path: path, to: "改了.md")
@@ -157,7 +157,7 @@ final class FileActivityTests: XCTestCase {
             lock.signal()
         }
         for (env, session, _, text) in waiting {
-            try await waitUntil { (try? String(contentsOf: env.documents.appending(path: path), encoding: .utf8)) == text }
+            try await waitUntil { (try? String(contentsOf: env.documents.appending(path: path.inner), encoding: .utf8)) == text }
             XCTAssertFalse(env.has("甲夹/改了.md"))
             XCTAssertEqual(env.window.currentDocument, path)
             XCTAssertFalse(session.isClosed || session.hasExternalConflict)
@@ -169,10 +169,10 @@ final class FileActivityTests: XCTestCase {
     func testCancellingAfterAFreezeSaysNothing() async throws {
         let env = try makeEnv()
         let lock = try await holdCopyDirectory(env.cloud.appending(path: "云夹"))
-        env.window.rename(path: "iCloud:云夹/云稿.md", to: "改了.md")
-        try await waitUntil { !env.window.fileActivities(on: "iCloud:云夹/云稿.md").isEmpty }
+        env.window.rename(path: "iCloud://云夹/云稿.md", to: "改了.md")
+        try await waitUntil { !env.window.fileActivities(on: "iCloud://云夹/云稿.md").isEmpty }
         env.store.setICloudFrozen(true)
-        let activity = try XCTUnwrap(env.window.fileActivities(on: "iCloud:云夹/云稿.md").first, "变灰的那一行也要能取消")
+        let activity = try XCTUnwrap(env.window.fileActivities(on: "iCloud://云夹/云稿.md").first, "变灰的那一行也要能取消")
         env.window.shared.fileActivities.cancel(activity)
         lock.signal()
         try await Task.sleep(for: .milliseconds(300))
@@ -227,11 +227,11 @@ final class FileActivityTests: XCTestCase {
             folders.append(folder)
         }
         let lock = try await holdCopyDirectory(folders[1])
-        env.window.rename(path: "External:资料 2/稿.md", to: "改了.md")
-        try await waitUntil { !env.window.fileActivities(on: "External:资料 2/稿.md").isEmpty }
-        env.window.removeWorkspace(named: "External:资料")
-        try await waitUntil { env.store.workspace(named: "External:资料 2") == nil }
-        XCTAssertEqual(env.window.fileActivities(on: "External:资料/稿.md").map(\.kind), [.rename])
+        env.window.rename(path: "External://资料 2/稿.md", to: "改了.md")
+        try await waitUntil { !env.window.fileActivities(on: "External://资料 2/稿.md").isEmpty }
+        env.window.removeWorkspace(at: "External://资料")
+        try await waitUntil { env.store.workspace(at: "External://资料 2") == nil }
+        XCTAssertEqual(env.window.fileActivities(on: "External://资料/稿.md").map(\.kind), [.rename])
         lock.signal()
         try await waitUntil { FileManager.default.fileExists(atPath: folders[1].appending(path: "改了.md").path) }
         try await waitUntil { env.window.shared.fileActivities.slow.isEmpty }

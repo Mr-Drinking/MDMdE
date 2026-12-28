@@ -435,8 +435,7 @@ extension CopyPathStyle {
     }
 
     fileprivate var example: String {
-        let path = "斟酌笔记/写作/大纲.md"
-        return WorkspacePath.copyablePath(of: path, style: self)
+        WorkspaceStore.defaultWorkspacePath.appending("写作").appending("大纲.md").copyable(self)
     }
 }
 
@@ -619,8 +618,8 @@ private struct AssetFolderSettings: View {
             // 根目录下的不能用系统的保留名
             if AssetFolderRules.validatedFolderName(folderName, forbiddingReservedRootNames: target.isRoot) == nil {
                 Text(target.isRoot
-                    ? "文件夹名不能是空的，不能带“/”或“:”，不能以“.”开头，也不能使用系统保留名“Inbox”。"
-                    : "文件夹名不能是空的，不能带“/”或“:”，也不能以“.”开头。")
+                    ? "文件夹名不能是空的，不能带“/”，不能以“.”开头，也不能使用系统保留名“Inbox”。"
+                    : "文件夹名不能是空的，不能带“/”，也不能以“.”开头。")
                     .foregroundStyle(.red)
             } else {
                 Text("路径上已经有同名的文件夹时，直接放进去。")

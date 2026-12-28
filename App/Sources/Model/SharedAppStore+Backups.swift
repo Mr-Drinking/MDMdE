@@ -26,7 +26,7 @@ extension SharedAppStore {
             guard let self else { return nil }
             let info = try? FileManager.default.attributesOfItem(atPath: url.path)
             let fileID = (info?[.systemFileNumber] as? NSNumber)?.stringValue
-            let cloud = WorkspacePath.isICloudContainerPath(path) || store.isOwnICloudContainerURL(url)
+            let cloud = path.isInICloud || store.isOwnICloudContainerURL(url)
             let hasCloudAccount = cloud && iCloudSync != nil
             return BackupOrigin(url: url, fileID: fileID,
                                 account: hasCloudAccount ? iCloudSync?.connectedAccount : nil,
@@ -78,7 +78,7 @@ extension SharedAppStore {
         return ready.first(where: \.isPrimaryTabPersistence) ?? ready.first
     }
 
-    func waitingForBackup(of path: String) -> Bool {
+    func waitingForBackup(of path: WorkspacePath) -> Bool {
         scanningBackups || waitingBackups.contains { $0.logicalPath == path }
     }
 
@@ -90,7 +90,7 @@ extension SharedAppStore {
         for saved in pending {
             let path = saved.logicalPath
             let stage = store.stage(ofPath: path)
-            if stage == .waiting || stage == .incomplete || (isReloadingFrozenICloud && WorkspacePath.isICloudContainerPath(path)) {
+            if stage == .waiting || stage == .incomplete || (isReloadingFrozenICloud && path.isInICloud) {
                 waitingBackups.append(saved)
                 continue
             }
@@ -111,9 +111,9 @@ extension SharedAppStore {
     }
 
     /// 所在的外部文件夹换了名字，还等着的备份跟着换，不然按旧名字就找不到了。磁盘上的也当场换：没等到就退出的，下次启动还认得。
-    func renameWaitingBackups(using mappings: [String: String]) {
+    func renameWaitingBackups(using mappings: [WorkspacePath: WorkspacePath]) {
         for index in waitingBackups.indices {
-            guard let path = WorkspacePathMigration.rewritten(waitingBackups[index].logicalPath, using: mappings) else { continue }
+            guard let path = waitingBackups[index].logicalPath.rewritten(using: mappings) else { continue }
             waitingBackups[index] = waitingBackups[index].renamed(to: path)
             sessions.backups?.write(waitingBackups[index])
         }

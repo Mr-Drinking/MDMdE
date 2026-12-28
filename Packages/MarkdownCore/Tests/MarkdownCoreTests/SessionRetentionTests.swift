@@ -201,7 +201,7 @@ extension SessionTimingTests {
         let w = World()
         let url = URL(fileURLWithPath: "/cloud/下载中.md")
         w.files.install("云端原文", at: url)
-        let draft = SlowDownload(logicalPath: "iCloud:下载中.md", document: MemoryDocument(fileURL: url, files: w.files),
+        let draft = SlowDownload(logicalPath: "iCloud://下载中.md", document: MemoryDocument(fileURL: url, files: w.files),
                                  files: w.files, clock: w.files.clock)
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         for _ in 0..<100 where !draft.isDownloadingFromICloud { await Task.yield() }
@@ -230,7 +230,7 @@ extension SessionTimingTests {
         let w = World()
         let url = URL(fileURLWithPath: "/cloud/放弃时还在下载.md")
         w.files.install("云端原文", at: url)
-        let draft = FailingDownload(logicalPath: "iCloud:放弃时还在下载.md", document: MemoryDocument(fileURL: url, files: w.files),
+        let draft = FailingDownload(logicalPath: "iCloud://放弃时还在下载.md", document: MemoryDocument(fileURL: url, files: w.files),
                                     files: w.files, clock: w.files.clock)
         _ = w.pool.obtain(path: draft.logicalPath, fileURL: url, reuse: { _ in }, create: { draft })
         for _ in 0..<100 where !draft.isDownloadingFromICloud { await Task.yield() }

@@ -98,13 +98,13 @@ private final class FolderRun {
         return list.compactMap { ($0["id"] as? String).flatMap(UUID.init(uuidString:)) }
     }
     private func mark(at url: URL?) -> String? { url.flatMap { try? String(contentsOf: $0.appending(path: ".mark"), encoding: .utf8) } }
-    private func mark(ofPath path: String) -> String? { store.url(for: path).flatMap { mark(at: $0.deletingLastPathComponent()) } }
-    private func favoritePath(_ key: String) -> String? {
+    private func mark(ofPath path: WorkspacePath) -> String? { store.url(for: path).flatMap { mark(at: $0.deletingLastPathComponent()) } }
+    private func favoritePath(_ key: String) -> WorkspacePath? {
         guard case .entries(let list) = FavoriteEntryStorage.decode(defaults.data(forKey: "mdmde_favoriteEntries_v2")),
               let e = list.first(where: { "\($0.addedAt)" == key }), case .workspace(let p) = e.location else { return nil }
         return p
     }
-    private func path(of ref: Ref) -> String? {
+    private func path(of ref: Ref) -> WorkspacePath? {
         ref.isTab ? windows[0].tabs.first { $0.id.uuidString == ref.key }?.documentPath : favoritePath(ref.key)
     }
 
@@ -136,7 +136,7 @@ private final class FolderRun {
                 await store.rescanAllWorkspacesAsync()
                 for _ in 0..<12 { await Task.yield() }
             }
-            log.append("  → " + rows.map { "\($0.name)=\($0.bookmarkNeedsReauth ? "待授权" : mark(at: $0.rootURL) ?? "空")" }.joined(separator: "，"))
+            log.append("  → " + rows.map { "\($0.path.address)=\($0.bookmarkNeedsReauth ? "待授权" : mark(at: $0.rootURL) ?? "空")" }.joined(separator: "，"))
             if let problem = await check(ops, busy: relaunched ? [] : busy) { return problem }
             if !unfinished.isEmpty { return "没做成也没提示：\(unfinished)" }
         }
@@ -166,11 +166,11 @@ private final class FolderRun {
         case 24..<34:
             guard let f = pick(alive), let row = pick(rows.filter { $0.bookmarkNeedsReauth }) else { return nil }
             w.mountFolder(url: folders[f].url!, replacingWorkspaceID: row.id)
-            return Launched(text: "替 \(row.name) 重新选 \(folders[f].mark) \(short(folders[f].url))", reauth: (row.id, f), picks: f, isDone: mountDone)
+            return Launched(text: "替 \(row.path.address) 重新选 \(folders[f].mark) \(short(folders[f].url))", reauth: (row.id, f), picks: f, isDone: mountDone)
         case 34..<48:
             guard let row = pick(rows) else { return nil }
-            w.removeWorkspace(named: row.name)
-            return Launched(text: "移除 \(row.name)", removes: row.id, isDone: { [weak self] in
+            w.removeWorkspace(at: row.path)
+            return Launched(text: "移除 \(row.path.address)", removes: row.id, isDone: { [weak self] in
                 w.pendingErrorAlert != nil || self?.mounted().contains(row.id) == false
             })
         case 48..<62:
@@ -198,7 +198,7 @@ private final class FolderRun {
             return Launched(text: "收回书签 \(folders[f].past.map { short($0) })", isDone: { true })
         case 78..<90:
             guard let row = pick(rows.filter { !$0.bookmarkNeedsReauth }), let file = pick(["稿.md", "净.md"]), let m = mark(at: row.rootURL) else { return nil }
-            let path = "\(row.name)/\(file)"
+            let path = row.path.appending(file)
             guard store.isFile(path) else { return nil }
             if chance(50) {
                 windows[0].openFile(path, inNewTab: true)
@@ -206,14 +206,14 @@ private final class FolderRun {
                 guard windows[0].currentDocument == path else { return nil }
                 let session = windows[0].documentSession(for: path, tabID: tab)
                 refs.append(Ref(isTab: true, key: tab.uuidString, file: file, row: row.id, mark: m))
-                return Launched(text: "打开文稿 \(path)（\(m)）", isDone: { session?.isLoaded != false || session?.loadError != nil || session?.isClosed == true })
+                return Launched(text: "打开文稿 \(path.address)（\(m)）", isDone: { session?.isLoaded != false || session?.loadError != nil || session?.isClosed == true })
             }
             guard !windows[0].favorites.contains(path) else { return nil }
             windows[0].toggleFavorite(path)
             guard case .entries(let list) = FavoriteEntryStorage.decode(defaults.data(forKey: "mdmde_favoriteEntries_v2")),
                   let e = list.first(where: { $0.location == .workspace(path) }) else { return nil }
             refs.append(Ref(isTab: false, key: "\(e.addedAt)", file: file, row: row.id, mark: m))
-            return Launched(text: "收藏 \(path)（\(m)）", isDone: { true })
+            return Launched(text: "收藏 \(path.address)（\(m)）", isDone: { true })
         case 90..<95:
             for ref in refs where ref.isTab {
                 guard let tab = windows[0].tabs.first(where: { $0.id.uuidString == ref.key }), let s = windows[0].existingSession(for: tab),
@@ -263,25 +263,25 @@ private final class FolderRun {
         for var ref in refs {
             let now = path(of: ref), what = "\(ref.isTab ? "标签页" : "收藏") \(ref.mark)/\(ref.file)"
             if let row = rows.first(where: { $0.id == ref.row }) {
-                guard let now else { return "引用没了：\(what)，它的行还在，叫 \(row.name)" }
-                if now != "\(row.name)/\(ref.file)" { return "引用没跟上：\(what) 记着 \(now)（\(mark(ofPath: now) ?? "打不开")），它的行叫 \(row.name)" }
+                guard let now else { return "引用没了：\(what)，它的行还在，叫 \(row.path.address)" }
+                if now != row.path.appending(ref.file) { return "引用没跟上：\(what) 记着 \(now.address)（\(mark(ofPath: now) ?? "打不开")），它的行叫 \(row.path.address)" }
                 // 行换了文件夹（重新授权到别处、原址来了新的）是定好的规则：先认地址
                 if let m = mark(at: row.rootURL), m != ref.mark { ref.mark = m }
                 if let m = mark(ofPath: now), m != ref.mark { return "引用指到别人：\(what) 指着 \(m)" }
                 kept.append(ref)
             } else if table.contains(ref.row) {
-                if let now, let m = mark(ofPath: now), m != ref.mark { return "没列出来的行，引用指到别人：\(what) 记着 \(now)，那是 \(m)" }
+                if let now, let m = mark(ofPath: now), m != ref.mark { return "没列出来的行，引用指到别人：\(what) 记着 \(now.address)，那是 \(m)" }
                 if now != nil { kept.append(ref) }
             } else {
                 guard let now else { continue }
                 // 并进了另一行，或者移除以后又重新选了一次
                 let targets = ops.compactMap { $0.reauth?.row == ref.row ? folders[$0.reauth!.folder].mark : nil }
-                if let row = rows.first(where: { now == "\($0.name)/\(ref.file)" }), let m = mark(at: row.rootURL), targets.contains(m) || m == ref.mark {
+                if let row = rows.first(where: { now == "\($0.path)/\(ref.file)" }), let m = mark(at: row.rootURL), targets.contains(m) || m == ref.mark {
                     ref.row = row.id; ref.mark = m; kept.append(ref)
                     continue
                 }
-                if let m = mark(ofPath: now) { return "移除以后引用指到别人：\(what) 记着 \(now)，那是 \(m)" }
-                if !ref.isTab { return "移除以后收藏没清：\(what) 记着 \(now)" }
+                if let m = mark(ofPath: now) { return "移除以后引用指到别人：\(what) 记着 \(now.address)，那是 \(m)" }
+                if !ref.isTab { return "移除以后收藏没清：\(what) 记着 \(now.address)" }
             }
         }
         refs = kept
@@ -300,7 +300,7 @@ private final class FolderRun {
         for (id, url, interruptions, m) in busy {
             guard let row = listed.first(where: { $0.id == id }), row.rootURL?.path == url.path, mark(at: url) == m,
                   !reauthed.contains(id) else { continue }
-            if ledger.interruptionCount(url) != interruptions { return "能用的行访问断过：\(row.name)" }
+            if ledger.interruptionCount(url) != interruptions { return "能用的行访问断过：\(row.path.address)" }
         }
         // 开着的会话：原件没动过的不能断开，字不能写进别人的文件夹
         for ref in refs where ref.isTab {
@@ -309,7 +309,7 @@ private final class FolderRun {
             let home = s.originalURL.deletingLastPathComponent()
             let still = mark(at: home) == ref.mark && folders.first { $0.mark == ref.mark }?.past.last?.path == home.path
             let neverMoved = folders.first { $0.mark == ref.mark }?.past.count == 1
-            if still, neverMoved, s.isDetached { return "好好的稿断开了：\(ref.mark)/\(ref.file)，页面叫 \(tab.documentPath ?? "")" }
+            if still, neverMoved, s.isDetached { return "好好的稿断开了：\(ref.mark)/\(ref.file)，页面叫 \(tab.documentPath?.address ?? "")" }
             if still, neverMoved, rows.contains(where: { $0.id == ref.row && !$0.bookmarkNeedsReauth }), s.hasUnsavedChanges {
                 var saved = await s.flushSaveIfNeeded()
                 for _ in 0..<100 where !saved { try? await Task.sleep(for: .milliseconds(5)); saved = await s.flushSaveIfNeeded() }

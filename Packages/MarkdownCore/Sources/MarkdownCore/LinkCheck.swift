@@ -19,11 +19,19 @@ public enum DiskPresence: Equatable, Sendable {
 @available(macOS 14, iOS 17, *)
 public enum LinkCheck {
     public struct BrokenLink: Equatable, Sendable {
+        /// 链接指着哪儿。
+        public enum Target: Equatable, Sendable {
+            /// 一个文件、文件夹。指向本篇标题的是本篇。
+            case path(WorkspacePath)
+            /// 设置里的一级，`Settings://` 后面写的。
+            case setting(String)
+        }
+
         public enum Reason: Equatable, Sendable {
-            /// 没有这个文件。iCloud 里的（`target` 带着 `iCloud:`）也可能只是还没同步到这台设备，App 分不出来，界面上要这样说。
+            /// 没有这个文件。iCloud 里的也可能只是还没同步到这台设备，App 分不出来，界面上要这样说。
             case noFile
             /// 只差大小写，后面是真名。GitHub 和 iPhone 上都分大小写，这样写打不开。
-            case wrongCase(actual: String)
+            case wrongCase(actual: WorkspacePath)
             /// 文件在，里面没有这个标题。
             case noAnchor(String)
             /// 设置里没有这一级。
@@ -39,11 +47,10 @@ public enum LinkCheck {
         public let link: LinkAnalysis.Link
         /// 正文里原样的写法（`LinkAnalysis.Link.source(in:)`）。
         public let source: String
-        /// 链接写的那个路径（逻辑路径）；指向本篇标题的是本篇，指向设置的是 `Settings://` 后面写的。
-        public let target: String
+        public let target: Target
         public let reason: Reason
 
-        public init(link: LinkAnalysis.Link, source: String, target: String, reason: Reason) {
+        public init(link: LinkAnalysis.Link, source: String, target: Target, reason: Reason) {
             self.link = link
             self.source = source
             self.target = target
@@ -60,33 +67,34 @@ public enum LinkCheck {
 
     /// - Parameters:
     ///   - text: 算出 `analysis` 的那份正文。
-    ///   - documentPath: 这篇文稿的逻辑路径。
+    ///   - documentPath: 这篇文稿在哪。
     ///   - files: 索引里的全部文件。
     ///   - folders: 索引里的全部文件夹。
     ///   - settings: 设置现在有哪些级。
     ///   - presence: 索引里没有的这些路径，磁盘上有没有。没交回的当作不知道。
     ///   - analyses: 这些文稿里有哪些锚点。没下载、读不出的不交回。
     public static func report(
-        on analysis: LinkAnalysis, of text: String, at documentPath: String, files: Set<String>, folders: Set<String>, settings: SettingsMap,
-        presence: @Sendable (Set<String>) async -> [String: DiskPresence],
-        analyses: @Sendable (Set<String>) async -> [String: LinkAnalysis]
+        on analysis: LinkAnalysis, of text: String, at documentPath: WorkspacePath, files: Set<WorkspacePath>, folders: Set<WorkspacePath>,
+        settings: SettingsMap,
+        presence: @Sendable (Set<WorkspacePath>) async -> [WorkspacePath: DiskPresence],
+        analyses: @Sendable (Set<WorkspacePath>) async -> [WorkspacePath: LinkAnalysis]
     ) async -> Report {
         var report = Report()
         let content = text as NSString
-        func add(_ link: LinkAnalysis.Link, _ target: String, _ reason: BrokenLink.Reason) {
+        func add(_ link: LinkAnalysis.Link, _ target: BrokenLink.Target, _ reason: BrokenLink.Reason) {
             report.broken.append(.init(link: link, source: link.source(in: content), target: target, reason: reason))
         }
         var misspelled: [(link: LinkAnalysis.Link, corrected: String)] = []
-        var unlisted: [(link: LinkAnalysis.Link, names: [String], fragment: String?)] = []
-        var anchored: [(link: LinkAnalysis.Link, file: String, fragment: String)] = []
+        var unlisted: [(link: LinkAnalysis.Link, names: [WorkspacePath], fragment: String?)] = []
+        var anchored: [(link: LinkAnalysis.Link, file: WorkspacePath, fragment: String)] = []
         /// 文件在。还要看它的正文才知道跳不跳得到时，交回 `#` 后面那一段。
-        func heading(_ fragment: String?, in file: String, for link: LinkAnalysis.Link) -> String? {
-            fragment.flatMap { link.kind == .link && DocumentSessionCore.isMarkdownFile(file) && LinkAnalysis.lineWithoutAnchor($0) == nil ? $0 : nil }
+        func heading(_ fragment: String?, in file: WorkspacePath, for link: LinkAnalysis.Link) -> String? {
+            fragment.flatMap { link.kind == .link && file.isMarkdown && LinkAnalysis.lineWithoutAnchor($0) == nil ? $0 : nil }
         }
 
         for link in analysis.links {
             if link.kind == .media, AddressInput.isAppAddress(link.href) {
-                add(link, documentPath, .fullAddressInMedia)
+                add(link, .path(documentPath), .fullAddressInMedia)
                 continue
             }
             switch LinkDestination(href: link.href, in: documentPath, isMedia: link.kind == .media) {
@@ -96,9 +104,9 @@ public enum LinkCheck {
             case .settings(let path):
                 switch settings.match(path) {
                 case .exact: break
-                case .caseMismatch(let place): add(link, path, .misspelled(correct: LinkAddress.encoded(settings.path(to: place))))
-                case .ambiguous(let places): add(link, path, .ambiguousSetting(places.map(settings.title(of:))))
-                case .missing: add(link, path, .noSetting)
+                case .caseMismatch(let place): add(link, .setting(path), .misspelled(correct: LinkAddress.encoded(settings.path(to: place))))
+                case .ambiguous(let places): add(link, .setting(path), .ambiguousSetting(places.map(settings.title(of:))))
+                case .missing: add(link, .setting(path), .noSetting)
                 case .unknown: report.unchecked += 1
                 }
             case .here(let fragment): anchored.append((link, documentPath, fragment))
@@ -114,7 +122,7 @@ public enum LinkCheck {
 
         if !misspelled.isEmpty {
             let corrections = LinkDestination.corrections(of: Set(misspelled.map(\.corrected)), files: files, folders: folders, settings: settings)
-            for (link, corrected) in misspelled { add(link, documentPath, .misspelled(correct: corrections[corrected] ?? corrected)) }
+            for (link, corrected) in misspelled { add(link, .path(documentPath), .misspelled(correct: corrections[corrected] ?? corrected)) }
         }
 
         if !unlisted.isEmpty {
@@ -128,7 +136,7 @@ public enum LinkCheck {
                     if heading(fragment, in: file, for: link) != nil { report.unchecked += 1 }
                 } else if names.allSatisfy({ known[$0] == .absent }) {
                     let variant = LocalLinkMatch.caseVariant(of: names, writtenAs: link.href, files: actualFiles, folders: actualFolders)
-                    add(link, names[0], variant.map { .wrongCase(actual: $0) } ?? .noFile)
+                    add(link, .path(names[0]), variant.map { .wrongCase(actual: $0) } ?? .noFile)
                 } else {
                     report.unchecked += 1
                 }
@@ -144,7 +152,7 @@ public enum LinkCheck {
                     continue
                 }
                 guard !target.reaches(fragment) else { continue }
-                add(link, file, .noAnchor(fragment.removingPercentEncoding ?? fragment))
+                add(link, .path(file), .noAnchor(fragment.removingPercentEncoding ?? fragment))
             }
         }
 

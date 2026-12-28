@@ -320,7 +320,7 @@ final class TabOverviewTests: XCTestCase {
 
         let second = launch(env)
         second.shared.publishInternalRewrites([folder: "换了名字的文件夹"])
-        XCTAssertEqual(second.win.tabs.compactMap(\.documentPath).filter { $0.hasPrefix("换了名字的文件夹/") }.count, 2)
+        XCTAssertEqual(second.win.tabs.compactMap(\.documentPath).filter { $0.isDescendant(of: "换了名字的文件夹") }.count, 2)
         second.win.openTabOverview()
         try await waitUntil("两张都取得回来") { second.win.tabSnapshots.count == 2 }
         XCTAssertEqual(try average(second.win.thumbnail(of: second.win.tabs[0], isDark: false)), .init(red: 0, green: 0, blue: 255))
@@ -330,15 +330,15 @@ final class TabOverviewTests: XCTestCase {
     func testRespellingTheNameKeepsThumbnails() async throws {
         let env = try makeEnvironment(), first = launch(env)
         let composed = try await first.store.createDocument(in: folder, named: "caf\u{E9}")
-        let decomposed = composed.decomposedStringWithCanonicalMapping
-        XCTAssertFalse(composed.utf8.elementsEqual(decomposed.utf8))
+        let decomposed = composed.container.appending(composed.name.decomposedStringWithCanonicalMapping)
+        XCTAssertFalse(composed.isSpelledLike(decomposed))
         first.win.openFile(composed)
         first.win.setThumbnail(TabThumbnail(image: picture(.blue), page: first.win.currentPage), for: first.win.selectedID)
         try await stored(in: env, 1)
 
         let second = launch(env)
         second.win.rewriteWindowReferences(using: [composed: decomposed])
-        XCTAssertEqual(second.win.currentDocument?.utf8.elementsEqual(decomposed.utf8), true)
+        XCTAssertEqual(second.win.currentDocument?.isSpelledLike(decomposed), true)
         second.win.openTabOverview()
         try await waitUntil("取得回来") { second.win.tabSnapshots.count == 1 }
     }
@@ -486,7 +486,7 @@ final class TabOverviewTests: XCTestCase {
         let env = try makeEnvironment()
         let first = launch(env)
         let local = try await first.store.createDocument(in: folder, named: "甲")
-        first.win.tabs = [BrowserTab(page: .document("iCloud:随笔/旧账号.md")), BrowserTab(page: .document(local))]
+        first.win.tabs = [BrowserTab(page: .document("iCloud://随笔/旧账号.md")), BrowserTab(page: .document(local))]
         first.win.selectedID = first.win.tabs[1].id
         for tab in first.win.tabs { first.win.setThumbnail(TabThumbnail(image: picture(), page: tab.currentPage), for: tab.id) }
         try await stored(in: env, 2)
@@ -1176,7 +1176,7 @@ final class TabOverviewTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
 
     private struct Environment {
         let documents: URL

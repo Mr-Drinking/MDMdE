@@ -283,12 +283,16 @@ function angledCode(md) {
   });
 }
 
-// 开头后面是文件夹名，不是网址的主机名。markdown-it 照网址拆开再拼，会丢掉名字开头的 @ 和整个括着的方括号，指到别的文件夹去：
+// 相对地址，头一级的名字里有冒号：12:30.md。协议要字母打头，这不是协议，markdown-it 却当成协议
+const COLON_NAME = /^[0-9+.-][a-z0-9+.-]*:/i;
+
+// 冒号后面是文件夹名、文件名，不是网址的主机名。markdown-it 照网址拆开再拼，会丢掉名字开头的 @ 和整个括着的方括号，指到别的文件去：
 // 这几种不拆，只做百分号编码。两头的空白（尖括号里写的，全角空格）去掉，和别的地址一样
 function appAddresses(md) {
   const { mdurl } = md.utils.lib;
   const { normalizeLink, normalizeLinkText } = md;
-  md.normalizeLink = (url) => (APP_ADDRESS.test(url.trim()) ? mdurl.encode(url.trim()) : normalizeLink.call(md, url));
+  const isPath = (url) => APP_ADDRESS.test(url) || COLON_NAME.test(url);
+  md.normalizeLink = (url) => (isPath(url.trim()) ? mdurl.encode(url.trim()) : normalizeLink.call(md, url));
   md.normalizeLinkText = (url) => (APP_ADDRESS.test(url)
     ? mdurl.decode(url, `${mdurl.decode.defaultChars}%`) : normalizeLinkText.call(md, url));
 }

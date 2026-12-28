@@ -5,7 +5,7 @@
 // iCloud 云盘同步相关的纯逻辑规则（无 UIKit 依赖，配单元测试，AGENTS.md 第 1 条）：
 //   · 云端未下载占位符（`.文件名.icloud`）的解析、还原与反向构造；
 //   · 单个条目的云端同步状态与下载触发判断；
-//   · 平铺 iCloud 容器工作区下，逻辑路径与跨设备规范相对路径的双向映射；
+//   · 平铺 iCloud 容器工作区下，本机的路径与跨设备规范相对路径的双向换算；
 //   · 跨设备同步的通用偏好载荷；
 //   · iCloud 与 Git 互斥判定规则（docs/scope.md、ADR-005）。
 
@@ -234,72 +234,43 @@ public enum ICloudPollingErrorFilter {
     }
 }
 
-/// 专属 iCloud 容器中单个平铺根工作区在本机上的显示名与容器内真实相对根的对应关系。
+/// 专属 iCloud 容器里的一个根文件夹，在本机的列表里叫什么，在容器里叫什么。
 public struct ICloudRootMapping: Equatable, Hashable, Sendable {
-    /// 本机文件树里分配的顶层逻辑名称（与本机同名文件夹冲突时可能带序号，如 `笔记 2`）。
-    public let workspaceName: String
+    /// 本机列表里的根文件夹（只差大小写的几个，后面的带序号，如 `iCloud://笔记 2`）。
+    public let root: WorkspacePath
     /// 容器 `Documents/` 下的真实顶级目录名（如 `笔记`）。
-    public let relativeRoot: String
+    public let folderName: String
 
-    public init(workspaceName: String, relativeRoot: String) {
-        self.workspaceName = workspaceName
-        self.relativeRoot = relativeRoot
+    public init(root: WorkspacePath, folderName: String) {
+        self.root = root
+        self.folderName = folderName
     }
 }
 
-/// 平铺 iCloud 容器工作区下，收藏的逻辑路径与容器规范相对路径之间的换算。
+/// 平铺 iCloud 容器工作区下，收藏在本机的路径与容器规范相对路径之间的换算。
 ///
-/// 在平铺模式下，容器里的顶级文件夹 `Documents/笔记` 在设备 A（本机也有 `笔记`）上逻辑名是 `笔记 2`，
-/// 在设备 B 上逻辑名是 `笔记`。收藏的 iCloud 条目存容器 `Documents/` 下的规范相对路径
-/// （如 `笔记/日记.md`、顶级散文件 `草稿.md`），显示时再按这台设备的平铺映射还原为逻辑路径（`FavoriteEntries`）。
+/// 容器里的顶级文件夹 `Documents/笔记`，在这台设备的列表里也许带着序号（`iCloud://笔记 2`），在别的设备上没有。收藏的 iCloud 条目
+/// 存容器 `Documents/` 下的规范相对路径（如 `笔记/日记.md`、顶级散文件 `草稿.md`），显示时再按这台设备的列表换成本机的路径（`FavoriteEntries`）。
 ///
 /// 收藏不因为找不到目标而去掉（修复重构计划 3E-6 第 4 件）：这台设备上还没有那个文件（还没同步下来，或者已经在别处删掉）
-/// 的条目也换算成逻辑路径放进列表，起始页上显示成灰色，由用户自己移除。所以两个方向的换算都不看这台设备上有没有那个顶级文件夹。
+/// 的条目也换成本机的路径放进列表，起始页上显示成灰色，由用户自己移除。所以两个方向的换算都不看这台设备上有没有那个顶级文件夹。
 public enum ICloudFavoriteCodec {
-    /// 把本机逻辑路径转为 iCloud 容器规范相对路径；不属于专属容器的路径（本机、外部书签）返回 nil。
-    /// 顶级文件夹在映射表里就按表换算（本机的名字可能带序号）；不在表里的 `iCloud:` 路径（文件夹还没同步下来、
-    /// iCloud 用不了）直接去掉前缀，和它同步下来以后的逻辑名对得上。
-    public static func canonicalPath(forLogicalPath logicalPath: String, roots: [ICloudRootMapping]) -> String? {
-        let wsName = WorkspacePath.workspace(of: logicalPath)
-        guard !wsName.isEmpty else { return nil }
-        if let root = roots.first(where: { $0.workspaceName == wsName }) {
-            let rel = WorkspacePath.relative(logicalPath)
-            return rel.isEmpty ? root.relativeRoot : "\(root.relativeRoot)/\(rel)"
-        }
-        // 容器根目录的散文件（如 `iCloud:草稿.md`），或者顶级文件夹不在映射表里：直接剥去 `iCloud:` 即为规范相对路径
-        if WorkspacePath.isICloudContainerPath(logicalPath) {
-            let stripped = WorkspacePath.stripScopePrefix(logicalPath)
-            guard !stripped.isEmpty else { return nil }
-            return stripped
-        }
-        return nil
+    /// 本机的路径换成 iCloud 容器规范相对路径；不在专属容器里的（本机、外部文件夹）返回 nil。
+    /// 顶级文件夹在列表里就按列表换（本机的名字可能带序号）；散文件，和列表里没有的（文件夹还没同步下来、iCloud 用不了），照它自己的名字。
+    public static func canonicalPath(for path: WorkspacePath, roots: [ICloudRootMapping]) -> String? {
+        guard path.isInICloud, let first = path.names.first else { return nil }
+        let folderName = roots.first { $0.root == path.root }?.folderName ?? first
+        return ([folderName] + path.names.dropFirst()).joined(separator: "/")
     }
 
-    /// 把云端规范相对路径还原为本机的逻辑路径。顶级文件夹在映射表里就按表换算（不区分大小写地认文件夹名，用本机的写法）；
-    /// 不在表里（这台设备上还没有它）就按它同步下来以后会有的逻辑名 `iCloud:<文件夹名>` 换算。
-    /// 空的、带 `.`、`..` 或冒号的路径返回 nil。
-    public static func logicalPath(forCanonicalPath canonicalPath: String, roots: [ICloudRootMapping]) -> String? {
-        let trimmed = canonicalPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !trimmed.isEmpty else { return nil }
-        let parts = WorkspacePath.components(of: trimmed).map(String.init)
-        guard let first = parts.first,
-              parts.allSatisfy({ $0 != "." && $0 != ".." && !$0.hasScalar(":") })
-        else { return nil }
-
-        // 先匹配容器内的顶级文件夹
-        if let folderRoot = roots.first(where: { FileNameCollisionRules.equalsCaseInsensitively($0.relativeRoot, first) }) {
-            if parts.count == 1 {
-                return folderRoot.workspaceName
-            }
-            return "\(folderRoot.workspaceName)/\(parts.dropFirst().joined(separator: "/"))"
-        }
-
-        // 单段路径：容器根目录的散文件，还原为 `iCloud:<文件名>`
-        if parts.count == 1 { return WorkspacePath.iCloudLogicalRoot(forFolderName: first) }
-        // 顶级文件夹这台设备上还没有：按它同步下来以后的逻辑名换算
-        return "\(WorkspacePath.iCloudLogicalRoot(forFolderName: first))/\(parts.dropFirst().joined(separator: "/"))"
+    /// 云端规范相对路径换成本机的路径。顶级文件夹在列表里就按列表换（不区分大小写地认文件夹名，用本机的写法）；
+    /// 散文件，和这台设备上还没有的，照它同步下来以后会叫的名字。空的、带 `.`、`..` 的返回 nil。
+    public static func path(forCanonicalPath canonicalPath: String, roots: [ICloudRootMapping]) -> WorkspacePath? {
+        let names = WorkspacePath.components(of: canonicalPath).map(String.init)
+        guard let first = names.first, !names.contains("."), !names.contains("..") else { return nil }
+        let root = roots.first { FileNameCollisionRules.equalsCaseInsensitively($0.folderName, first) }?.root ?? WorkspacePath(.iCloud, [first])
+        return root.appending(contentsOf: names.dropFirst())
     }
-
 }
 
 /// 偏好设置同步的设备类别桶（作者定，2026-12-14）：iPhone 设置只与 iPhone 同步，iPad 设置只与 iPad 同步。
@@ -549,7 +520,7 @@ public enum ICloudWorkspaceRules {
     ) -> Bool {
         let candidate = normalizeFilePath(candidatePath)
         if let appRoot = appICloudDocumentsPath.map(normalizeFilePath), !appRoot.isEmpty {
-            if PathIdentity.matches(candidate, prefix: appRoot) { return true }
+            if PathIdentity.isSameOrDescendant(candidate, of: appRoot) { return true }
         }
         let mangled = containerIdentifier.replacingOccurrences(of: ".", with: "~")
         let marker = "/Library/Mobile Documents/\(mangled)/Documents"

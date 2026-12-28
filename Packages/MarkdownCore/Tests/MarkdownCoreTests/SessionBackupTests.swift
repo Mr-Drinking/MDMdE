@@ -149,8 +149,9 @@ extension SessionBackupTests {
 
         func open(_ url: URL, text: String = "原文") async throws -> DocumentSessionCore {
             files.install(text, at: url)
-            let doc = try XCTUnwrap(pool.obtain(path: url.lastPathComponent, fileURL: url, reuse: { _ in }) {
-                DocumentSessionCore(logicalPath: url.lastPathComponent, document: MemoryDocument(fileURL: url, files: self.files),
+            let path = WorkspacePath(.local, [url.lastPathComponent])
+            let doc = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
+                DocumentSessionCore(logicalPath: path, document: MemoryDocument(fileURL: url, files: self.files),
                                     files: self.files, clock: self.files.clock)
             })
             await doc.waitForOpening()
@@ -312,6 +313,7 @@ extension SessionBackupTests {
             var lastSafe = "原文"
             var visible = [true, true]
             var previous: SessionBackup?
+            var typed: TypedText?
             var changedAt = device.files.clock.now
             var stepViolation: String?
 
@@ -333,6 +335,7 @@ extension SessionBackupTests {
                     visible[window] = true
                     let input = "窗口\(window)第\(step)笔"
                     trace.record(input)
+                    typed = TypedText(input, before: device.files)
                     doc.userEdited(input) {}
                     changedAt = device.files.clock.now
                 case 4 where !doc.isDetached && pending == nil && doc.hasUnsavedChanges:
@@ -374,6 +377,8 @@ extension SessionBackupTests {
                 await device.backups.drain()
                 let disk = device.files.text(at: url) ?? ""
                 let backup = device.disk.drafts[doc.id]
+                if typed?.isWritten(to: url, in: device.files) == true { typed = nil }
+                if let typed, doc.currentText != typed.text { stepViolation = "打过的字没写进原件就不见了" }
                 if checkpoint && device.disk.failure == nil { lastSafe = doc.currentText }
                 if !doc.hasUnsavedChanges { lastSafe = doc.currentText }
                 if let old = previous, backup == nil {
@@ -620,8 +625,8 @@ extension SessionBackupTests {
         func origin(_ url: URL, inICloud: Bool) -> BackupOrigin {
             BackupOrigin(url: url, fileID: "1", account: inICloud ? account : nil, generation: inICloud ? generation : nil)
         }
-        let others: [(path: String, was: Bool, is: Bool, detached: Bool)] = [
-            ("External:资料/备份.md", false, false, false), ("iCloud:备份.md", true, true, false), ("iCloud:备份.md", false, false, false),
+        let others: [(path: WorkspacePath, was: Bool, is: Bool, detached: Bool)] = [
+            ("External://资料/备份.md", false, false, false), ("iCloud://备份.md", true, true, false), ("iCloud://备份.md", false, false, false),
             ("备份.md", true, true, false), ("备份.md", true, false, false), ("备份.md", false, true, false),
             ("备份.md", false, false, true),
         ]
@@ -647,13 +652,22 @@ extension SessionBackupTests {
         }
     }
 
-    /// 0.3.9写下的备份，逐字节照旧版落盘的样子：读得出来，校验和对得上，换了容器也接着写。
-    func testBackupWrittenByAnEarlierVersionResumesInTheMovedContainer() async throws {
-        let record = #"""
-        {"backup":{"text":"没存的字\n\n","id":"7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88","detached":false,"fingerprint":"dhznUs83VREXJJhWipmcraC4zoIR9gt3ANC3uPJjRF4=","logicalPath":"笔记\/旧稿.md","revision":7,"tabIDs":["A0C4E6D2-58B1-4F3D-B7A9-1E2D3C4B5A69"],"origin":{"url":"file:\/\/\/var\/mobile\/Containers\/Data\/Application\/2F6A0B7E-94C1-4E0B-8D35-61D2F0C9A7B4\/Documents\/%E7%AC%94%E8%AE%B0\/%E6%97%A7%E7%A8%BF.md","fileID":"42"}},"checksum":"ju8in\/7RggM6Mw\/yLmw2vIx7OFE8TjqEOV76dAMDV9A=","version":1}
-        """#
+    /// 落盘的样子，一个字节都不改。这一份读不出来了，就是改了写法：`BackupDirectory`里的版本号加一，这里跟着换。
+    private static let savedRecord = #"""
+    {"version":2,"backup":{"fingerprint":"dhznUs83VREXJJhWipmcraC4zoIR9gt3ANC3uPJjRF4=","id":"7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88","text":"没存的字\n\n","revision":7,"detached":false,"origin":{"url":"file:\/\/\/var\/mobile\/Containers\/Data\/Application\/2F6A0B7E-94C1-4E0B-8D35-61D2F0C9A7B4\/Documents\/%E7%AC%94%E8%AE%B0\/%E6%97%A7%E7%A8%BF.md","fileID":"42"},"tabIDs":["A0C4E6D2-58B1-4F3D-B7A9-1E2D3C4B5A69"],"logicalPath":"Local:\/\/笔记\/旧稿.md"},"checksum":"XIeGsbqrMVXapnuHfWPbknpg9odbVHOf+xGY9oddbtU="}
+    """#
+
+    /// 放进备份目录，像上一次运行留下的。文件名里的ID和记录里的一样。
+    private func install(_ record: String) throws -> URL {
+        let file = directory.appendingPathComponent("7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88.json")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(record.utf8).write(to: directory.appendingPathComponent("7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88.json"))
+        try Data(record.utf8).write(to: file)
+        return file
+    }
+
+    /// 已经存下的备份：读得出来，校验和对得上，换了容器也接着写。
+    func testSavedBackupResumesInTheMovedContainer() async throws {
+        _ = try install(Self.savedRecord)
         let found = await store.list()
         XCTAssertTrue(store.unreadable.isEmpty)
         let draft = try XCTUnwrap(found.first)
@@ -663,5 +677,61 @@ extension SessionBackupTests {
         let saved = await moved.session.flushSaveIfNeeded()
         XCTAssertTrue(saved)
         XCTAssertEqual(moved.device.files.text(at: moved.url), "没存的字\n")
+    }
+
+    /// 只有版本号不是这一版，别的都认得出、校验和也对：照样不收，只提示一次，文件原样留着。
+    /// 退回旧版App时，旧版就靠这一条不去动新版写下的，再升回来接得上。
+    func testBackupInAnotherVersionIsKeptUntouched() async throws {
+        for version in [1, 3] {
+            let record = Self.savedRecord.replacingOccurrences(of: #""version":2,"#, with: #""version":\#(version),"#)
+            XCTAssertNotEqual(record, Self.savedRecord)
+            let file = try install(record), backups = SessionBackups(storage: BackupDirectory(directory))
+            var issues: [SessionBackups.Issue] = []
+            backups.onIssue = { issues.append($0) }
+            for _ in 0..<2 {
+                let found = await backups.list()
+                XCTAssertTrue(found.isEmpty, "第\(version)版")
+            }
+            XCTAssertEqual(issues, [.unreadable], "第\(version)版")
+            XCTAssertEqual(try Data(contentsOf: file), Data(record.utf8), "第\(version)版")
+        }
+    }
+
+    /// 旧版写下的，路径没写在哪一处：认不出，只提示一次，文件原样留着，不连累别的（作者定，`data-safety.md`）。版本号碰巧对上也一样。
+    func testBackupWithAnUnknownPathIsKeptUntouched() async throws {
+        let old = #"""
+        {"backup":{"text":"没存的字\n\n","id":"7D1F0C52-3B0E-4C7A-9A55-0E6B2C1D4F88","detached":false,"fingerprint":"dhznUs83VREXJJhWipmcraC4zoIR9gt3ANC3uPJjRF4=","logicalPath":"笔记\/旧稿.md","revision":7,"tabIDs":["A0C4E6D2-58B1-4F3D-B7A9-1E2D3C4B5A69"],"origin":{"url":"file:\/\/\/var\/mobile\/Containers\/Data\/Application\/2F6A0B7E-94C1-4E0B-8D35-61D2F0C9A7B4\/Documents\/%E7%AC%94%E8%AE%B0\/%E6%97%A7%E7%A8%BF.md","fileID":"42"}},"checksum":"ju8in\/7RggM6Mw\/yLmw2vIx7OFE8TjqEOV76dAMDV9A=","version":1}
+        """#
+        for record in [old, old.replacingOccurrences(of: #""version":1}"#, with: #""version":2}"#)] {
+            let file = try install(record), backups = SessionBackups(storage: BackupDirectory(directory))
+            var issues: [SessionBackups.Issue] = []
+            backups.onIssue = { issues.append($0) }
+            _ = await backups.write(sample()).value
+            for _ in 0..<2 {
+                let found = await backups.list()
+                XCTAssertEqual(found.map(\.id), [id], "别的照常读得出")
+            }
+            XCTAssertEqual(issues, [.unreadable])
+            XCTAssertEqual(backups.unreadable.count, 1)
+            await backups.remove(id, through: 1).value
+            XCTAssertEqual(try Data(contentsOf: file), Data(record.utf8))
+        }
+    }
+
+    /// 名字里有冒号、长得像开头的，备份读回来还是原来那一篇，不会接到另一处同名的文稿上。
+    func testBackupsOfOddlyNamedDocumentsGoBackToTheirOwnFile() async throws {
+        let paths: [WorkspacePath] = [
+            "笔记/2026-12-27T12:12.md", "iCloud://a:b/12:30.md", WorkspacePath(.local, ["iCloud:笔记", "甲.md"]), "iCloud://笔记/甲.md",
+            WorkspacePath(.iCloud, ["External:笔记", "甲.md"]), "External://笔记/甲.md", WorkspacePath(.local, ["Local:", "\u{301}甲.md"]),
+        ]
+        for path in paths {
+            _ = await store.write(SessionBackup(
+                id: UUID(), revision: 1, text: path.address, logicalPath: path, origin: .init(url: url, fileID: "1"),
+                fingerprint: SessionBackup.digest(Data()), legacyEncoding: nil, detached: false, tabIDs: []
+            )).value
+        }
+        let found = await SessionBackups(storage: BackupDirectory(directory)).list()
+        XCTAssertEqual(Set(found.map(\.logicalPath)), Set(paths))
+        for draft in found { XCTAssertEqual(draft.text, draft.logicalPath.address) }
     }
 }

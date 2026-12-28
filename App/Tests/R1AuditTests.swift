@@ -46,7 +46,7 @@ final class R1AuditTests: XCTestCase {
         d.enable()
         d.cloud.putFavorites(["甲.md"])
         let s = d.launch(identity: d.accountB, drive: true)
-        XCTAssertEqual(s.favorites, ["iCloud:甲.md"])
+        XCTAssertEqual(s.favorites, ["iCloud://甲.md"])
         d.changedIdentity = d.accountA
         s.iCloudSync?.onIdentityDidChange?()
         XCTAssertTrue(s.favorites.isEmpty)
@@ -67,10 +67,10 @@ final class R1AuditTests: XCTestCase {
         let d = try Device(test: self)
         d.enable()
         d.defaults.set(d.accountA, forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
-        d.defaults.saveFavorites(["iCloud:甲的项目.md"])
+        d.defaults.saveFavorites(["iCloud://甲的项目.md"])
         d.cloud.putFavorites(["乙.md"])
         let s = d.launch(identity: d.accountB, drive: true)
-        XCTAssertFalse(s.favorites.contains("iCloud:甲的项目.md"))
+        XCTAssertFalse(s.favorites.contains("iCloud://甲的项目.md"))
         XCTAssertEqual(d.cloud.favoritePaths, ["乙.md"])
         XCTAssertTrue(d.cloud.writtenKeys.isEmpty)
     }
@@ -79,7 +79,7 @@ final class R1AuditTests: XCTestCase {
         let d = try Device(test: self)
         d.enable()
         d.defaults.set(d.accountA, forKey: CloudPreferencesSync.confirmedAccountDefaultsKey)
-        d.defaults.saveFavorites(["iCloud:甲的项目.md", "本地.md"])
+        d.defaults.saveFavorites(["iCloud://甲的项目.md", "本地.md"])
         let s = d.launch(identity: d.accountB, drive: true)
         XCTAssertEqual(s.preferencesSyncPrompt, .accountChanged)
         XCTAssertEqual(s.favorites, ["本地.md"])
@@ -221,7 +221,7 @@ final class R1AuditTests: XCTestCase {
     func testColdStartLimitNoticeReachesWindow() throws {
         let d = try Device(test: self)
         d.enable()
-        d.defaults.saveFavorites((0...800).map { "iCloud:甲\($0).md" })
+        d.defaults.saveFavorites((0...800).map { "iCloud://甲\($0).md" })
         let s = d.launch()
         XCTAssertEqual(d.cloud.favoritePaths.count, 800)
         XCTAssertEqual(s.favorites.count, 801)
@@ -249,7 +249,7 @@ extension R1AuditTests {
         let sync = CloudPreferencesSync(cloudStore: d.cloud, defaults: d.defaults, deviceFamily: .phone, accountIdentity: { nil })
         let store = WorkspaceStore(defaults: d.defaults, documentsDirectoryURL: local, iCloudDocumentsDirectoryURL: dir)
         let s = SharedAppStore(store: store, defaults: d.defaults, preferencesSync: sync)
-        let old = "iCloud:笔记/README.md"
+        let old: WorkspacePath = "iCloud://笔记/README.md"
         XCTAssertEqual(s.favorites, [old])
         XCTAssertTrue(store.isFile(old))
         if rename {
@@ -288,17 +288,17 @@ extension R1AuditTests {
         b.enable()
         let s1 = a.launch()
         let s2 = b.launch()
-        s1.toggleFavorite("iCloud:甲.md")
-        s2.toggleFavorite("iCloud:乙.md")
+        s1.toggleFavorite("iCloud://甲.md")
+        s2.toggleFavorite("iCloud://乙.md")
         a.cloud.dictionaryStorage.merge(b.cloud.dictionaryStorage) { _, v in v }
         b.cloud.dictionaryStorage = a.cloud.dictionaryStorage
         s1.handleAppDidBecomeActive()
         s2.handleAppDidBecomeActive()
-        XCTAssertEqual(Set(s1.favorites), ["iCloud:甲.md", "iCloud:乙.md"])
+        XCTAssertEqual(Set(s1.favorites), ["iCloud://甲.md", "iCloud://乙.md"])
         XCTAssertEqual(Set(s2.favorites), Set(s1.favorites))
-        s1.toggleFavorite("iCloud:甲.md")
+        s1.toggleFavorite("iCloud://甲.md")
         b.cloud.dictionaryStorage = a.cloud.dictionaryStorage
         let relaunched = b.launch()
-        XCTAssertEqual(relaunched.favorites, ["iCloud:乙.md"])
+        XCTAssertEqual(relaunched.favorites, ["iCloud://乙.md"])
     }
 }

@@ -179,7 +179,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
     func testBackupOfMojibakeDoesNotOverwriteTheOriginal() async throws {
         let cases = [(damaged(), "UTF-16", false), (gb18030, "UTF-16", false), (gb18030, "GB18030", true)]
         for (index, (original, name, resumes)) in cases.enumerated() {
-            let path = "旧备份\(index).md", url = URL(fileURLWithPath: "/local/旧备份\(index).md")
+            let path: WorkspacePath = "旧备份\(index).md", url = URL(fileURLWithPath: "/local/旧备份\(index).md")
             files.install(original, at: url)
             let draft = SessionBackup(
                 id: UUID(), revision: 3, text: "备份里的字\n", logicalPath: path, origin: BackupOrigin(url: url, fileID: url.path),
@@ -210,7 +210,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
         let account = Data("account-A".utf8), generation = UUID()
         pool.backupOrigin = { _, url in BackupOrigin(url: url, fileID: url.path, account: account, generation: generation) }
         for (index, (original, name, resumes)) in [(damaged(), "UTF-16", false), (gb18030, "GB18030", true)].enumerated() {
-            let path = "iCloud:坏稿\(index).md", url = URL(fileURLWithPath: "/cloud/坏稿\(index).md")
+            let path: WorkspacePath = "iCloud://坏稿\(index).md", url = URL(fileURLWithPath: "/cloud/坏稿\(index).md")
             files.install(original, at: url)
             let draft = SessionBackup(
                 id: UUID(), revision: 3, text: "备份里的字\n", logicalPath: path,

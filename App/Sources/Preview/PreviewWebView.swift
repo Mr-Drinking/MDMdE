@@ -275,14 +275,14 @@ final class WorkspaceAssetSchemeHandler: NSObject, WKURLSchemeHandler {
 private enum PreviewSchemeSupport {
     nonisolated private static let chunkSize = 512 * 1024
     /// 云端的图片和视频：几处同时要同一个文件（含一段视频的几个分段请求）只下一次，都不要了才停。
-    private static let cloudDownloads = InFlightDownloads()
+    private static let cloudDownloads = InFlightDownloads<String>()
 
     static func canonicalPath(of url: URL) -> String {
         (try? url.resourceValues(forKeys: [.canonicalPathKey]))?.canonicalPath ?? url.path
     }
 
     static func isPath(_ candidate: URL, insideRoot root: URL) -> Bool {
-        PathIdentity.matches(canonicalPath(of: candidate), prefix: canonicalPath(of: root))
+        PathIdentity.isSameOrDescendant(canonicalPath(of: candidate), of: canonicalPath(of: root))
     }
 
     @MainActor
@@ -1323,7 +1323,7 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
 
         /// 长按链接的菜单，页内锚点没有。
         func menu(for link: String) -> UIContextMenuConfiguration? {
-            let destination = LinkDestination(href: link, in: "")
+            let destination = LinkDestination(href: link)
             if case .here = destination { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 let openAction = UIAction(title: "打开链接", image: UIImage(systemName: "arrow.up.right.square")) { _ in

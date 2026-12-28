@@ -99,20 +99,21 @@ final class LinkCompletionTests: XCTestCase {
         for (written, document, folder) in [
             ("", "库/文/稿.md", "库/文"), ("./", "库/文/稿.md", "库/文"), ("子/", "库/文/稿.md", "库/文/子"), ("../", "库/文/稿.md", "库"),
             ("../图%20片/", "库/文/稿.md", "库/图 片"), ("/", "库/文/稿.md", "库"), ("/文/", "库/文/稿.md", "库/文"),
-            ("../../", "库/文/稿.md", ""), ("../../日记/", "库/文/稿.md", "日记"), ("../../../", "库/文/稿.md", nil), ("a?b/", "库/文/稿.md", nil), ("库:/", "库/文/稿.md", nil),
+            ("../../", "库/文/稿.md", ""), ("../../日记/", "库/文/稿.md", "日记"), ("../../../", "库/文/稿.md", nil), ("a?b/", "库/文/稿.md", nil),
+            ("库:/", "库/文/稿.md", "库/文/库:"), ("a:/", "库/文/稿.md", nil), ("./a:/", "库/文/稿.md", "库/文/a:"),
             ("", "散.md", ""), ("./", "散.md", ""), ("/", "散.md", ""), ("库/", "散.md", "库"), ("../", "散.md", nil),
-            ("", "iCloud:散.md", "iCloud:"), ("库/", "iCloud:散.md", "iCloud:库"), ("./", "iCloud:库/稿.md", "iCloud:库"), ("../", "iCloud:库/稿.md", "iCloud:"),
-            ("", "External:资料/稿.md", "External:资料"), ("../", "External:资料/稿.md", nil),
-            ("Local://", "iCloud:库/稿.md", ""), ("iCloud://", "库/稿.md", "iCloud:"), ("External://", "库/稿.md", "External:"),
-            ("iCloud://%E6%97%A5%E8%AE%B0/深/", "库/稿.md", "iCloud:日记/深"), ("External://资料/", "散.md", "External:资料"), ("iCloud://../", "库/稿.md", nil),
-        ] as [(String, String, String?)] {
+            ("", "iCloud://散.md", "iCloud://"), ("库/", "iCloud://散.md", "iCloud://库"), ("./", "iCloud://库/稿.md", "iCloud://库"), ("../", "iCloud://库/稿.md", "iCloud://"),
+            ("", "External://资料/稿.md", "External://资料"), ("../", "External://资料/稿.md", nil),
+            ("Local://", "iCloud://库/稿.md", ""), ("iCloud://", "库/稿.md", "iCloud://"), ("External://", "库/稿.md", "External://"),
+            ("iCloud://%E6%97%A5%E8%AE%B0/深/", "库/稿.md", "iCloud://日记/深"), ("External://资料/", "散.md", "External://资料"), ("iCloud://../", "库/稿.md", nil),
+        ] as [(String, WorkspacePath, WorkspacePath?)] {
             XCTAssertEqual(LinkCompletion.folder(writtenAs: written, in: document), folder, "\(document) 里写 \(written)")
         }
     }
 
     /// 图片只读得到自己根文件夹里的：外面的列出来，选了也显示不出。
     func testImagesOnlyListTheirRootFolder() throws {
-        for (marked, folder) in [("(../|)", "库"), ("(../../|)", nil), ("(iCloud://|)", nil), ("(Local://库/|)", nil), ("(/|)", "库")] as [(String, String?)] {
+        for (marked, folder) in [("(../|)", "库"), ("(../../|)", nil), ("(iCloud://|)", nil), ("(Local://库/|)", nil), ("(/|)", "库")] as [(String, WorkspacePath?)] {
             XCTAssertEqual(LinkCompletion.folder(at: try XCTUnwrap(place("![图]" + marked)), in: "库/文/稿.md"), folder, marked)
         }
         XCTAssertEqual(LinkCompletion.folder(at: try XCTUnwrap(place("[甲](../../|)")), in: "库/文/稿.md"), "")
@@ -120,11 +121,16 @@ final class LinkCompletionTests: XCTestCase {
     }
 
     func testItemsInAFolder() throws {
-        let children = ["库/图 (1)", "库/空", "库/a:b.md", "库/100%.md", "库/cafe\u{301}.md", "库/读书笔记.md"]
+        let children: [WorkspacePath] = ["库/图 (1)", "库/空", "库/a:b.md", "库/100%.md", "库/cafe\u{301}.md", "库/读书笔记.md"]
         let items = LinkCompletion.items(for: children, folders: ["库/图 (1)", "库/空"], at: try XCTUnwrap(place("[甲](./|)")), in: "库/稿.md")
-        XCTAssertEqual(items.map(\.title), ["图 (1)", "空", "100%.md", "caf\u{E9}.md", "读书笔记.md"], "照给的先后，指不到的不列")
-        XCTAssertEqual(items.map(\.insertion), ["图%20%281%29/", "空/", "100%25.md", "cafe\u{301}.md", "读书笔记.md"])
-        XCTAssertEqual(items.map(\.kind), [.folder, .folder, .file, .file, .file])
+        XCTAssertEqual(items.map(\.title), ["图 (1)", "空", "a:b.md", "100%.md", "caf\u{E9}.md", "读书笔记.md"], "照给的先后")
+        XCTAssertEqual(items.map(\.insertion), ["图%20%281%29/", "空/", "a:b.md", "100%25.md", "cafe\u{301}.md", "读书笔记.md"])
+        XCTAssertEqual(items.map(\.kind), [.folder, .folder, .file, .file, .file, .file])
+        // 冒号只有写在地址最前面的一级里才要编码：`a:b.md` 会当成 `a:` 开头的网址
+        for (marked, written) in [("[甲](.|)", "a%3Ab.md"), ("[甲](a|)", "a%3Ab.md"), ("[甲](Local://库/|)", "a:b.md"), ("[甲](/|)", "a:b.md")] {
+            let item = LinkCompletion.items(for: ["库/a:b.md"], folders: [], at: try XCTUnwrap(place(marked)), in: "库/稿.md").last
+            XCTAssertEqual(item?.insertion, written, marked)
+        }
         let angled = LinkCompletion.items(for: ["库/a b.md"], folders: [], at: try XCTUnwrap(place("[甲](<./|>)")), in: "库/稿.md")
         XCTAssertEqual(angled.map(\.insertion), ["a%20b.md"], "尖括号里的空格也编码：在两头的，认链接时会去掉")
         XCTAssertEqual(LinkCompletion.items(for: ["库/node_modules", "库/甲.md"], folders: ["库/node_modules"], at: try XCTUnwrap(place("[甲](./|)")), in: "库/稿.md").map(\.title), ["甲.md"])
@@ -135,7 +141,7 @@ final class LinkCompletionTests: XCTestCase {
     /// 选中 `name` 以后是什么样。
     private func choose(_ marked: String, _ name: String, isFolder: Bool = false, replacingRest: Bool = false) throws -> String {
         let place = try XCTUnwrap(place(marked), marked), text = NSMutableString(string: unmark(marked).text)
-        let item = try XCTUnwrap(LinkCompletion.items(for: ["库/" + name], folders: isFolder ? ["库/" + name] : [], at: place, in: "库/稿.md").last)
+        let item = try XCTUnwrap(LinkCompletion.items(for: ["库/\(name)"], folders: isFolder ? ["库/\(name)"] : [], at: place, in: "库/稿.md").last)
         let edit = LinkCompletion.edit(choosing: item, at: place, replacingRest: replacingRest)
         text.replaceCharacters(in: edit.replaceRange, with: edit.replacement)
         text.insert("|", at: edit.newSelection.location)
@@ -209,16 +215,16 @@ final class LinkCompletionTests: XCTestCase {
 
     /// 「..」：选了把写着的地址换成上一级的。根文件夹上面那一层有别的根文件夹时才有，再往上没有。
     func testParentFolder() throws {
-        let folders: Set<String> = ["库", "库/文", "日记", "iCloud:库", "iCloud:日记", "External:资料", "External:别的"]
+        let folders: Set<WorkspacePath> = ["库", "库/文", "日记", "iCloud://库", "iCloud://日记", "External://资料", "External://别的"]
         for (marked, document, expected, name) in [
             ("[甲](./|)", "库/文/深/稿.md", "[甲](../|)", "文"), ("[甲](.|)", "库/文/深/稿.md", "[甲](../|)", "文"), ("[甲](../|)", "库/文/深/稿.md", "[甲](../../|)", "库"),
             ("[甲](docs/|)", "库/稿.md", "[甲](./|)", "库"), ("[甲](./docs/|)", "库/稿.md", "[甲](./|)", "库"), ("[甲](../图%20片/深/|b.md)", "库/文/稿.md", "[甲](../图%20片/|b.md)", "图 片"),
-            ("[甲](/文/|)", "库/文/稿.md", "[甲](/|)", "库"), ("[甲](库/|)", "散.md", "[甲](./|)", "这一处"), ("[甲](库/文/|)", "iCloud:散.md", "[甲](库/|)", "库"),
+            ("[甲](/文/|)", "库/文/稿.md", "[甲](/|)", "库"), ("[甲](库/|)", "散.md", "[甲](./|)", "这一处"), ("[甲](库/文/|)", "iCloud://散.md", "[甲](库/|)", "库"),
             ("[甲](<a b/|>)", "库/稿.md", "[甲](<./|>)", "库"),
             ("[甲](./|)", "库/稿.md", "[甲](../|)", "这一处"), ("[甲](../|)", "库/文/稿.md", "[甲](../../|)", "这一处"), ("[甲](../日记/|)", "库/稿.md", "[甲](../|)", "这一处"),
-            ("[甲](./|)", "iCloud:库/稿.md", "[甲](../|)", "这一处"),
+            ("[甲](./|)", "iCloud://库/稿.md", "[甲](../|)", "这一处"),
             ("[甲](iCloud://库/深/|)", "库/稿.md", "[甲](iCloud://库/|)", "库"), ("[甲](External://资料/|)", "库/稿.md", "[甲](External://|)", "这一处"),
-        ] {
+        ] as [(String, WorkspacePath, String, String)] {
             let place = try XCTUnwrap(place(marked), marked)
             let parent = try XCTUnwrap(LinkCompletion.items(for: [], folders: folders, sectionTitle: "这一处", at: place, in: document).first, marked)
             XCTAssertEqual(parent.kind, .parent)
@@ -230,60 +236,62 @@ final class LinkCompletionTests: XCTestCase {
             XCTAssertEqual(text as String, expected, marked)
         }
         for (marked, document) in [
-            ("[甲](../|)", "库/稿.md"), ("[甲](/|)", "库/文/稿.md"), ("[甲](./|)", "散.md"), ("[甲](/|)", "iCloud:散.md"), ("[甲](./|)", "External:资料/稿.md"),
+            ("[甲](../|)", "库/稿.md"), ("[甲](/|)", "库/文/稿.md"), ("[甲](./|)", "散.md"), ("[甲](/|)", "iCloud://散.md"), ("[甲](./|)", "External://资料/稿.md"),
             ("[甲](iCloud://|)", "库/稿.md"), ("[甲](Local://|)", "散.md"),
-        ] {
+        ] as [(String, WorkspacePath)] {
             XCTAssertEqual(LinkCompletion.items(for: [], folders: folders, at: try XCTUnwrap(place(marked)), in: document), [], "\(document) 里写 \(marked)")
         }
         // 只有一个根文件夹，上去了也没什么可选；外面散着文件的有
         for (marked, document, looseFiles, count) in [
-            ("[甲](./|)", "库/稿.md", [], 0), ("[甲](../|)", "库/文/稿.md", [], 0), ("[甲](./|)", "iCloud:库/稿.md", [], 0), ("[甲](iCloud://库/|)", "库/稿.md", [], 0),
+            ("[甲](./|)", "库/稿.md", [], 0), ("[甲](../|)", "库/文/稿.md", [], 0), ("[甲](./|)", "iCloud://库/稿.md", [], 0), ("[甲](iCloud://库/|)", "库/稿.md", [], 0),
             ("[甲](./|)", "库/文/稿.md", [], 1), ("[甲](iCloud://库/文/|)", "库/稿.md", [], 1), ("[甲](库/|)", "散.md", ["散.md"], 1),
             ("[甲](./|)", "库/稿.md", ["散.md"], 1), ("[甲](../|)", "库/文/稿.md", ["散.md"], 1), ("![图](./|)", "库/稿.md", ["图.png"], 0), ("[甲](../|)", "库/稿.md", ["散.md"], 0),
-        ] {
+        ] as [(String, WorkspacePath, [WorkspacePath], Int)] {
             let items = LinkCompletion.items(
-                for: [], folders: ["库", "库/文", "iCloud:库", "External:资料"], looseFiles: looseFiles, at: try XCTUnwrap(place(marked)), in: document
+                for: [], folders: ["库", "库/文", "iCloud://库", "External://资料"], looseFiles: looseFiles, at: try XCTUnwrap(place(marked)), in: document
             )
             XCTAssertEqual(items.count, count, "\(document) 里写 \(marked)，外面有 \(looseFiles)")
         }
     }
 
     func testNearbyDocuments() {
-        let files: Set<String> = [
-            "库/稿.md", "库/深/b.markdown", "库/图.png", "库/a:b.md", "库 2/c.md", "散.md", "散 2.md", "iCloud:库/d.md", "iCloud:散.md", "External:库/e.md",
+        let files: Set<WorkspacePath> = [
+            "库/稿.md", "库/深/b.markdown", "库/图.png", "库/a:b.md", "库 2/c.md", "散.md", "散 2.md", "iCloud://库/d.md", "iCloud://散.md", "External://库/e.md",
             "库/node_modules/包/README.md",
         ]
-        func nearby(_ document: String) -> Set<String> { Set(LinkCompletion.nearbyDocuments(of: document, in: files)) }
-        XCTAssertEqual(nearby("库/稿.md"), ["库/深/b.markdown"], "不看别的根文件夹")
-        XCTAssertEqual(nearby("散.md"), ["散 2.md", "库/稿.md", "库/深/b.markdown", "库 2/c.md"])
-        XCTAssertEqual(nearby("iCloud:散.md"), ["iCloud:库/d.md"])
-        XCTAssertEqual(nearby("External:库/e.md"), [])
+        func nearby(_ document: WorkspacePath) -> Set<WorkspacePath> { Set(LinkCompletion.nearbyDocuments(of: document, in: files)) }
+        XCTAssertEqual(nearby("库/稿.md"), ["库/深/b.markdown", "库/a:b.md"], "不看别的根文件夹")
+        XCTAssertEqual(nearby("散.md"), ["散 2.md", "库/稿.md", "库/深/b.markdown", "库/a:b.md", "库 2/c.md"])
+        XCTAssertEqual(nearby("iCloud://散.md"), ["iCloud://库/d.md"])
+        XCTAssertEqual(nearby("External://库/e.md"), [])
         // 从地址栏、链接打开的，路径照用户写的，和索引里（磁盘上）的写法可以一个是 NFC、一个是 NFD
-        let index: Set<String> = ["cafe\u{301}/甲.md", "cafe\u{301}/子/乙.md", "cafe\u{301}/\u{200D}丙.md", "cafe/丁.md"]
-        for document in ["caf\u{E9}/甲.md", "cafe\u{301}/甲.md"] {
-            XCTAssertEqual(LinkCompletion.nearbyDocuments(of: document, in: index).count, 2, document)
+        let index: Set<WorkspacePath> = ["cafe\u{301}/甲.md", "cafe\u{301}/子/乙.md", "cafe\u{301}/\u{200D}丙.md", "cafe/丁.md"]
+        for document: WorkspacePath in ["caf\u{E9}/甲.md", "cafe\u{301}/甲.md"] {
+            XCTAssertEqual(LinkCompletion.nearbyDocuments(of: document, in: index).count, 2, document.address)
         }
     }
 
     /// 写出来的相对路径，解析回来还是那个文件。
     func testRelativePathsResolveBack() {
         var random = SeededGenerator(seed: 20261225)
-        let names = ["甲", "a b", "c%20d", "#e", "图", "..f", "g(1)"]
-        func path(_ root: String) -> String { ([root] + (0...Int.random(in: 0...3, using: &random)).map { _ in names.randomElement(using: &random)! }).joined(separator: "/") }
+        let names = ["甲", "a b", "c%20d", "#e", "图", "..f", "g(1)", "12:30", "h:i", "iCloud:库"]
+        func path(_ root: WorkspacePath) -> WorkspacePath {
+            root.appending(contentsOf: (0...Int.random(in: 0...3, using: &random)).map { _ in names.randomElement(using: &random)! })
+        }
         for _ in 0..<2_000 {
             for (document, target) in [
-                (path("库"), path("库")), ("散.md", path("库")), ("iCloud:散.md", path("iCloud:库")), (path("External:库"), path("External:库")),
-                (path("库"), path("日记")), (path("库"), "散.md"), (path("iCloud:库"), path("iCloud:日记")),
-            ] where document != target {
-                guard let written = LinkAddress.relativePath(from: document, to: target) else {
-                    XCTAssertTrue(document.hasPrefix(target + "/"), "\(document) → \(target)：只有往上到自己所在的文件夹写不出名字")
+                (path("库"), path("库")), ("散.md", path("库")), ("iCloud://散.md", path("iCloud://库")), (path("External://库"), path("External://库")),
+                (path("库"), path("日记")), (path("库"), "散.md"), (path("iCloud://库"), path("iCloud://日记")),
+            ] as [(WorkspacePath, WorkspacePath)] where document != target {
+                guard let written = LinkAddress.relativeNames(from: document, to: target).map({ LinkAddress.relative($0) }) else {
+                    XCTAssertTrue(document.isDescendant(of: target), "\(document) → \(target)：只有往上到自己所在的文件夹写不出名字")
                     continue
                 }
-                XCTAssertEqual(WorkspacePath.resolveLink(LinkAddress.encoded(written), from: document), target, "\(document) → \(written)")
+                XCTAssertEqual(WorkspacePath.resolveLink(written, from: document), target, "\(document) → \(written)")
             }
             // 相对路径走不到的
-            for (document, target) in [(path("库"), path("iCloud:库")), (path("iCloud:库"), path("库")), (path("External:库"), path("External:资料")), (path("External:库"), path("库"))] {
-                XCTAssertNil(LinkAddress.relativePath(from: document, to: target), "\(document) → \(target)")
+            for (document, target) in [(path("库"), path("iCloud://库")), (path("iCloud://库"), path("库")), (path("External://库"), path("External://资料")), (path("External://库"), path("库"))] {
+                XCTAssertNil(LinkAddress.relativeNames(from: document, to: target), "\(document) → \(target)")
             }
         }
     }
@@ -291,7 +299,7 @@ final class LinkCompletionTests: XCTestCase {
     // MARK: - 筛
 
     private func titles(_ names: [String], _ typed: String, composing: String = "") -> [String] {
-        var list = LinkCompletion.List(LinkCompletion.items(for: names.map { "库/" + $0 }, folders: [], at: place("[甲](./|)")!, in: "库/稿.md"))
+        var list = LinkCompletion.List(LinkCompletion.items(for: names.map { "库/\($0)" }, folders: [], at: place("[甲](./|)")!, in: "库/稿.md"))
         return list.rows(matching: typed, composing: composing).map { row in
             let title = row.item.title as NSString
             // 对上的字括起来看
@@ -389,8 +397,8 @@ final class LinkCompletionTests: XCTestCase {
             return Int(seed >> 33) % count
         }
         func items(_ count: Int) -> [LinkCompletion.Item] {
-            let names = (0..<count).map { _ in "库/" + (0...random(3)).map { _ in words[random(words.count)] }.joined(separator: ["", "-", " "][random(3)]) + ".md" }
-            return LinkCompletion.items(for: names, folders: [], at: place("[甲](./|)")!, in: "库/稿.md")
+            let names = (0..<count).map { _ in (0...random(3)).map { _ in words[random(words.count)] }.joined(separator: ["", "-", " "][random(3)]) + ".md" }
+            return LinkCompletion.items(for: names.map { "库/\($0)" }, folders: [], at: place("[甲](./|)")!, in: "库/稿.md")
         }
         for _ in 0..<60 {
             var list = LinkCompletion.List(items(40)), typed = "", alive = Set(0..<40)
@@ -431,7 +439,7 @@ final class LinkCompletionTests: XCTestCase {
 
     /// 一个文件夹里两千个文件，打一个字要筛得动。
     func testManyFilesStayQuick() {
-        let names = (0..<2_000).map { "库/读书笔记与回复整理第\($0)稿 meeting-notes.md" }
+        let names: [WorkspacePath] = (0..<2_000).map { "库/读书笔记与回复整理第\($0)稿 meeting-notes.md" }
         var list = LinkCompletion.List(LinkCompletion.items(for: names, folders: [], at: place("[甲](./|)")!, in: "库/稿.md"))
         _ = list.rows(matching: "dushu")
         let start = ContinuousClock.now

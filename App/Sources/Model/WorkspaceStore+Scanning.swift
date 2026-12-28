@@ -32,8 +32,8 @@ nonisolated enum IndexPart: Hashable, Sendable {
 nonisolated struct ScannedPart: Equatable, Sendable {
     /// 一个根文件夹。
     struct Root: Equatable, Sendable {
-        /// 逻辑名字，里面的路径都以它开头。
-        var name: String
+        /// 在列表里是哪一个，里面的路径都从它往下接。
+        var path: WorkspacePath
         let url: URL
         /// 用来认是不是和别的根文件夹指着同一处。
         let place: FolderPlace
@@ -44,36 +44,28 @@ nonisolated struct ScannedPart: Equatable, Sendable {
     var roots: [Root] = []
     var index = FileIndex()
     /// 直接放在文稿目录、iCloud 容器根上的文件。
-    var looseFiles: [String] = []
-    /// 列不出来的文件夹，里面有什么不知道，不能当成空的。整份都列不出的记 `everything`。
-    var unlisted: Set<String> = []
-    static let everything = ""
+    var looseFiles: [WorkspacePath] = []
+    /// 列不出来的文件夹，里面有什么不知道，不能当成空的。整份都列不出的，记的是那一节自己。
+    var unlisted: Set<WorkspacePath> = []
     // 下面三张只有 iCloud 有，连同 `index.files` 交给同步状态表（`WorkspaceStore.iCloudItems`）
-    var placeholderURLs: [String: URL] = [:]
+    var placeholderURLs: [WorkspacePath: URL] = [:]
     /// 磁盘属性给出的同步状态，只记不是「本机已是最新」的文件。
-    var availability: [String: ICloudItemAvailability] = [:]
+    var availability: [WorkspacePath: ICloudItemAvailability] = [:]
     /// 文件在实时元数据里的键（规范化的磁盘路径）。扫描时在后台算好，
     /// 免得文件树每一行渲染的时候在主线程调 `resolvingSymlinksInPath()`。
-    var metadataKeys: [String: String] = [:]
+    var metadataKeys: [WorkspacePath: String] = [:]
 
     /// 外部文件夹在列表里换了名字。
-    mutating func rename(to name: String) {
-        guard let root = roots.first, !root.name.utf8.elementsEqual(name.utf8) else { return }
-        index = index.renamed(from: root.name, to: name)
-        unlisted = Set(unlisted.map { WorkspacePathMigration.rewritten($0, using: [root.name: name]) ?? $0 })
-        roots[0].name = name
+    mutating func rename(to path: WorkspacePath) {
+        guard let root = roots.first, !root.path.isSpelledLike(path) else { return }
+        index = index.renamed(from: root.path, to: path)
+        unlisted = Set(unlisted.map { $0.rewritten(from: root.path, to: path) ?? $0 })
+        roots[0].path = path
     }
 
     /// 这条路径在列不出来的地方里面。
-    func isUnlisted(_ path: String) -> Bool {
-        guard !unlisted.isEmpty else { return false }
-        if unlisted.contains(Self.everything) { return true }
-        var folder = path
-        while !folder.isEmpty {
-            if unlisted.contains(folder) { return true }
-            folder = WorkspacePath.parent(of: folder)
-        }
-        return false
+    func isUnlisted(_ path: WorkspacePath) -> Bool {
+        !unlisted.isEmpty && ([path, WorkspacePath(path.scope)] + path.ancestors).contains(where: unlisted.contains)
     }
 }
 
@@ -112,12 +104,12 @@ extension WorkspaceStore {
         // 与其他根文件夹一样跳过符号链接，避免把本地救稿写到链接指向的云盘
         let values = try? builtIn.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         if values?.isDirectory == true, values?.isSymbolicLink != true { folders.insert(builtIn, at: 0) }
-        // 三个分区各自维护独立的逻辑命名空间（本地无前缀、iCloud 带 `iCloud:`、外部带 `External:`），互不撞名也不漂移
+        // 只和本机的比：别处有同名的不撞
         var used = reservedRootFolderNames.union(folders.first == builtIn ? [defaultWorkspaceName] : [])
         var part = scan(folders.map { url in
             (url, url == builtIn ? defaultWorkspaceName : ExternalFolderNaming.unique(url.lastPathComponent, among: &used))
-        }, looseFilesAt: documents, isICloud: false)
-        if listed == nil { part.unlisted.insert(ScannedPart.everything) }
+        }, in: .local, looseFilesAt: documents)
+        if listed == nil { part.unlisted.insert(WorkspacePath(.local)) }
         return part
     }
 
@@ -125,32 +117,34 @@ extension WorkspaceStore {
     nonisolated static func scanICloud(at documents: URL) -> ScannedPart {
         var used: Set<String> = []
         return scan(topLevelFolders(in: documents, options: [])?.map { url in
-            (url, WorkspacePath.iCloudLogicalRoot(forFolderName: ExternalFolderNaming.unique(url.lastPathComponent, among: &used)))
-        }, looseFilesAt: documents, isICloud: true)
+            (url, ExternalFolderNaming.unique(url.lastPathComponent, among: &used))
+        }, in: .iCloud, looseFilesAt: documents)
     }
 
     /// 一个外部文件夹。
     nonisolated static func scanExternal(_ folder: OpenFolder, named name: String) -> ScannedPart {
         withExtendedLifetime(folder.access) {
-            var part = scan([(folder.url, name)], looseFilesAt: nil, isICloud: false)
+            var part = scan([(folder.url, name)], in: .external, looseFilesAt: nil)
             // 地址上没有东西了：多半是盘拔了，不是里面空了
-            if !FileManager.default.fileExists(atPath: folder.url.path) { part.unlisted.insert(name) }
+            if !FileManager.default.fileExists(atPath: folder.url.path) { part.unlisted.insert(WorkspacePath(.external, [name])) }
             return part
         }
     }
 
     private nonisolated static func scan(
-        _ folders: [(url: URL, name: String)]?, looseFilesAt root: URL?, isICloud: Bool
+        _ folders: [(url: URL, name: String)]?, in scope: WorkspaceScope, looseFilesAt root: URL?
     ) -> ScannedPart {
+        let section = WorkspacePath(scope)
         var part = ScannedPart()
-        if folders == nil { part.unlisted.insert(ScannedPart.everything) }
+        if folders == nil { part.unlisted.insert(section) }
         for (url, name) in folders ?? [] {
-            part.roots.append(.init(name: name, url: url, place: FolderPlace(at: url), hasGit: hasGitDirectory(at: url)))
-            part.index.folders.insert(name)
-            part.index.urls[name] = url
-            scanLevel(at: url, folder: name, isICloud: isICloud, into: &part)
+            let path = section.appending(name)
+            part.roots.append(.init(path: path, url: url, place: FolderPlace(at: url), hasGit: hasGitDirectory(at: url)))
+            part.index.folders.insert(path)
+            part.index.urls[path] = url
+            scanLevel(at: url, folder: path, into: &part)
         }
-        if let root { scanLevel(at: root, folder: nil, isICloud: isICloud, into: &part) }
+        if let root { scanLevel(at: root, folder: section, into: &part) }
         return part
     }
 
@@ -189,12 +183,9 @@ extension WorkspaceStore {
         return items
     }
 
-    /// 一层目录：文件夹往下走，文件记进索引。`folder` 为空的是分区的根，那里的文件夹已经各是一个根文件夹，只要散文件。
-    private nonisolated static func scanLevel(at url: URL, folder: String?, isICloud: Bool, into part: inout ScannedPart) {
-        func logicalPath(_ name: String) -> String {
-            if let folder { return "\(folder)/\(name)" }
-            return isICloud ? WorkspacePath.iCloudLogicalRoot(forFolderName: name) : name
-        }
+    /// 一层目录：文件夹往下走，文件记进索引。`folder` 是那一节自己的，里面的文件夹已经各是一个根文件夹，只要散文件。
+    private nonisolated static func scanLevel(at url: URL, folder: WorkspacePath, into part: inout ScannedPart) {
+        let isICloud = folder.isInICloud, isSection = folder.names.isEmpty
         // iCloud 目录要保留 `.文件名.icloud` 占位符，不能让系统滤掉隐藏文件，还要看同步状态
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey] + (isICloud ? [
             .ubiquitousItemDownloadingStatusKey,
@@ -204,12 +195,12 @@ extension WorkspaceStore {
             .ubiquitousItemDownloadingErrorKey,
             .ubiquitousItemUploadingErrorKey,
         ] : [])
-        var children: [String] = []
-        var placeholders: [(path: String, item: URL)] = []
+        var children: [WorkspacePath] = []
+        var placeholders: [(path: WorkspacePath, item: URL)] = []
 
         guard let items = contents(of: url, keys: keys, options: isICloud ? [] : [.skipsHiddenFiles]) else {
-            part.unlisted.insert(folder ?? ScannedPart.everything)
-            if let folder { part.index.childPaths[folder] = [] }
+            part.unlisted.insert(folder)
+            if !isSection { part.index.childPaths[folder] = [] }
             return
         }
         for item in items {
@@ -218,7 +209,7 @@ extension WorkspaceStore {
                 if isICloud, let realName = ICloudPlaceholder.realFileName(fromPlaceholderName: name),
                    (try? item.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink != true
                 {
-                    placeholders.append((logicalPath(realName), item))
+                    placeholders.append((folder.appending(realName), item))
                 }
                 continue
             }
@@ -229,13 +220,13 @@ extension WorkspaceStore {
                 if FileManager.default.fileExists(atPath: item.resolvingSymlinksInPath().path, isDirectory: &isDirectory),
                    isDirectory.boolValue { continue }
             }
-            let path = logicalPath(name)
+            let path = folder.appending(name)
             if values?.isDirectory == true, values?.isPackage != true, values?.isSymbolicLink != true {
-                guard folder != nil else { continue }
+                guard !isSection else { continue }
                 children.append(path)
                 part.index.folders.insert(path)
                 part.index.urls[path] = item
-                scanLevel(at: item, folder: path, isICloud: isICloud, into: &part)
+                scanLevel(at: item, folder: path, into: &part)
             } else if !part.index.folders.contains(path) {
                 children.append(path)
                 part.index.files.insert(path)
@@ -264,8 +255,8 @@ extension WorkspaceStore {
         children.sort { a, b in
             let aIsFolder = part.index.folders.contains(a), bIsFolder = part.index.folders.contains(b)
             if aIsFolder != bIsFolder { return aIsFolder }
-            return a.localizedStandardCompare(b) == .orderedAscending
+            return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
-        if let folder { part.index.childPaths[folder] = children } else { part.looseFiles = children }
+        if isSection { part.looseFiles = children } else { part.index.childPaths[folder] = children }
     }
 }

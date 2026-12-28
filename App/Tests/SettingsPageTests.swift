@@ -206,7 +206,7 @@ final class SettingsPageTests: SwipeTestCase {
     func testPageOfARemovedFolderCloses() async throws {
         let app = try await openInAWindow(.phone), win = app.win
         let made = try await win.store.createFolder(at: .appDocumentsRoot, named: "要删的")
-        let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(win.store.workspace(named: made)).id))
+        let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(win.store.workspace(at: made)).id))
         _ = try await open(place, in: app)
         try FileManager.default.removeItem(at: XCTUnwrap(win.store.url(for: made)))
         await win.store.rescanAllWorkspacesAsync()

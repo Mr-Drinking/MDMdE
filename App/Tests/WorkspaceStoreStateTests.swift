@@ -18,9 +18,9 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let local = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
         let cloud = try await store.createFolder(at: .iCloudDocumentsRoot, named: "项目")
         XCTAssertEqual(local, "项目")
-        XCTAssertEqual(cloud, "iCloud:项目")
-        let localRecord = try XCTUnwrap(store.workspace(named: local))
-        let cloudRecord = try XCTUnwrap(store.workspace(named: cloud))
+        XCTAssertEqual(cloud, "iCloud://项目")
+        let localRecord = try XCTUnwrap(store.workspace(at: local))
+        let cloudRecord = try XCTUnwrap(store.workspace(at: cloud))
         let localSetting = AssetFolderSetting(placement: .topmost, folderName: "本机图片")
         let cloudSetting = AssetFolderSetting(placement: .nearest, folderName: "云端图片")
         store.setAssetFolderSetting(localSetting, for: localRecord)
@@ -28,25 +28,25 @@ final class WorkspaceStoreStateTests: XCTestCase {
 
         let renamedLocal = try await store.rename(path: local, to: "计划")
         XCTAssertEqual(renamedLocal, "计划")
-        let renamedLocalRecord = try XCTUnwrap(store.workspace(named: renamedLocal))
+        let renamedLocalRecord = try XCTUnwrap(store.workspace(at: renamedLocal))
         XCTAssertEqual(renamedLocalRecord.id, localRecord.id, "改名以后还是同一个根文件夹")
         XCTAssertEqual(store.assetFolderSetting(for: renamedLocalRecord), localSetting)
         // 云端那个同名的文件夹不受影响
-        let cloudAfterLocalRename = try XCTUnwrap(store.workspace(named: cloud))
+        let cloudAfterLocalRename = try XCTUnwrap(store.workspace(at: cloud))
         XCTAssertEqual(cloudAfterLocalRename.id, cloudRecord.id)
         XCTAssertEqual(store.assetFolderSetting(for: cloudAfterLocalRename), cloudSetting)
 
         let renamedCloud = try await store.rename(path: cloud, to: "云计划")
-        XCTAssertEqual(renamedCloud, "iCloud:云计划")
-        let renamedCloudRecord = try XCTUnwrap(store.workspace(named: renamedCloud))
+        XCTAssertEqual(renamedCloud, "iCloud://云计划")
+        let renamedCloudRecord = try XCTUnwrap(store.workspace(at: renamedCloud))
         XCTAssertEqual(renamedCloudRecord.id, cloudRecord.id)
         XCTAssertEqual(store.assetFolderSetting(for: renamedCloudRecord), cloudSetting)
-        XCTAssertEqual(store.assetFolderSetting(for: try XCTUnwrap(store.workspace(named: renamedLocal))), localSetting)
+        XCTAssertEqual(store.assetFolderSetting(for: try XCTUnwrap(store.workspace(at: renamedLocal))), localSetting)
 
         // 原来的名字空出来以后再建一个同名的，是新的文件夹：新的 ID，设置从默认的开始
         for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] {
             let again = try await store.createFolder(at: destination, named: "项目")
-            let fresh = try XCTUnwrap(store.workspace(named: again))
+            let fresh = try XCTUnwrap(store.workspace(at: again))
             XCTAssertNotEqual(fresh.id, localRecord.id)
             XCTAssertNotEqual(fresh.id, cloudRecord.id)
             XCTAssertEqual(store.assetFolderSetting(for: fresh), .standard)
@@ -54,33 +54,33 @@ final class WorkspaceStoreStateTests: XCTestCase {
 
         // 设置按文件夹名存，下次启动读得回来
         let relaunched = makeStore(env)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "计划"))), localSetting)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "iCloud:云计划"))), cloudSetting)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "项目"))), .standard)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "iCloud:项目"))), .standard)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "计划"))), localSetting)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "iCloud://云计划"))), cloudSetting)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "项目"))), .standard)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "iCloud://项目"))), .standard)
     }
 
     /// 「斟酌笔记」没了以后把别的文件夹改成这个名字，它就成了内置的默认工作区，设置的键也换成内置的那一个。
     func testRootFolderRenamedToDefaultNameKeepsAssetSetting() async throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
-        let defaultName = WorkspaceStore.defaultWorkspaceName
-        try FileManager.default.removeItem(at: env.documents.appending(path: defaultName, directoryHint: .isDirectory))
+        let defaultFolder = WorkspaceStore.defaultWorkspacePath
+        try FileManager.default.removeItem(at: env.documents.appending(path: defaultFolder.name, directoryHint: .isDirectory))
         await store.rescanAllWorkspacesAsync()
-        XCTAssertNil(store.workspace(named: defaultName))
+        XCTAssertNil(store.workspace(at: defaultFolder))
 
         let folder = try await store.createFolder(at: .appDocumentsRoot, named: "草稿箱")
         let setting = AssetFolderSetting(placement: .topmost, folderName: "插图")
-        store.setAssetFolderSetting(setting, for: try XCTUnwrap(store.workspace(named: folder)))
+        store.setAssetFolderSetting(setting, for: try XCTUnwrap(store.workspace(at: folder)))
 
-        let renamed = try await store.rename(path: folder, to: defaultName)
-        XCTAssertEqual(renamed, defaultName)
-        let record = try XCTUnwrap(store.workspace(named: renamed))
+        let renamed = try await store.rename(path: folder, to: defaultFolder.name)
+        XCTAssertEqual(renamed, defaultFolder)
+        let record = try XCTUnwrap(store.workspace(at: renamed))
         XCTAssertTrue(record.isBuiltIn)
         XCTAssertEqual(store.assetFolderSetting(for: record), setting)
 
         let relaunched = makeStore(env)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: defaultName))), setting)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: defaultFolder))), setting)
     }
 
     /// 散在根目录下的文稿，附件放在哪里本地、iCloud 各设各的，和里面的文件夹互不相干，下次启动读得回来。
@@ -90,11 +90,11 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let folder = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
         let local = AssetFolderSetting(placement: .topmost, folderName: "本机图片"), cloud = AssetFolderSetting(placement: .nearest, folderName: "云端图片")
         store.setAssetFolderSetting(local, for: .localRoot)
-        XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud:散稿.md"), .standard, "没设过的是默认的")
+        XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud://散稿.md"), .standard, "没设过的是默认的")
         store.setAssetFolderSetting(cloud, for: .iCloudRoot)
         for store in [store, makeStore(env)] {
             XCTAssertEqual(store.assetFolderSetting(forDocument: "散稿.md"), local)
-            XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud:散稿.md"), cloud)
+            XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud://散稿.md"), cloud)
             XCTAssertEqual(store.assetFolderSetting(forDocument: "\(folder)/稿.md"), .standard)
         }
     }
@@ -107,30 +107,30 @@ final class WorkspaceStoreStateTests: XCTestCase {
 
         for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] {
             let path = try await store.createFolder(at: destination, named: "临时")
-            let record = try XCTUnwrap(store.workspace(named: path))
+            let record = try XCTUnwrap(store.workspace(at: path))
             store.setAssetFolderSetting(setting, for: record)
 
             let pending = try await store.trashOrDelete(paths: [path])
             XCTAssertEqual(pending.deletedPaths, [])
             XCTAssertEqual(pending.needsPermanentConfirmation, [path])
-            let kept = try XCTUnwrap(store.workspace(named: path), "没删成，文件夹还在")
+            let kept = try XCTUnwrap(store.workspace(at: path), "没删成，文件夹还在")
             XCTAssertEqual(kept.id, record.id)
             XCTAssertEqual(store.assetFolderSetting(for: kept), setting, "没删成，设置也还在")
 
             let deleted = try await store.trashOrDelete(paths: [path], permanently: true)
             XCTAssertEqual(deleted.deletedPaths, [path])
-            XCTAssertNil(store.workspace(named: path))
+            XCTAssertNil(store.workspace(at: path))
 
             let again = try await store.createFolder(at: destination, named: "临时")
             XCTAssertEqual(again, path)
-            let fresh = try XCTUnwrap(store.workspace(named: again))
+            let fresh = try XCTUnwrap(store.workspace(at: again))
             XCTAssertNotEqual(fresh.id, record.id, "删掉以后再建的同名文件夹是新的")
             XCTAssertEqual(store.assetFolderSetting(for: fresh), .standard, "不沿用被删的那个文件夹的设置")
         }
 
         let relaunched = makeStore(env)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "临时"))), .standard)
-        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(named: "iCloud:临时"))), .standard)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "临时"))), .standard)
+        XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "iCloud://临时"))), .standard)
     }
 
     func testRepeatedImportsReuseIdenticalCopyWhilePickerCreatesNewCopy() async throws {
@@ -206,7 +206,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertEqual(first, "斟酌笔记/稿.md")
 
         // 磁盘上一致、但打开着且有未保存更改的副本不复用，免得结果取决于自动保存赶没赶上
-        var unsaved: Set<String> = [first]
+        var unsaved: Set<WorkspacePath> = [first]
         store.unsavedDocumentPaths = { unsaved }
         let second = try await store.receiveIncomingFile(url: original)
         XCTAssertEqual(second, "斟酌笔记/稿 2.md")
@@ -365,9 +365,9 @@ final class WorkspaceStoreStateTests: XCTestCase {
         )
         let fresh = try makeExternalFile(in: env, folder: "外面", name: "新稿.md")
         let path = try await store.receiveIncomingFile(url: fresh, defaultLocation: .iCloud)
-        XCTAssertEqual(path, mounted.name + "/新稿.md")
+        XCTAssertEqual(path, mounted.path.appending("新稿.md"))
         XCTAssertTrue(WorkspaceStore.sameFile(try XCTUnwrap(store.url(for: path)), fresh))
-        XCTAssertFalse(store.isFile("iCloud:新稿.md"))
+        XCTAssertFalse(store.isFile("iCloud://新稿.md"))
         XCTAssertFalse(store.isFile("斟酌笔记/新稿.md"))
     }
 
@@ -390,7 +390,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let alias = store.builtInRootURL.appending(path: "链接.md")
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: original)
         await store.rescanAllWorkspacesAsync()
-        let aliasPath = "斟酌笔记/链接.md"
+        let aliasPath: WorkspacePath = "斟酌笔记/链接.md"
         XCTAssertTrue(store.isFile(aliasPath))
         let opened = try await store.receiveIncomingFile(url: alias)
         XCTAssertEqual(opened, aliasPath, "明确点的是已索引的入口")
@@ -602,7 +602,7 @@ extension WorkspaceStoreStateTests {
         let delivery = try XCTUnwrap(relaunched.leftoverInboxCopies().first)
         do {
             let path = try await relaunched.receiveIncomingFile(url: delivery)
-            XCTFail("同一份交付又复制了一份：\(path)")
+            XCTFail("同一份交付又复制了一份：\(path.address)")
         } catch FileImportIssue.copiedButNotOpened(let name) {
             XCTAssertEqual(name, "交付.md")
         }
@@ -721,7 +721,7 @@ extension WorkspaceStoreStateTests {
             }
         )
         XCTAssertTrue(store.isOwnICloudContainerURL(placeholder))
-        XCTAssertFalse(store.isFile("iCloud:.测试/稿.md"))
+        XCTAssertFalse(store.isFile("iCloud://.测试/稿.md"))
         let shared = SharedAppStore(store: store, defaults: env.defaults)
         shared.defaultCreateLocation = .local
         let window = WindowModel(shared: shared, isPrimaryWindow: false)
@@ -737,7 +737,7 @@ extension WorkspaceStoreStateTests {
         XCTAssertTrue(done)
         XCTAssertEqual(window.pendingErrorAlert?.title, "无法导入文稿")
         if let opened = window.currentDocument {
-            XCTFail("旧请求打开了 \(opened)，正文为 \(store.readTextFromDisk(at: opened) ?? "空")")
+            XCTFail("旧请求打开了 \(opened.address)，正文为 \(store.readTextFromDisk(at: opened) ?? "空")")
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.builtInRootURL.appending(path: "稿.md").path))
     }

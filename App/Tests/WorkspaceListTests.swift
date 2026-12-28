@@ -57,13 +57,11 @@ final class WorkspaceListTests: XCTestCase {
         let byName: (String, String) -> Bool = { $0.localizedStandardCompare($1) == .orderedAscending }
         let sortedLocal = localNames.sorted(by: byName)
         let sortedCloud = cloudNames.sorted(by: byName)
-        let externalNames = ["资料", "资料 2"].map { WorkspacePath.externalLogicalRoot(forFolderName: $0) }
-        let expectedNames = [defaultName]
-            + sortedLocal
-            + sortedCloud.map { WorkspacePath.iCloudLogicalRoot(forFolderName: $0) }
-            + externalNames
+        let expectedRoots = ([defaultName] + sortedLocal).map { WorkspacePath(.local, [$0]) }
+            + sortedCloud.map { WorkspacePath(.iCloud, [$0]) }
+            + ["资料", "资料 2"].map { WorkspacePath(.external, [$0]) }
 
-        XCTAssertEqual(store.workspaces.map(\.name), expectedNames)
+        XCTAssertEqual(store.workspaces.map(\.path), expectedRoots)
         XCTAssertLessThan(
             try XCTUnwrap(sortedLocal.firstIndex(of: "2章")), try XCTUnwrap(sortedLocal.firstIndex(of: "10章")),
             "同一处的文件夹按名字排，数字按大小"
@@ -85,18 +83,18 @@ final class WorkspaceListTests: XCTestCase {
             store.workspaces.map { $0.rootURL?.lastPathComponent },
             [defaultName] + sortedLocal + sortedCloud + ["资料", "资料"]
         )
-        XCTAssertEqual(Set(store.workspaces.map(\.id)).count, expectedNames.count, "每个工作区的 ID 都不一样")
+        XCTAssertEqual(Set(store.workspaces.map(\.id)).count, expectedRoots.count, "每个工作区的 ID 都不一样")
         XCTAssertFalse(store.workspaces.contains(where: \.bookmarkNeedsReauth))
 
         // 散文件不算工作区，平铺在各自分区的根目录下
         XCTAssertEqual(store.rootLooseFiles(in: .workspace), ["散文件.md"])
-        XCTAssertEqual(store.rootLooseFiles(in: .iCloud), [WorkspacePath.iCloudLogicalRoot(forFolderName: "云散.md")])
+        XCTAssertEqual(store.rootLooseFiles(in: .iCloud), [WorkspacePath(.iCloud, ["云散.md"])])
         assertListMatchesIndex(store)
 
         // 下次启动合成出来的是同一份。外部文件夹叫什么，App 里由共享层在列表换上时记下
         store.persistFollowedExternalNames()
         let relaunched = makeStore(env)
-        XCTAssertEqual(relaunched.workspaces.map(\.name), expectedNames)
+        XCTAssertEqual(relaunched.workspaces.map(\.path), expectedRoots)
         XCTAssertEqual(relaunched.workspaces.map(\.origin), store.workspaces.map(\.origin))
         assertListMatchesIndex(relaunched)
     }
@@ -109,21 +107,21 @@ final class WorkspaceListTests: XCTestCase {
         try makeFolder(env.documents.appending(path: "甲", directoryHint: .isDirectory))
         try makeFolder(env.iCloudDocuments.appending(path: "甲", directoryHint: .isDirectory))
         let store = makeStore(env)
-        let cloudPath = WorkspacePath.iCloudLogicalRoot(forFolderName: "甲")
-        let localID = try XCTUnwrap(store.workspace(named: "甲")).id
-        let cloudID = try XCTUnwrap(store.workspace(named: cloudPath)).id
+        let cloudPath = WorkspacePath(.iCloud, ["甲"])
+        let localID = try XCTUnwrap(store.workspace(at: "甲")).id
+        let cloudID = try XCTUnwrap(store.workspace(at: cloudPath)).id
         XCTAssertNotEqual(localID, cloudID, "本机和云端同名的文件夹各有各的 ID")
 
         for _ in 0..<3 {
             await store.rescanAllWorkspacesAsync()
-            XCTAssertEqual(store.workspace(named: "甲")?.id, localID)
-            XCTAssertEqual(store.workspace(named: cloudPath)?.id, cloudID)
+            XCTAssertEqual(store.workspace(at: "甲")?.id, localID)
+            XCTAssertEqual(store.workspace(at: cloudPath)?.id, cloudID)
         }
 
         // 运行中才出现的文件夹：第一次扫到时拿到 ID，以后不变，也不影响原有的
         try makeFolder(env.documents.appending(path: "乙", directoryHint: .isDirectory))
         await store.rescanAllWorkspacesAsync()
-        let laterID = try XCTUnwrap(store.workspace(named: "乙")).id
+        let laterID = try XCTUnwrap(store.workspace(at: "乙")).id
         XCTAssertNotEqual(laterID, localID)
         XCTAssertNotEqual(laterID, cloudID)
 
@@ -131,12 +129,12 @@ final class WorkspaceListTests: XCTestCase {
         try makeFolder(env.documents.appending(path: "丙", directoryHint: .isDirectory))
         let overlapping = (0..<3).map { _ in Task { await store.rescanAllWorkspacesAsync() } }
         for task in overlapping { await task.value }
-        let overlappedID = try XCTUnwrap(store.workspace(named: "丙")).id
+        let overlappedID = try XCTUnwrap(store.workspace(at: "丙")).id
         await store.rescanAllWorkspacesAsync()
-        XCTAssertEqual(store.workspace(named: "丙")?.id, overlappedID)
-        XCTAssertEqual(store.workspace(named: "乙")?.id, laterID)
-        XCTAssertEqual(store.workspace(named: "甲")?.id, localID)
-        XCTAssertEqual(store.workspace(named: cloudPath)?.id, cloudID)
+        XCTAssertEqual(store.workspace(at: "丙")?.id, overlappedID)
+        XCTAssertEqual(store.workspace(at: "乙")?.id, laterID)
+        XCTAssertEqual(store.workspace(at: "甲")?.id, localID)
+        XCTAssertEqual(store.workspace(at: cloudPath)?.id, cloudID)
     }
 
     // MARK: - 什么时候换上
@@ -148,23 +146,23 @@ final class WorkspaceListTests: XCTestCase {
 
         // 让先开始的那次扫描走到不同的地方再插进来（还没开始、在后台列目录、在后台扫文件）
         for yields in 0..<6 {
-            let name = "后到\(yields)"
+            let name = "后到\(yields)", path = WorkspacePath(.local, [name])
             let earlier = Task { await store.rescanAllWorkspacesAsync() }
             for _ in 0..<yields { await Task.yield() }
             let folder = env.documents.appending(path: name, directoryHint: .isDirectory)
             try makeFolder(folder)
             try Data("# 稿\n".utf8).write(to: folder.appending(path: "稿.md"))
             await store.rescanAllWorkspacesAsync()
-            XCTAssertNotNil(store.workspace(named: name), "让出 \(yields) 次")
-            XCTAssertTrue(store.isFile("\(name)/稿.md"), "让出 \(yields) 次")
+            XCTAssertNotNil(store.workspace(at: path), "让出 \(yields) 次")
+            XCTAssertTrue(store.isFile(path.appending("稿.md")), "让出 \(yields) 次")
             await earlier.value
-            XCTAssertNotNil(store.workspace(named: name), "让出 \(yields) 次")
-            XCTAssertTrue(store.isFile("\(name)/稿.md"), "让出 \(yields) 次")
+            XCTAssertNotNil(store.workspace(at: path), "让出 \(yields) 次")
+            XCTAssertTrue(store.isFile(path.appending("稿.md")), "让出 \(yields) 次")
             assertListMatchesIndex(store)
         }
 
         // 扫描进行中挂载、卸载外部文件夹
-        let externalName = WorkspacePath.externalLogicalRoot(forFolderName: "资料")
+        let externalName = WorkspacePath(.external, ["资料"])
         for yields in 0..<6 {
             let external = env.root.appending(path: "外面/\(yields)/资料", directoryHint: .isDirectory)
             try makeFolder(external)
@@ -173,18 +171,18 @@ final class WorkspaceListTests: XCTestCase {
             let beforeMount = Task { await store.rescanAllWorkspacesAsync() }
             for _ in 0..<yields { await Task.yield() }
             let mounted = try await store.mountExternalFolder(url: external)
-            XCTAssertEqual(mounted.name, externalName)
+            XCTAssertEqual(mounted.path, externalName)
             await beforeMount.value
-            XCTAssertEqual(store.workspace(named: externalName)?.id, mounted.id, "让出 \(yields) 次")
+            XCTAssertEqual(store.workspace(at: externalName)?.id, mounted.id, "让出 \(yields) 次")
             XCTAssertTrue(store.isFile("\(externalName)/稿.md"), "让出 \(yields) 次")
             assertListMatchesIndex(store)
 
             let beforeUnmount = Task { await store.rescanAllWorkspacesAsync() }
             for _ in 0..<yields { await Task.yield() }
-            let removed = await store.unmountExternalWorkspace(named: externalName)
+            let removed = await store.unmountExternalWorkspace(at: externalName)
             XCTAssertTrue(removed)
             await beforeUnmount.value
-            XCTAssertNil(store.workspace(named: externalName), "让出 \(yields) 次")
+            XCTAssertNil(store.workspace(at: externalName), "让出 \(yields) 次")
             XCTAssertFalse(store.isFile("\(externalName)/稿.md"), "让出 \(yields) 次")
             assertListMatchesIndex(store)
         }
@@ -212,22 +210,22 @@ final class WorkspaceListTests: XCTestCase {
         // 文稿目录、iCloud 容器里在外面多出来和少掉的文件夹
         let local = env.documents.appending(path: "外面建的", directoryHint: .isDirectory)
         let cloud = env.iCloudDocuments.appending(path: "云端来的", directoryHint: .isDirectory)
-        let cloudPath = WorkspacePath.iCloudLogicalRoot(forFolderName: "云端来的")
+        let cloudPath = WorkspacePath(.iCloud, ["云端来的"])
         try makeFolder(local)
         try makeFolder(cloud)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertNotNil(store.workspace(named: "外面建的"))
-        XCTAssertNotNil(store.workspace(named: cloudPath))
+        XCTAssertNotNil(store.workspace(at: "外面建的"))
+        XCTAssertNotNil(store.workspace(at: cloudPath))
         try fm.removeItem(at: local)
         try fm.removeItem(at: cloud)
         await store.rescanAllWorkspacesAsync()
-        XCTAssertNil(store.workspace(named: "外面建的"))
-        XCTAssertNil(store.workspace(named: cloudPath))
+        XCTAssertNil(store.workspace(at: "外面建的"))
+        XCTAssertNil(store.workspace(at: cloudPath))
 
         // App 里新建、改名、删除根文件夹
         let created = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
         let renamed = try await store.rename(path: created, to: "计划")
-        XCTAssertNotNil(store.workspace(named: renamed))
+        XCTAssertNotNil(store.workspace(at: renamed))
         let deleted = try await store.trashOrDelete(paths: [renamed], permanently: true)
         XCTAssertEqual(deleted.deletedPaths, [renamed])
         let cloudCreated = try await store.createFolder(at: .iCloudDocumentsRoot, named: "云项目")
@@ -242,39 +240,39 @@ final class WorkspaceListTests: XCTestCase {
 
         // iCloud 云盘不可用、又可用：云端的工作区和它们在索引里的内容一起消失、一起回来
         await store.updateICloudState(.unavailable(.notSignedIn))
-        XCTAssertNil(store.workspace(named: cloudCreated))
+        XCTAssertNil(store.workspace(at: cloudCreated))
         await store.updateICloudState(.available(documentsURL: env.iCloudDocuments))
-        XCTAssertNotNil(store.workspace(named: cloudCreated))
+        XCTAssertNotNil(store.workspace(at: cloudCreated))
 
         // 挂载外部文件夹：新挂的连同里面的文件一起出现
         let kept = try makeExternalFolder(in: env, "外面/二/资料")
         let keptRecord = try await store.mountExternalFolder(url: kept)
-        XCTAssertTrue(store.isFile("\(keptRecord.name)/稿.md"))
+        XCTAssertTrue(store.isFile("\(keptRecord.path)/稿.md"))
 
         // 「资料 2」的书签失效了，再挂一个：只动新挂的那一行，它正开着，照旧能用（重构 G3；要重新授权也是下次启动的事）
         ledger.revokeBookmarks(for: kept)
         _ = try await store.mountExternalFolder(url: try makeExternalFolder(in: env, "外面/又一个"))
-        XCTAssertEqual(store.workspace(named: keptRecord.name)?.bookmarkNeedsReauth, false)
-        XCTAssertTrue(store.isFile("\(keptRecord.name)/稿.md"))
+        XCTAssertEqual(store.workspace(at: keptRecord.path)?.bookmarkNeedsReauth, false)
+        XCTAssertTrue(store.isFile("\(keptRecord.path)/稿.md"))
 
         // 重新授权，选的是另一个文件夹：这一行换了名字和地址
         let found = try makeExternalFolder(in: env, "外面/找回来的")
         let foundRecord = try await store.mountExternalFolder(url: found, replacingWorkspaceID: lostRecord.id)
         XCTAssertEqual(foundRecord.id, lostRecord.id)
-        XCTAssertTrue(store.isFile("\(foundRecord.name)/稿.md"))
+        XCTAssertTrue(store.isFile("\(foundRecord.path)/稿.md"))
 
         // 「笔记」重新授权时选中了另一个已经挂着的文件夹：两行并成一行
-        XCTAssertEqual(store.workspace(named: thirdRecord.name)?.bookmarkNeedsReauth, true)
+        XCTAssertEqual(store.workspace(at: thirdRecord.path)?.bookmarkNeedsReauth, true)
         let merged = try await store.mountExternalFolder(url: kept, replacingWorkspaceID: thirdRecord.id)
         XCTAssertEqual(merged.id, keptRecord.id)
-        XCTAssertNil(store.workspace(named: thirdRecord.name))
+        XCTAssertNil(store.workspace(at: thirdRecord.path))
 
         // 挂着的文件夹在外面改了名，再挂一次：还是这一行，名字和索引一起跟上
         let foundRenamed = found.deletingLastPathComponent().appending(path: "又改名的", directoryHint: .isDirectory)
         try fm.moveItem(at: found, to: foundRenamed)
         let followed = try await store.mountExternalFolder(url: foundRenamed)
         XCTAssertEqual(followed.id, foundRecord.id)
-        XCTAssertTrue(store.isFile("\(followed.name)/稿.md"))
+        XCTAssertTrue(store.isFile("\(followed.path)/稿.md"))
         XCTAssertEqual(ledger.violations, [])
 
         let mismatches = await watcher.finish()
@@ -284,10 +282,10 @@ final class WorkspaceListTests: XCTestCase {
 
     // MARK: - 辅助
 
-    /// 列表里的工作区和文件索引里的顶层文件夹是同一批：扫描把每个工作区的名字记成顶层文件夹，别的文件夹路径里都带 `/`。
+    /// 列表里的工作区和文件索引里的顶层文件夹是同一批：扫描把每个工作区记成顶层文件夹，别的文件夹都在它们里面。
     private func assertListMatchesIndex(_ store: WorkspaceStore, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(
-            Set(store.workspaces.map(\.name)), store.folders.filter { !$0.contains("/") },
+            Set(store.workspaces.map(\.path)), store.folders.filter { $0.parent == nil },
             "工作区列表和文件索引对不上", file: file, line: line
         )
     }
@@ -382,15 +380,15 @@ private final class ListIndexWatcher {
 
     private func check() {
         checks += 1
-        let listed = Set(store.workspaces.map(\.name))
-        let indexed = store.folders.filter { !$0.contains("/") }
+        let listed = Set(store.workspaces.map(\.path))
+        let indexed = store.folders.filter { $0.parent == nil }
         if listed != indexed {
             mismatches.append("第 \(checks) 次：列表 \(listed.sorted())，索引 \(indexed.sorted())")
         }
         for workspace in store.workspaces {
             let listedRoot = workspace.bookmarkNeedsReauth ? nil : workspace.rootURL
-            if store.url(for: workspace.name) != listedRoot {
-                mismatches.append("第 \(checks) 次：\(workspace.name) 在列表里的地址和索引里的不一样")
+            if store.url(for: workspace.path) != listedRoot {
+                mismatches.append("第 \(checks) 次：\(workspace.path.address) 在列表里的地址和索引里的不一样")
             }
         }
     }

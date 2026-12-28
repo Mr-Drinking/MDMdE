@@ -151,7 +151,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         // 丙只登记了回调，没取过编辑器
         session.registerWindowHandlers(
             for: c,
-            onOpenLink: { raw, page, _ in probeC.links.append("\(raw)|\(page.logicalPath)") },
+            onOpenLink: { raw, page, _ in probeC.links.append("\(raw)|\(page.logicalPath.inner)") },
             onShowToast: { probeC.toasts.append($0) },
             onSaveError: { probeC.saveErrors.append($0.message) }
         )
@@ -520,7 +520,7 @@ final class DocumentSessionWindowTests: XCTestCase {
         DocumentSession(
             logicalPath: "笔记/审计.md", fileURL: url,
             preferences: EditorPreferences(),
-            onOpenLink: { raw, page, _ in fallback?.links.append("\(raw)|\(page.logicalPath)") },
+            onOpenLink: { raw, page, _ in fallback?.links.append("\(raw)|\(page.logicalPath.inner)") },
             onShowToast: { fallback?.toasts.append($0) },
             onSaveError: { fallback?.saveErrors.append($0.message) },
             assetFolderSetting: { _ in .standard },
@@ -535,7 +535,7 @@ final class DocumentSessionWindowTests: XCTestCase {
     ) -> EditorViewController {
         session.registerWindowHandlers(
             for: windowID,
-            onOpenLink: { raw, page, _ in probe.links.append("\(raw)|\(page.logicalPath)") },
+            onOpenLink: { raw, page, _ in probe.links.append("\(raw)|\(page.logicalPath.inner)") },
             onShowToast: { probe.toasts.append($0) },
             onSaveError: { probe.saveErrors.append($0.message) }
         )

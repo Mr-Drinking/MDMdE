@@ -129,19 +129,19 @@ final class WindowPendingRequestTests: XCTestCase {
         let ws1 = try await store.mountExternalFolder(url: dir1)
         let ws2 = try await store.mountExternalFolder(url: dir2)
         _ = store.consumeExternalNameChanges().renamed
-        XCTAssertNotEqual(ws1.name, ws2.name)
+        XCTAssertNotEqual(ws1.path, ws2.path)
 
-        first.requestRemoveWorkspace(named: ws1.name)
+        first.requestRemoveWorkspace(at: ws1.path)
         let stale = try XCTUnwrap(first.pendingRemoveWorkspace)
         let third = WindowModel(shared: app.shared, isPrimaryWindow: false)
-        third.requestRemoveWorkspace(named: ws2.name)
+        third.requestRemoveWorkspace(at: ws2.path)
         XCTAssertEqual(third.pendingRemoveWorkspace?.workspaceID, ws2.id)
-        second.removeWorkspace(named: ws1.name)
-        try await waitUntil { store.isFile("\(ws1.name)/b.md") }
+        second.removeWorkspace(at: ws1.path)
+        try await waitUntil { store.isFile("\(ws1.path)/b.md") }
         // 问的那个还在，只是顶上来换了名字：标题里写的是旧名字，也收起
         try await waitUntil { third.pendingRemoveWorkspace == nil }
         XCTAssertTrue(store.workspaces.contains { $0.id == ws2.id })
-        XCTAssertNil(store.workspace(named: ws2.name), "剩下的那个文件夹顶上来，用了被移除的那个的名字")
+        XCTAssertNil(store.workspace(at: ws2.path), "剩下的那个文件夹顶上来，用了被移除的那个的名字")
 
         XCTAssertNil(first.pendingRemoveWorkspace, "它问的那个文件夹已经移除了，确认框要收起")
         // 点「移除」和收起撞在一起，后到的不算；就算先到，按ID也移除不到另一个文件夹
@@ -150,10 +150,10 @@ final class WindowPendingRequestTests: XCTestCase {
         first.confirmRemoveWorkspace(stale)
         try await waitUntil { first.pendingErrorAlert != nil }
         XCTAssertEqual(first.pendingErrorAlert?.title, "无法移除工作区")
-        XCTAssertTrue(store.isFile("\(ws1.name)/b.md"), "另一个文件夹不能被这个确认框移除")
+        XCTAssertTrue(store.isFile("\(ws1.path)/b.md"), "另一个文件夹不能被这个确认框移除")
 
         // 列表里多了别的文件夹，问的这个没变，留着
-        first.requestRemoveWorkspace(named: ws1.name)
+        first.requestRemoveWorkspace(at: ws1.path)
         XCTAssertEqual(first.pendingRemoveWorkspace?.workspaceID, ws2.id)
         second.mountFolder(url: dir1, replacingWorkspaceID: nil)
         try await waitUntil { store.workspaces.filter(\.isExternalBookmark).count == 2 }
@@ -178,8 +178,8 @@ final class WindowPendingRequestTests: XCTestCase {
             try Data("# \(index)\n".utf8).write(to: url.appending(path: "共同文件名.md"))
             sources.append(try await store.mountExternalFolder(url: url))
         }
-        let b = "\(sources[1].name)/共同文件名.md"
-        let c = "\(sources[2].name)/共同文件名.md"
+        let b: WorkspacePath = "\(sources[1].path)/共同文件名.md"
+        let c: WorkspacePath = "\(sources[2].path)/共同文件名.md"
         first.openFile(b)
         second.openFile(c)
         let bSession = try XCTUnwrap(first.documentSession(for: b))
@@ -190,7 +190,7 @@ final class WindowPendingRequestTests: XCTestCase {
         try FileManager.default.createDirectory(at: replacement, withIntermediateDirectories: true)
         first.mountFolder(url: replacement, replacingWorkspaceID: sources[0].id)
         let bNew = c
-        let cNew = "\(WorkspacePath.externalLogicalRoot(forFolderName: "Notes 3"))/共同文件名.md"
+        let cNew: WorkspacePath = "\(WorkspacePath(.external, ["Notes 3"]))/共同文件名.md"
         try await waitUntil { store.isFile(cNew) }
         try await waitUntil { cSession.logicalPath == cNew || bSession.isDetached }
         XCTAssertFalse(bSession.isDetached || cSession.isDetached)
@@ -207,7 +207,7 @@ final class WindowPendingRequestTests: XCTestCase {
     func testLinkPanelsFollowTheirFile() throws {
         let app = try makeTwoWindowApp(), win = app.first
         let tab = win.selectedID
-        func show(_ path: String) { (win.activeSheet, win.pendingActiveSheet) = (.links("\(path)/稿.md", tab: tab), .links("\(path)/图.png", tab: nil)) }
+        func show(_ path: WorkspacePath) { (win.activeSheet, win.pendingActiveSheet) = (.links("\(path)/稿.md", tab: tab), .links("\(path)/图.png", tab: nil)) }
         show("库")
         app.shared.publishInternalRewrites(["库": "新库"])
         XCTAssertEqual(win.activeSheet, .links("新库/稿.md", tab: tab))
@@ -217,7 +217,7 @@ final class WindowPendingRequestTests: XCTestCase {
         app.shared.publishInternalDelete("新库")
         XCTAssertNil(win.activeSheet)
         XCTAssertNil(win.pendingActiveSheet)
-        show("iCloud:库")
+        show("iCloud://库")
         win.cleanupICloudContainerPaths()
         XCTAssertNil(win.activeSheet)
         XCTAssertNil(win.pendingActiveSheet)
@@ -227,12 +227,12 @@ final class WindowPendingRequestTests: XCTestCase {
     func testRequestsFollowOrCloseWhenTheirPathIsRenamedOrDeleted() async throws {
         let app = try makeTwoWindowApp()
         let (shared, win) = (app.shared, app.first)
-        let old = "\(folder)/旧"
-        let new = "\(folder)/新"
-        let inside = "\(old)/文稿.md"
-        let movedInside = "\(new)/文稿.md"
-        let unrelated = "\(folder)/别的.md"
-        let sibling = "\(folder)/旧的.md"   // 只是名字以「旧」开头，不在「旧」里面
+        let old = folder.appending("旧")
+        let new = folder.appending("新")
+        let inside: WorkspacePath = "\(old)/文稿.md"
+        let movedInside: WorkspacePath = "\(new)/文稿.md"
+        let unrelated: WorkspacePath = "\(folder)/别的.md"
+        let sibling: WorkspacePath = "\(folder)/旧的.md"   // 只是名字以「旧」开头，不在「旧」里面
         _ = try await app.store.createFolder(in: folder, named: "旧")
         _ = try await app.store.createDocument(in: old, named: "文稿")
         _ = try await app.store.createDocument(in: folder, named: "旧的")
@@ -245,7 +245,7 @@ final class WindowPendingRequestTests: XCTestCase {
         siblingSession.hasExternalConflict = true
 
         // 问的是一个现有项目的确认框，和补救框：收起。删根文件夹和删文件同一种只留一个，放在另一个窗口里问
-        func raiseClosingRequests(about session: DocumentSession, at path: String) {
+        func raiseClosingRequests(about session: DocumentSession, at path: WorkspacePath) {
             win.cancelUnsavedClose()
             win.sessionIDByTab[win.selectedID] = session.id
             win.ask(.unsavedClose(PendingUnsavedClose(
@@ -303,7 +303,7 @@ final class WindowPendingRequestTests: XCTestCase {
         while !app.second.dialogs.all.isEmpty { app.second.dismissFirstDialog() }
 
         // 标题里不带名字、换个路径照样成立的：改名时跟着改，删除时收起
-        let legacy = "\(old)/旧编码.md"
+        let legacy: WorkspacePath = "\(old)/旧编码.md"
         try XCTUnwrap("中文内容，转码前只读。\n".data(using: Self.gb18030))
             .write(to: XCTUnwrap(app.store.url(for: old)).appending(path: "旧编码.md"))
         await app.store.rescanAllWorkspacesAsync()
@@ -341,7 +341,7 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertNil(win.activeSheet)
         XCTAssertNil(win.pendingActiveSheet)
         XCTAssertNil(win.fileClipboard)
-        XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspaceName)
+        XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspacePath)
 
         // 新建到某个文件夹里、找不到的链接：不动。回答的时候按当时的文件列表去找，文件夹没了就报错
         let create = CreateItemRequest(kind: .file, destination: .folder(old), defaultName: "未命名.md")
@@ -381,8 +381,8 @@ final class WindowPendingRequestTests: XCTestCase {
         let (store, shared, win) = (app.store, app.shared, app.win)
         let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "云端")
         let localDoc = try await store.createDocument(at: .appDocumentsRoot, named: "本机")
-        XCTAssertTrue(WorkspacePath.isICloudContainerPath(cloudDoc))
-        XCTAssertFalse(WorkspacePath.isICloudContainerPath(localDoc))
+        XCTAssertTrue(cloudDoc.isInICloud)
+        XCTAssertFalse(localDoc.isInICloud)
 
         // 云端文稿有冲突（本机没有改动），同标签换文稿时被拦下；随后冲突在别处处理掉了
         win.openFile(cloudDoc)
@@ -413,7 +413,7 @@ final class WindowPendingRequestTests: XCTestCase {
 
     // MARK: - 工具
 
-    private let folder = WorkspaceStore.defaultWorkspaceName
+    private let folder = WorkspaceStore.defaultWorkspacePath
     private static let gb18030 = String.Encoding(
         rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue))
     )
@@ -443,7 +443,7 @@ final class WindowPendingRequestTests: XCTestCase {
         let win = WindowModel(shared: shared, isPrimaryWindow: false)
         win.enableICloudDrive()
         try await waitUntil {
-            store.isICloudContainerAvailable && store.workspace(named: WorkspaceStore.iCloudDefaultWorkspacePath) != nil
+            store.isICloudContainerAvailable && store.workspace(at: WorkspaceStore.iCloudDefaultWorkspacePath) != nil
         }
         return (store, shared, win)
     }
@@ -487,14 +487,14 @@ extension WindowPendingRequestTests {
             try FileManager.default.moveItem(at: url, to: trash.appending(path: UUID().uuidString))
         })
         let (store, first, second) = (app.store, app.first, app.second)
-        var paths: [String] = []
+        var paths: [WorkspacePath] = []
         for name in ["甲", "乙", "目标"] {
             let parent = try await store.createFolder(in: folder, named: name)
             let doc = try await store.createDocument(in: parent, named: "同名")
             try Data(name.utf8).write(to: try XCTUnwrap(store.url(for: doc)))
             paths.append(doc)
         }
-        let target = WorkspacePath.parent(of: paths[2])
+        let target = paths[2].container
         first.move(paths: [paths[0]], toFolder: target)
         try await waitUntil { first.pendingMoveConflict != nil }
         let stale = try XCTUnwrap(first.pendingMoveConflict)

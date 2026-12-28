@@ -8,12 +8,12 @@ import XCTest
 
 @available(macOS 15, *)
 final class TextSearchTests: XCTestCase {
-    private func sources(_ paths: [String]) -> [DocumentSweep.Source] { paths.map { .init(path: $0, text: nil) } }
+    private func sources(_ paths: [WorkspacePath]) -> [DocumentSweep.Source] { paths.map { .init(path: $0, text: nil) } }
 
     /// 查完为止，交出来的最后一份；中途每交一次调一次 `each`。
     private static func last(
         _ needle: String, _ sources: [DocumentSweep.Source], each: @Sendable ([TextSearch.Hit]) -> Void = { _ in },
-        reading read: @escaping @Sendable (String) async -> String?
+        reading read: @escaping @Sendable (WorkspacePath) async -> String?
     ) async -> [TextSearch.Hit]? {
         var last: [TextSearch.Hit]?
         for await report in TextSearch.reports(for: needle, in: sources, reading: read) {
@@ -25,7 +25,7 @@ final class TextSearchTests: XCTestCase {
 
     /// 每一处写成「路径 行号 显示的一截」，命中的字放在方括号里。
     private static func described(_ hits: [TextSearch.Hit]) -> [String] {
-        hits.flatMap { hit in ([hit.first] + hit.others).map { "\(hit.path) \($0.number) \(marked($0.excerpt))" } }
+        hits.flatMap { hit in ([hit.first] + hit.others).map { "\(hit.path.inner) \($0.number) \(marked($0.excerpt))" } }
     }
 
     private static func marked(_ excerpt: TextSearch.Excerpt) -> String {
@@ -83,7 +83,7 @@ final class TextSearchTests: XCTestCase {
     }
 
     func testHitsComeInPathOrderFromOpenAndSavedDocuments() async {
-        let onDisk = ["乙/2.md": "苹果\n梨\n青苹果", "乙/10.md": "苹果"]
+        let onDisk: [WorkspacePath: String] = ["乙/2.md": "苹果\n梨\n青苹果", "乙/10.md": "苹果"]
         let list = [DocumentSweep.Source(path: "甲.md", text: "梨\nApple 苹果")] + sources(["乙/10.md", "乙/2.md", "读不出.md"])
         var last: [TextSearch.Hit] = []
         for await report in TextSearch.reports(for: "苹果", in: list, reading: { onDisk[$0] }) { last = report.hits }
@@ -98,10 +98,10 @@ final class TextSearchTests: XCTestCase {
 
     /// 读不出的数得出来，最后才读到的也算；它们不占「最多给多少篇」的名额，再多也不挡着后面的。
     func testDocumentsThatCannotBeReadAreCounted() async {
-        let missing = (0..<TextSearch.limit + 50).map { "a/\($0).md" }
-        let read: @Sendable (String) async -> String? = { path in
+        let missing: [WorkspacePath] = (0..<TextSearch.limit + 50).map { "a/\($0).md" }
+        let read: @Sendable (WorkspacePath) async -> String? = { path in
             if path == "b/最后.md" { try? await Task.sleep(for: .milliseconds(300)); return nil }
-            return path.hasPrefix("a/") ? nil : "苹果"
+            return path.root == "a" ? nil : "苹果"
         }
         var last = TextSearch.Report()
         for await report in TextSearch.reports(for: "苹果", in: sources(missing + ["b/1.md", "b/最后.md"]), reading: read) { last = report }
@@ -115,10 +115,10 @@ final class TextSearchTests: XCTestCase {
     /// 卡住的比同时读的还多：等一会儿就让出位置，别的都出来；一直没读完，也就一直没结束。取消了马上停。
     func testStuckDocumentsDoNotHideTheOthers() async {
         // 卡住的排在前面，先占满位置
-        let stuck = (0..<DocumentSweep.concurrentReads + 3).map { "a/\($0).md" }, free = (0..<30).map { "b/\($0).md" }
+        let stuck: [WorkspacePath] = (0..<DocumentSweep.concurrentReads + 3).map { "a/\($0).md" }, free: [WorkspacePath] = (0..<30).map { "b/\($0).md" }
         let cancelled = Mutex(0)
-        let read: @Sendable (String) async -> String? = { path in
-            guard path.hasPrefix("a/") else { return "苹果" }
+        let read: @Sendable (WorkspacePath) async -> String? = { path in
+            guard path.root == "a" else { return "苹果" }
             while !Task.isCancelled { try? await Task.sleep(for: .seconds(5)) }
             cancelled.withLock { $0 += 1 }
             return nil
@@ -137,17 +137,17 @@ final class TextSearchTests: XCTestCase {
 
     /// 一处整个不回应，排在它后面的不用一批一批等过去，搜索也结束得了。
     func testSilentPlaceDoesNotHoldTheSearch() async {
-        let dead = (0..<200).map { "External:停住的/\($0).md" }, start = ContinuousClock.now
+        let dead: [WorkspacePath] = (0..<200).map { "External://停住的/\($0).md" }, start = ContinuousClock.now
         var last = TextSearch.Report()
         for await report in TextSearch.reports(
-            for: "苹果", in: (dead + ["iCloud:笔记/甲.md"]).map { .init(path: $0, text: nil) }, patience: .seconds(1),
+            for: "苹果", in: (dead + ["iCloud://笔记/甲.md"]).map { .init(path: $0, text: nil) }, patience: .seconds(1),
             reading: { path in
-                if path.hasPrefix("iCloud") { return "一个苹果" }
+                if path.isInICloud { return "一个苹果" }
                 try? await Task.sleep(for: .seconds(60))
                 return nil
             }
         ) { last = report }
-        XCTAssertEqual(last.hits.map(\.path), ["iCloud:笔记/甲.md"])
+        XCTAssertEqual(last.hits.map(\.path), ["iCloud://笔记/甲.md"])
         XCTAssertEqual(last.unread, dead.count)
         XCTAssertLessThan(start.duration(to: .now), .seconds(8))
     }
@@ -155,7 +155,7 @@ final class TextSearchTests: XCTestCase {
     /// 一次只读几篇，不把两万篇一起排上。
     func testReadsAFewAtATime() async {
         let state = Mutex((now: 0, most: 0))
-        let read: @Sendable (String) async -> String? = { _ in
+        let read: @Sendable (WorkspacePath) async -> String? = { _ in
             state.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
             try? await Task.sleep(for: .milliseconds(1))
             state.withLock { $0.now -= 1 }
@@ -173,7 +173,7 @@ final class TextSearchTests: XCTestCase {
         let most = TextSearch.linesPerDocument
         for (count, isCutOff) in [(most, false), (most + 1, true), (most * 50, true)] {
             let long = "\n" + Array(repeating: "苹果", count: count).joined(separator: "\n") + "\n梨"
-            let texts = ["1.md": long, "2.md": "梨\n苹果", "3.md": "梨"]
+            let texts: [WorkspacePath: String] = ["1.md": long, "2.md": "梨\n苹果", "3.md": "梨"]
             let hits = await Self.last("苹果", sources(["1.md", "2.md", "3.md"]), reading: { texts[$0] }) ?? []
             XCTAssertEqual(hits.map(\.path), ["1.md", "2.md"])
             XCTAssertEqual(hits[0].first.number, 2)
@@ -185,7 +185,7 @@ final class TextSearchTests: XCTestCase {
 
     func testStopsAtTheLimit() async {
         let reads = Mutex(0)
-        let read: @Sendable (String) async -> String? = { _ in
+        let read: @Sendable (WorkspacePath) async -> String? = { _ in
             reads.withLock { $0 += 1 }
             return "苹果\n苹果"
         }
@@ -200,7 +200,7 @@ final class TextSearchTests: XCTestCase {
     func testTheLimitKeepsTheFirstOpenDocuments() async {
         let open = (1000..<1000 + TextSearch.limit + 10).map { DocumentSweep.Source(path: "\($0).md", text: "苹果") }
         // 盘上那几篇读得慢，不等它们
-        let read: @Sendable (String) async -> String? = { _ in try? await Task.sleep(for: .seconds(2)); return nil }
+        let read: @Sendable (WorkspacePath) async -> String? = { _ in try? await Task.sleep(for: .seconds(2)); return nil }
         let start = ContinuousClock.now
         for _ in 0..<30 {
             let last = await Self.last("苹果", open + sources(["1000 盘上.md", "2000.md"]), reading: read) ?? []

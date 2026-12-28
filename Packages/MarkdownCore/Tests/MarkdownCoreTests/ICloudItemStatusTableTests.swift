@@ -10,8 +10,8 @@ import XCTest
 /// 文件夹的汇总是不是每次都跟着重算。App 侧的用例（`ICloudDownloadStateTests`）走不到的几种磁盘状态
 /// （本机有旧的一份、上传中、有冲突）只有这里测得到：模拟器里的临时目录不是真的 iCloud 文件。
 final class ICloudItemStatusTableTests: XCTestCase {
-    private let folder = "iCloud:随笔"
-    private let archive = "iCloud:随笔/归档"
+    private let folder: WorkspacePath = "iCloud://随笔"
+    private let archive: WorkspacePath = "iCloud://随笔/归档"
 
     private let missing = ICloudItemAvailability(syncStatus: .notDownloaded, isMissingLocalContent: true, canRequestDownload: true)
     private let outdated = ICloudItemAvailability(syncStatus: .outdated, isMissingLocalContent: false, canRequestDownload: true)
@@ -31,20 +31,20 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     /// 元数据的键：规范化的磁盘路径。这里随便给一个和逻辑路径一一对应的。
-    private func key(_ logicalPath: String) -> String {
-        "/容器/Documents/" + WorkspacePath.stripScopePrefix(logicalPath)
+    private func key(_ path: WorkspacePath) -> String {
+        "/容器/Documents/" + path.inner
     }
 
-    private func placeholderURL(_ logicalPath: String) -> URL {
-        ICloudPlaceholder.placeholderURL(forRealURL: URL(fileURLWithPath: key(logicalPath)))
+    private func placeholderURL(_ path: WorkspacePath) -> URL {
+        ICloudPlaceholder.placeholderURL(forRealURL: URL(fileURLWithPath: key(path)))
     }
 
     /// 一张表：`files` 都在索引里，`placeholders` 是其中还是占位文件的，`onDisk` 是磁盘属性给出的状态。
     /// iCloud 容器里的文件都有元数据的键，别处的没有。
     private func makeTable(
-        files: [String],
-        placeholders: [String] = [],
-        onDisk: [String: ICloudItemAvailability] = [:]
+        files: [WorkspacePath],
+        placeholders: [WorkspacePath] = [],
+        onDisk: [WorkspacePath: ICloudItemAvailability] = [:]
     ) -> ICloudItemStatusTable {
         var table = ICloudItemStatusTable()
         scan(&table, files: files, placeholders: placeholders, onDisk: onDisk)
@@ -53,9 +53,9 @@ final class ICloudItemStatusTableTests: XCTestCase {
 
     private func scan(
         _ table: inout ICloudItemStatusTable,
-        files: [String],
-        placeholders: [String] = [],
-        onDisk: [String: ICloudItemAvailability] = [:]
+        files: [WorkspacePath],
+        placeholders: [WorkspacePath] = [],
+        onDisk: [WorkspacePath: ICloudItemAvailability] = [:]
     ) {
         var diskAvailability = onDisk
         for path in placeholders where diskAvailability[path] == nil {
@@ -66,21 +66,21 @@ final class ICloudItemStatusTableTests: XCTestCase {
             placeholderURLs: Dictionary(uniqueKeysWithValues: placeholders.map { ($0, placeholderURL($0)) }),
             diskAvailability: diskAvailability,
             metadataKeys: Dictionary(
-                uniqueKeysWithValues: files.filter(WorkspacePath.isICloudContainerPath).map { ($0, key($0)) }
+                uniqueKeysWithValues: files.filter(\.isInICloud).map { ($0, key($0)) }
             )
         )
     }
 
     /// 每个文件夹的汇总都等于它下面所有文件现在的状态合起来。
     private func assertSummaryMatchesFiles(
-        _ table: ICloudItemStatusTable, files: [String], _ note: String = "", file: StaticString = #filePath, line: UInt = #line
+        _ table: ICloudItemStatusTable, files: [WorkspacePath], _ note: String = "", file: StaticString = #filePath, line: UInt = #line
     ) {
-        var folders: Set<String> = []
+        var folders: Set<WorkspacePath> = []
         for path in files {
-            folders.formUnion(WorkspacePath.ancestors(of: path))
+            folders.formUnion(path.ancestors)
         }
         for folder in folders.sorted() {
-            let descendants = files.filter { $0.hasPrefix(folder + "/") }.map { table.fileAvailability(for: $0) }
+            let descendants = files.filter { $0.isDescendant(of: folder) }.map { table.fileAvailability(for: $0) }
             let expected = folderSummary(
                 descendants.map(\.syncStatus).reduce(.current, ICloudItemSyncStatus.merged),
                 canDownload: descendants.contains {
@@ -101,13 +101,13 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     func testScanGivesFileStatusAndSummaryForEveryAncestor() {
-        let files = [
-            "\(folder)/甲.md", "\(archive)/乙.md", "\(archive)/丙.md", "iCloud:别处/丁.md", "笔记/戊.md", "iCloud:散.md",
+        let files: [WorkspacePath] = [
+            "\(folder)/甲.md", "\(archive)/乙.md", "\(archive)/丙.md", "iCloud://别处/丁.md", "笔记/戊.md", "iCloud://散.md",
         ]
         // 「已经不在索引里」的那一条是上一轮留下的记录，这一轮的索引里没有这个文件
         let table = makeTable(
             files: files,
-            placeholders: ["\(archive)/乙.md", "iCloud:散.md"],
+            placeholders: ["\(archive)/乙.md", "iCloud://散.md"],
             onDisk: ["\(folder)/已经不在索引里.md": failedAndMissing]
         )
 
@@ -120,13 +120,13 @@ final class ICloudItemStatusTableTests: XCTestCase {
         // 未下载的文件算到它上面每一级文件夹头上
         XCTAssertEqual(table.folderAvailability(for: archive), folderSummary(.notDownloaded, canDownload: true))
         XCTAssertEqual(table.folderAvailability(for: folder), folderSummary(.notDownloaded, canDownload: true))
-        XCTAssertEqual(table.folderAvailability(for: "iCloud:别处"), folderSummary(.current, canDownload: false))
+        XCTAssertEqual(table.folderAvailability(for: "iCloud://别处"), folderSummary(.current, canDownload: false))
         XCTAssertEqual(table.folderAvailability(for: "笔记"), folderSummary(.current, canDownload: false))
         assertSummaryMatchesFiles(table, files: files)
     }
 
     func testSummaryShowsTheMostUrgentStatusAndWhetherAnythingCanBeDownloaded() {
-        let files = (1...5).map { "\(folder)/\($0).md" }
+        let files: [WorkspacePath] = (1...5).map { "\(folder)/\($0).md" }
         var table = makeTable(files: files, onDisk: [files[0]: uploading])
         XCTAssertEqual(table.folderAvailability(for: folder), folderSummary(.uploading, canDownload: false))
 
@@ -151,8 +151,8 @@ final class ICloudItemStatusTableTests: XCTestCase {
     // MARK: - 实时元数据
 
     func testLiveMetadataMergesWithDiskAndFeedsTheSummary() {
-        let path = "\(folder)/甲.md"
-        let local = "笔记/甲.md"
+        let path: WorkspacePath = "\(folder)/甲.md"
+        let local: WorkspacePath = "笔记/甲.md"
         let files = [path, "\(folder)/乙.md", local]
         var table = makeTable(files: files)
 
@@ -179,8 +179,8 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     func testLiveMetadataSayingCurrentClearsStaleDiskRecords() {
-        let stale = ["上传中", "云端有更新", "出错"].map { "\(folder)/\($0).md" }
-        let kept = ["缺内容", "有冲突", "元数据说缺内容"].map { "\(folder)/\($0).md" }
+        let stale: [WorkspacePath] = ["上传中", "云端有更新", "出错"].map { "\(folder)/\($0).md" }
+        let kept: [WorkspacePath] = ["缺内容", "有冲突", "元数据说缺内容"].map { "\(folder)/\($0).md" }
         let files = stale + kept
         var table = makeTable(files: files, onDisk: [
             stale[0]: uploading, stale[1]: outdated, stale[2]: failedButReadable,
@@ -193,7 +193,7 @@ final class ICloudItemStatusTableTests: XCTestCase {
         table.replaceMetadata(live)
 
         for path in stale {
-            XCTAssertEqual(table.fileAvailability(for: path), .localCurrent, path)
+            XCTAssertEqual(table.fileAvailability(for: path), .localCurrent, path.address)
         }
         XCTAssertEqual(table.fileAvailability(for: kept[0]), failedAndMissing, "磁盘上缺内容的记录不清")
         XCTAssertEqual(table.fileAvailability(for: kept[1]), conflicted, "有冲突的记录不清")
@@ -203,14 +203,14 @@ final class ICloudItemStatusTableTests: XCTestCase {
         // 清掉的是磁盘那边的记录本身，不是被元数据盖住：元数据没了以后也不回来
         table.removeAllMetadata()
         for path in stale {
-            XCTAssertEqual(table.fileAvailability(for: path), .localCurrent, path)
+            XCTAssertEqual(table.fileAvailability(for: path), .localCurrent, path.address)
         }
         XCTAssertEqual(table.fileAvailability(for: kept[2]), outdated)
         assertSummaryMatchesFiles(table, files: files)
     }
 
     func testRemovingAllMetadataRecomputesTheSummary() {
-        let path = "\(folder)/甲.md"
+        let path: WorkspacePath = "\(folder)/甲.md"
         var table = makeTable(files: [path])
         table.replaceMetadata([key(path): failedAndMissing])
         XCTAssertEqual(table.folderAvailability(for: folder), folderSummary(.error, canDownload: true))
@@ -223,8 +223,8 @@ final class ICloudItemStatusTableTests: XCTestCase {
     // MARK: - App 发起的下载
 
     func testSuccessfulDownloadOfAPlaceholder() {
-        let path = "\(archive)/甲.md"
-        let other = "\(archive)/乙.md"
+        let path: WorkspacePath = "\(archive)/甲.md"
+        let other: WorkspacePath = "\(archive)/乙.md"
         let files = [path, other]
         var table = makeTable(files: files, placeholders: files)
 
@@ -264,7 +264,7 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     func testDownloadInProgressSurvivesARescan() {
-        let path = "\(folder)/甲.md"
+        let path: WorkspacePath = "\(folder)/甲.md"
         var table = makeTable(files: [path], placeholders: [path])
         table.downloadDidStart(at: path)
 
@@ -286,8 +286,8 @@ final class ICloudItemStatusTableTests: XCTestCase {
         let becomesCurrent: [ICloudItemAvailability] = [missing, downloading(0.2), failedAndMissing, failedButReadable, outdated]
         let stays: [ICloudItemAvailability] = [uploading, conflicted]
         for live in becomesCurrent + stays {
-            let path = "\(folder)/甲.md"
-            let other = "\(folder)/乙.md"
+            let path: WorkspacePath = "\(folder)/甲.md"
+            let other: WorkspacePath = "\(folder)/乙.md"
             var table = makeTable(files: [path, other])
             table.replaceMetadata([key(path): live, key(other): live])
             table.downloadDidStart(at: path)
@@ -305,7 +305,7 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     func testFailedDownloadOfAPlaceholderDoesNotTouchTheDisk() {
-        let path = "\(folder)/甲.md"
+        let path: WorkspacePath = "\(folder)/甲.md"
         for wasCancelled in [false, true] {
             var table = makeTable(files: [path], placeholders: [path])
             table.downloadDidStart(at: path)
@@ -326,7 +326,7 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     func testFailedDownloadWithoutAPlaceholderGoesByWhatIsOnDisk() {
-        let path = "\(folder)/甲.md"
+        let path: WorkspacePath = "\(folder)/甲.md"
         let noLongerDownloadable = ICloudItemAvailability(syncStatus: .current, isMissingLocalContent: false, canRequestDownload: false)
         let cases: [(onDisk: ICloudItemAvailability?, wasCancelled: Bool, expected: ICloudItemAvailability)] = [
             // 出错：不管本机有没有旧的一份，都记出错、可以重试；缺不缺内容照磁盘上的
@@ -359,7 +359,7 @@ final class ICloudItemStatusTableTests: XCTestCase {
     }
 
     func testFailureRecordIsMergedWithLiveMetadataAndReplacedByTheNextScan() {
-        let path = "\(folder)/甲.md"
+        let path: WorkspacePath = "\(folder)/甲.md"
         var table = makeTable(files: [path])
         table.replaceMetadata([key(path): outdated])
         table.downloadDidStart(at: path)
@@ -383,9 +383,9 @@ final class ICloudItemStatusTableTests: XCTestCase {
 
     /// 不管按什么顺序改（包括没开始就报成功这类乱序的调用），每改一步汇总都等于各个文件的状态合起来。
     func testSummaryMatchesFilesAfterAnySequenceOfChanges() {
-        let files = [
+        let files: [WorkspacePath] = [
             "\(folder)/甲.md", "\(folder)/乙.md", "\(archive)/丙.md", "\(archive)/丁.md", "\(archive)/旧/戊.md",
-            "iCloud:别处/己.md", "iCloud:散.md", "笔记/庚.md",
+            "iCloud://别处/己.md", "iCloud://散.md", "笔记/庚.md",
         ]
         let choices: [ICloudItemAvailability] = [
             .localCurrent, missing, outdated, uploading, conflicted, failedButReadable, failedAndMissing, downloading(0.5),
@@ -399,9 +399,9 @@ final class ICloudItemStatusTableTests: XCTestCase {
             let operation = random.next(below: 7)
             switch operation {
             case 0:
-                var placeholders: [String] = []
-                var onDisk: [String: ICloudItemAvailability] = ["\(folder)/不在索引里.md": failedAndMissing]
-                for candidate in files where WorkspacePath.isICloudContainerPath(candidate) {
+                var placeholders: [WorkspacePath] = []
+                var onDisk: [WorkspacePath: ICloudItemAvailability] = ["\(folder)/不在索引里.md": failedAndMissing]
+                for candidate in files where candidate.isInICloud {
                     switch random.next(below: 4) {
                     case 0: placeholders.append(candidate)
                     case 1: onDisk[candidate] = choices[1 + random.next(below: choices.count - 1)]

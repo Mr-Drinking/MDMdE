@@ -8,7 +8,7 @@ import MarkdownCore
 
 extension WorkspaceStore {
     /// 测试里当场看一眼磁盘上的正文。App 里用 `loadText`，在后台等。
-    func readTextFromDisk(at path: String) -> String? {
+    func readTextFromDisk(at path: WorkspacePath) -> String? {
         guard !isCloudOnlyFile(path), let url = url(for: path), let data = try? Data(contentsOf: url) else { return nil }
         return DecodedDocumentText(decoding: data).text
     }

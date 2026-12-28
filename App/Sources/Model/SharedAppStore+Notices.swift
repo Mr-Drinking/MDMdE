@@ -17,7 +17,7 @@ struct WindowNotice: Equatable {
         case sync(CloudPreferencesSync.Notice)
         /// 个人收藏或设置读不出来。
         case unreadablePreferences
-        case download(String)
+        case download(WorkspacePath)
         /// 窗口关了以后，它发起的操作才出错。
         case operation(UUID)
     }
@@ -99,13 +99,13 @@ extension SharedAppStore {
     }
 
     func report(_ failure: DocumentSession.SaveFailure) {
-        post(WindowNotice(title: "保存失败", message: failure.message, brief: "无法保存“\(WorkspacePath.name(of: failure.path))”",
+        post(WindowNotice(title: "保存失败", message: failure.message, brief: "无法保存“\(failure.path.name)”",
                           sessionID: failure.sessionID),
              about: .saveFailed(failure.sessionID))
     }
 
     func report(_ alert: PendingErrorAlert) {
-        let blocker = alert.blockingDocument.map { "，请先处理“\(WorkspacePath.name(of: $0))”" }
+        let blocker = alert.blockingDocument.map { "，请先处理“\($0.name)”" }
         post(WindowNotice(title: alert.title, message: alert.message, brief: alert.title + (blocker ?? ""),
                           sessionID: alert.blockingSessionID),
              about: .operation(alert.id))
@@ -135,19 +135,19 @@ extension SharedAppStore {
             : "个人收藏或设置无法读取，原有数据已另外保存。", brief: "无法读取个人收藏或设置"), about: .unreadablePreferences)
     }
 
-    func reportDownloadFailure(of path: String, _ error: Error) {
-        let title = "无法下载“\(WorkspacePath.name(of: path))”"
+    func reportDownloadFailure(of path: WorkspacePath, _ error: Error) {
+        let title = "无法下载“\(path.name)”"
         post(WindowNotice(title: title, message: error.localizedDescription, brief: title), about: .download(path))
     }
 
     /// 重新下载了，上次的错不用再说。
-    func willDownload(_ path: String) {
+    func willDownload(_ path: WorkspacePath) {
         notices.resolve { $0 == .download(path) }
     }
 
     /// iCloud 用不了了、关掉了、换了账号：里面的文件下载失败不用再说。
     func dismissICloudDownloadNotices() {
-        notices.resolve { if case .download(let path) = $0 { WorkspacePath.isICloudContainerPath(path) } else { false } }
+        notices.resolve { if case .download(let path) = $0 { path.isInICloud } else { false } }
     }
 
     static func notice(of issue: SessionBackups.Issue) -> WindowNotice {

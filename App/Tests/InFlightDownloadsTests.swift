@@ -7,17 +7,18 @@
 // 从 `WorkspaceStore` 外面看到的表现在 `ICloudDownloadStateTests` 里。
 
 import XCTest
+import MarkdownCore
 @testable import MDMdE
 
 @MainActor
 final class InFlightDownloadsTests: XCTestCase {
-    private let path = "iCloud:随笔/甲.md"
+    private let path: WorkspacePath = "iCloud://随笔/甲.md"
     private let url = URL(fileURLWithPath: "/容器/Documents/随笔/甲.md")
 
     // MARK: - 通知的先后
 
     func testObserverHearsSuccessThenEndBeforeAnyWaiterGetsTheResult() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         let log = EventLog()
         XCTAssertNil(downloads.join(path: path, waitForCurrent: false, rescanOnComplete: false), "还没有下载，没有可以搭的")
@@ -49,7 +50,7 @@ final class InFlightDownloadsTests: XCTestCase {
     }
 
     func testRescanAskedForByALaterWaiterRunsBetweenSuccessAndEnd() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         let rescanGate = DownloadGate()
         let log = EventLog()
@@ -82,7 +83,7 @@ final class InFlightDownloadsTests: XCTestCase {
     }
 
     func testFailureIsReportedThenEndedAndWaitersGetTheError() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         let log = EventLog()
 
@@ -104,7 +105,7 @@ final class InFlightDownloadsTests: XCTestCase {
     // MARK: - 顶掉
 
     func testNewestVersionRequestDoesNotJoinAnOrdinaryDownloadAndTakesOverThePath() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         let log = EventLog()
 
@@ -134,7 +135,7 @@ final class InFlightDownloadsTests: XCTestCase {
     }
 
     func testDownloadTakenOverWhileRescanningIsNotReportedAsEnded() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         let rescanGate = DownloadGate()
         let log = EventLog()
@@ -169,7 +170,7 @@ final class InFlightDownloadsTests: XCTestCase {
 
     /// 几处同时要同一个文件只下一次。一处不要了，别处照样拿到；都不要了才停，下次要再另开。
     func testDownloadSharesOneOperationPerPath() async throws {
-        let downloads = InFlightDownloads(), gate = DownloadGate(), path = path, url = url
+        let downloads = InFlightDownloads<WorkspacePath>(), gate = DownloadGate(), path = path, url = url
         func request() -> Task<URL, any Error> {
             Task {
                 try await downloads.download(path: path) {
@@ -200,7 +201,7 @@ final class InFlightDownloadsTests: XCTestCase {
     // MARK: - 取消
 
     func testOperationIsCancelledOnlyWhenEveryWaiterHasGone() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         // 底层的下载收到取消以后过一会儿才停下来
         gate.endsWhenCancelled = false
@@ -240,7 +241,7 @@ final class InFlightDownloadsTests: XCTestCase {
     }
 
     func testCancelledOperationIsReportedAsAFailure() async throws {
-        let downloads = InFlightDownloads()
+        let downloads = InFlightDownloads<WorkspacePath>()
         let gate = DownloadGate()
         let log = EventLog()
 
@@ -258,14 +259,14 @@ final class InFlightDownloadsTests: XCTestCase {
     // MARK: - 辅助
 
     private func start(
-        _ downloads: InFlightDownloads,
+        _ downloads: InFlightDownloads<WorkspacePath>,
         _ name: String,
         waitForCurrent: Bool = false,
         rescanOnComplete: Bool = false,
         gate: DownloadGate,
         log: EventLog,
         rescanGate: DownloadGate? = nil
-    ) -> InFlightDownloads.Download {
+    ) -> InFlightDownloads<WorkspacePath>.Download {
         let url = url
         return downloads.start(
             path: path,
@@ -275,7 +276,7 @@ final class InFlightDownloadsTests: XCTestCase {
                 try await gate.hold()
                 return url
             },
-            observer: InFlightDownloads.Observer(
+            observer: InFlightDownloads<WorkspacePath>.Observer(
                 succeeded: { log.events.append("\(name) 成功") },
                 rescan: {
                     log.events.append("\(name) 重新扫描开始")
@@ -289,7 +290,7 @@ final class InFlightDownloadsTests: XCTestCase {
     }
 
     /// 一个等结果的人；拿到以后记一笔，好看它排在通知的后面。
-    private func waiter(on download: InFlightDownloads.Download, _ name: String, log: EventLog) -> Task<URL, any Error> {
+    private func waiter(on download: InFlightDownloads<WorkspacePath>.Download, _ name: String, log: EventLog) -> Task<URL, any Error> {
         Task {
             let url = try await download.wait()
             log.events.append("\(name) 拿到结果")

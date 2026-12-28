@@ -43,17 +43,17 @@ final class WorkspaceStore {
     private(set) var indexRevision = 0
     /// 统一文件变化通道出口：每扫完一份，连同多了少了哪些文件上报（内部操作通过 `withSuppressedDiff` 过滤自己覆盖的路径）。
     @ObservationIgnored var onFileChanges: ((FileChangeBatch) -> Void)?
-    @ObservationIgnored private var suppressedDiffTokens: [UUID: Set<String>] = [:]
+    @ObservationIgnored private var suppressedDiffTokens: [UUID: Set<WorkspacePath>] = [:]
     @ObservationIgnored private var suppressesAllICloudDiffTokens: Set<UUID> = []
-    /// 会话池里还有未保存更改的文稿的逻辑路径，由共享状态接线。导入不复用这些文稿：
+    /// 会话池里还有未保存更改的是哪几篇，由共享状态接线。导入不复用这些文稿：
     /// 磁盘上的字节虽与来源一致，打开时借出的却是带更改的会话。
-    @ObservationIgnored var unsavedDocumentPaths: () -> Set<String> = { [] }
-    private(set) var folders: Set<String> = []
-    private(set) var files: Set<String> = []
-    private(set) var childPaths: [String: [String]] = [:]
+    @ObservationIgnored var unsavedDocumentPaths: () -> Set<WorkspacePath> = { [] }
+    private(set) var folders: Set<WorkspacePath> = []
+    private(set) var files: Set<WorkspacePath> = []
+    private(set) var childPaths: [WorkspacePath: [WorkspacePath]] = [:]
     /// 直接位于本地 `Documents/` 或专属 `iCloud/Documents/` 根目录下的平铺散文件（不包假文件夹，作者定 2026-12-14）。
-    private(set) var rootLooseFilesBySection: [WorkspaceSection: [String]] = [:]
-    private(set) var urlByLogicalPath: [String: URL] = [:]
+    private(set) var rootLooseFilesBySection: [WorkspaceSection: [WorkspacePath]] = [:]
+    private(set) var urlByLogicalPath: [WorkspacePath: URL] = [:]
     /// iCloud 文件的同步状态：磁盘扫到的（含 `.名字.icloud` 占位）、实时元数据报的、正在进行的下载，和文件夹的汇总。
     /// 汇总由它自己跟着重算。只在扫完 iCloud 那一份和「iCloud 容器状态与按需下载」一节里改，别处只读。
     private(set) var iCloudItems = ICloudItemStatusTable()
@@ -70,9 +70,9 @@ final class WorkspaceStore {
     /// 容器刚接好、接好以后的第一轮扫描还没套上时，它和 `iCloudState` 里的地址对不上，iCloud 那一份还算「等着」（`stage(of:)`）。
     private(set) var indexedICloudDocumentsURL: URL?
     /// 哪一份里有列不出来的文件夹，和索引一起换上。都列得出的不在里面。
-    private(set) var unlistedFolders: [IndexPart: Set<String>] = [:]
+    private(set) var unlistedFolders: [IndexPart: Set<WorkspacePath>] = [:]
     /// 同一路径的并发下载去重：共用底层的下载任务，等待的人全部取消了才取消它。
-    private let inFlightDownloads = InFlightDownloads()
+    private let inFlightDownloads = InFlightDownloads<WorkspacePath>()
 
     // 文件索引分成几份，各扫各的（`IndexPart`）。下面三个是各份最近一次扫出来的样子，列表和索引由 `composeIndex` 从它们合成
     @ObservationIgnored private var localPart = ScannedPart()
@@ -110,7 +110,7 @@ final class WorkspaceStore {
     private let securityScope: SecurityScopeSystem
     /// 标签页、会话、收藏已经跟上的外部文件夹名字，按工作区 ID 记（`consumeExternalNameChanges`）。存进偏好：
     /// 重开 App 还没扫到的行，先照这个名字列出来；上次名字刚变、收藏还没跟上就被关掉的，这次扫到了再跟。
-    @ObservationIgnored private var followedExternalNames: [UUID: String]
+    @ObservationIgnored private var followedExternalNames: [UUID: WorkspacePath]
     /// 重新授权时并进了另一行、上层还不知道的：原来那一行 → 并到哪一行。
     @ObservationIgnored private var mergedExternalRows: [UUID: UUID] = [:]
     /// 和别的文件夹指到了同一处、没列出来的行 → 列出来的是哪一行。
@@ -127,17 +127,18 @@ final class WorkspaceStore {
     private static let iCloudRootAssetKey = "root:iCloud"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     nonisolated static let defaultWorkspaceName = "斟酌笔记"
-    nonisolated static let iCloudDefaultWorkspacePath = WorkspacePath.iCloudLogicalRoot(forFolderName: defaultWorkspaceName)
+    nonisolated static let defaultWorkspacePath = WorkspacePath(.local, [defaultWorkspaceName])
+    nonisolated static let iCloudDefaultWorkspacePath = WorkspacePath(.iCloud, [defaultWorkspaceName])
 
-    /// 这台设备叫 `iPhone` 还是 `iPad`。「我的iPhone」分区的标题、挂整个「我的iPhone」时那一行的名字按它拼（`WorkspaceDisplayScope.sectionTitle`）。
+    /// 这台设备叫 `iPhone` 还是 `iPad`。「我的iPhone」分区的标题、挂整个「我的iPhone」时那一行的名字按它拼（`WorkspaceScope.sectionTitle`）。
     let localDeviceName: String
 
     struct FrozenICloudTreeSnapshot {
         let workspaces: [WorkspaceRecord]
-        let folders: Set<String>
-        let files: Set<String>
-        let childPaths: [String: [String]]
-        let rootLooseFiles: [String]
+        let folders: Set<WorkspacePath>
+        let files: Set<WorkspacePath>
+        let childPaths: [WorkspacePath: [WorkspacePath]]
+        let rootLooseFiles: [WorkspacePath]
 
         var isEmpty: Bool {
             workspaces.isEmpty && rootLooseFiles.isEmpty && files.isEmpty && folders.isEmpty
@@ -158,7 +159,7 @@ final class WorkspaceStore {
     var iCloudDocumentsDirectoryURL: URL? { iCloudState.documentsURL }
     var isICloudContainerAvailable: Bool { !isICloudFrozen && iCloudState.isAvailable }
 
-    static let markdownExtensions = DocumentSessionCore.markdownExtensions
+    static let markdownExtensions = WorkspacePath.markdownExtensions
     static let plainTextExtensions: Set<String> = [
         "txt", "text", "json", "yaml", "yml", "toml", "xml", "html", "htm", "css", "js", "ts",
         "swift", "py", "sh", "zsh", "csv", "tsv", "tex", "org", "rst",
@@ -209,7 +210,7 @@ final class WorkspaceStore {
         self.securityScope = securityScope
         let mounts = ExternalFolderMounts(defaults: defaults, system: securityScope, localDeviceName: localDeviceName)
         self.externalMounts = mounts
-        self.followedExternalNames = Self.savedExternalNames(in: defaults)
+        self.followedExternalNames = Self.savedExternalNames(in: defaults, of: mounts.rows)
         self.documentsDirectoryURL = documentsDirectoryURL
         if let initialICloudState {
             self.iCloudState = initialICloudState
@@ -329,16 +330,19 @@ final class WorkspaceStore {
     }
 
     /// 这条路径在哪一份里。
-    func indexPart(of path: String) -> IndexPart {
-        if WorkspacePath.isICloudContainerPath(path) { return .iCloud }
-        guard WorkspacePath.isExternalScopePath(path) else { return .local }
-        return workspace(named: WorkspacePath.workspace(of: path)).map { .external($0.id) } ?? .local
+    func indexPart(of path: WorkspacePath) -> IndexPart {
+        switch path.scope {
+        case .local: .local
+        case .iCloud: .iCloud
+        case .external: workspace(at: path.root).map { .external($0.id) } ?? .local
+        }
     }
 
     /// 这个名字的外部文件夹刚挂上，头一次还没扫完，列表里还没有（`composeIndex`）：不能说没有打开。
     func isMountingExternalFolder(named name: String) -> Bool {
         externalMounts.rows.contains {
-            externalParts[$0.id] == nil && followedExternalNames[$0.id] == nil && PathIdentity.equals($0.displayName, name, caseSensitive: false)
+            externalParts[$0.id] == nil && followedExternalNames[$0.id] == nil
+                && PathIdentity.equals(ExternalFolderNaming.listedName(for: $0.displayName), name, caseSensitive: false)
         }
     }
 
@@ -364,7 +368,7 @@ final class WorkspaceStore {
     func requestRescan() { for part in indexParts { scans.request(part) } }
 
     /// 这条路径在这一份里列不出来的地方。
-    func isUnlisted(_ path: String, in part: IndexPart) -> Bool {
+    func isUnlisted(_ path: WorkspacePath, in part: IndexPart) -> Bool {
         guard unlistedFolders[part] != nil else { return false }
         return switch part {
         case .local: localPart.isUnlisted(path)
@@ -410,7 +414,7 @@ final class WorkspaceStore {
             guard let request = externalMounts.openRequest(for: id) else { return nil }
             let old = externalParts[id]?.scan, system = securityScope
             // 和上次用同一个名字扫，好比较；换上的时候再跟着列表改
-            let name = old?.roots.first?.name ?? WorkspacePath.externalLogicalRoot(forFolderName: request.displayName)
+            let name = old?.roots.first?.path.name ?? ExternalFolderNaming.listedName(for: request.displayName)
             return {
                 let opened = ExternalFolderMounts.open(request, system: system)
                 let part = opened.folder.map { Self.scanExternal($0, named: name) } ?? ScannedPart()
@@ -452,25 +456,25 @@ final class WorkspaceStore {
             }
             var fresh = scan.part
             // 扫的时候前面的同名文件夹移除了，名字已经顺移
-            if let name = old?.scan.roots.first?.name { fresh.rename(to: name) }
+            if let path = old?.scan.roots.first?.path { fresh.rename(to: path) }
             externalParts[id] = ExternalPart(displayName: displayName, scan: fresh)
             // 名字、是不是等重新授权变了，列表也要换
             if !scan.isUnchanged || old?.displayName != displayName || !absorbed.isEmpty { composeIndex() }
-            guard let name = workspaces.first(where: { $0.id == id })?.name else {
+            guard let path = workspaces.first(where: { $0.id == id })?.path else {
                 onIndexApplied?()
                 return
             }
-            scope = .externalFolder(name)
-            changes = scan.diff?.renamed(from: scan.part.roots.first?.name ?? name, to: name)
+            scope = .externalFolder(path)
+            changes = scan.diff?.renamed(from: scan.part.roots.first?.path ?? path, to: path)
         default:
             return
         }
         onIndexApplied?()
         guard let onFileChanges else { return }
-        let suppressed = suppressedDiffTokens.values.reduce(into: Set<String>()) { $0.formUnion($1) }
+        let suppressed = suppressedDiffTokens.values.reduce(into: Set<WorkspacePath>()) { $0.formUnion($1) }
         let reported = (changes?.changes ?? []).filter { change in
             change.kind != .deleted
-                || !ignoresDeletions && !suppressed.contains { PathIdentity.matches(change.path, prefix: $0, caseSensitive: true) }
+                || !ignoresDeletions && !suppressed.contains(where: change.path.isSameOrDescendant)
         }
         onFileChanges(FileChangeBatch(
             changes: reported, caseOrNFCRenames: changes?.caseOrNFCRenames ?? [:], isRescan: true, rescanScope: scope
@@ -479,13 +483,12 @@ final class WorkspaceStore {
 
     /// 应用内的操作自己会改会话、标签页和收藏，它动过的路径在这期间扫出来少了，不当成在外面删掉的。
     func withSuppressedDiff<T>(
-        prefixes: [String],
+        prefixes: [WorkspacePath],
         suppressICloud: Bool = false,
         _ body: () async throws -> T
     ) async rethrows -> T {
         let token = UUID()
-        let activePrefixes = Set(prefixes.filter { !$0.isEmpty })
-        if !activePrefixes.isEmpty { suppressedDiffTokens[token] = activePrefixes }
+        if !prefixes.isEmpty { suppressedDiffTokens[token] = Set(prefixes) }
         if suppressICloud { suppressesAllICloudDiffTokens.insert(token) }
         defer {
             suppressedDiffTokens.removeValue(forKey: token)
@@ -522,15 +525,14 @@ final class WorkspaceStore {
         }
         var listed = zip(list.map(\.id), (localPart.roots + (iCloudPart?.roots ?? [])).map(\.place)).map { (id: $0, place: $1) }
 
-        // 外部文件夹使用独立的 `External:` 内部作用域前缀，增删同名本地目录不会导致外部路径漂移
         hiddenExternalRows = [:]
-        var unlistedParts: [IndexPart: Set<String>] = [.local: localPart.unlisted, .iCloud: iCloudPart?.unlisted ?? []].filter { !$0.value.isEmpty }
+        var unlistedParts: [IndexPart: Set<WorkspacePath>] = [.local: localPart.unlisted, .iCloud: iCloudPart?.unlisted ?? []].filter { !$0.value.isEmpty }
         var rows: [ExternalFolderNaming.Row] = []
         for row in externalMounts.rows {
             guard let part = externalParts[row.id] else {
                 // 刚打开 App、还没扫到的，照上次的名字列出来；刚挂上的，扫完才列
                 if let kept = followedExternalNames[row.id] {
-                    rows.append(.init(id: row.id, displayName: row.displayName, keptName: WorkspacePath.stripScopePrefix(kept)))
+                    rows.append(.init(id: row.id, displayName: row.displayName, keptName: kept.name))
                 }
                 continue
             }
@@ -546,13 +548,14 @@ final class WorkspaceStore {
         }
         let names = ExternalFolderNaming.listedNames(for: rows)
         for row in rows {
-            let name = WorkspacePath.externalLogicalRoot(forFolderName: names[row.id] ?? row.displayName)
-            externalParts[row.id]?.scan.rename(to: name)
+            guard let name = names[row.id] else { continue }
+            let path = WorkspacePath(.external, [name])
+            externalParts[row.id]?.scan.rename(to: path)
             let scan = externalParts[row.id]?.scan
-            index.folders.insert(name)
+            index.folders.insert(path)
             if let scan { index.merge(scan.index) }
             list.append(WorkspaceRecord(
-                id: row.id, name: name, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                id: row.id, path: path, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
                 isGitRepository: scan?.roots.first?.hasGit ?? false,
                 externalStage: .folder(
@@ -561,7 +564,7 @@ final class WorkspaceStore {
             ))
             if let unlisted = scan?.unlisted, !unlisted.isEmpty { unlistedParts[.external(row.id)] = unlisted }
             // 新出现的外部文件夹从这个名字记起
-            if followedExternalNames[row.id] == nil { followedExternalNames[row.id] = name }
+            if followedExternalNames[row.id] == nil { followedExternalNames[row.id] = path }
         }
 
         indexRevision += 1
@@ -589,15 +592,15 @@ final class WorkspaceStore {
             ids[folderName] = id
             return id
         }
-        if WorkspacePath.isICloudContainerPath(root.name) {
+        if root.path.isInICloud {
             return WorkspaceRecord(
-                id: stableID(&iCloudDocumentsIDByName), name: root.name, section: .iCloud, rootURL: root.url,
+                id: stableID(&iCloudDocumentsIDByName), path: root.path, section: .iCloud, rootURL: root.url,
                 origin: .iCloudDocumentsFolder, bookmarkNeedsReauth: false, hasGitInsideICloudWarning: root.hasGit
             )
         }
         let isBuiltIn = folderName == Self.defaultWorkspaceName
         return WorkspaceRecord(
-            id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), name: root.name, section: .workspace,
+            id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), path: root.path, section: .workspace,
             rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
             isGitRepository: root.hasGit
         )
@@ -686,10 +689,10 @@ final class WorkspaceStore {
     /// 上次取过以后，外部文件夹移除了哪些、换了哪些名字。共享层在列表和索引刚换上的那一刻取（`onIndexApplied`），
     /// 先去掉移除的，再套改名（排在后面的同名文件夹会顶上移除的那个名字），都套好了再 `persistFollowedExternalNames`。
     /// 拿现在的列表和上层已经跟上的名字按 ID 比，不由每一笔挂载各记各的：各记各的会把同一次改名报两遍，也会盖掉别人还没取走的。
-    func consumeExternalNameChanges() -> (removed: [String], renamed: [(old: String, new: String)]) {
-        let current = Dictionary(workspaces.map { ($0.id, $0.name) }) { first, _ in first }
-        var followed = Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.name) }) { first, _ in first }
-        var removed: [String] = [], renamed: [(old: String, new: String)] = []
+    func consumeExternalNameChanges() -> (removed: [WorkspacePath], renamed: [(old: WorkspacePath, new: WorkspacePath)]) {
+        let current = Dictionary(workspaces.map { ($0.id, $0.path) }) { first, _ in first }
+        var followed = Dictionary(workspaces.filter(\.isExternalBookmark).map { ($0.id, $0.path) }) { first, _ in first }
+        var removed: [WorkspacePath] = [], renamed: [(old: WorkspacePath, new: WorkspacePath)] = []
         for (id, old) in followedExternalNames {
             var row = id
             while let next = mergedExternalRows[row] { row = next }
@@ -709,16 +712,21 @@ final class WorkspaceStore {
 
     /// 收藏、标签页、最近项目都跟上了，记下来。先改完它们再记：中间被关掉的，下次打开再跟一遍。
     func persistFollowedExternalNames() {
-        let names = Dictionary(uniqueKeysWithValues: followedExternalNames.map { ($0.key.uuidString, $0.value) })
+        let names = Dictionary(uniqueKeysWithValues: followedExternalNames.map { ($0.key.uuidString, $0.value.address) })
         if names != defaults.dictionary(forKey: Self.followedExternalNamesKey) as? [String: String] {
             defaults.set(names, forKey: Self.followedExternalNamesKey)
         }
     }
 
-    /// 上次各外部文件夹在列表里叫什么。
-    private static func savedExternalNames(in defaults: UserDefaults) -> [UUID: String] {
+    /// 上次各外部文件夹在列表里叫什么。记着、但认不出的，照挂载表里的名字列出来：提供器一直不回应，也看得到、移除得掉。
+    private static func savedExternalNames(in defaults: UserDefaults, of rows: [(id: UUID, displayName: String)]) -> [UUID: WorkspacePath] {
         let saved = defaults.dictionary(forKey: followedExternalNamesKey) as? [String: String] ?? [:]
-        return Dictionary(uniqueKeysWithValues: saved.compactMap { id, name in UUID(uuidString: id).map { ($0, name) } })
+        let paths = Dictionary(saved.compactMap { id, address in UUID(uuidString: id).map { ($0, WorkspacePath(address: address)) } }) { first, _ in first }
+        let listed = rows.compactMap { row in
+            paths[row.id].map { ExternalFolderNaming.Row(id: row.id, displayName: row.displayName, keptName: $0?.name) }
+        }
+        let names = ExternalFolderNaming.listedNames(for: listed).mapValues { WorkspacePath(.external, [$0]) }
+        return paths.compactMapValues { $0 }.merging(names) { saved, _ in saved }
     }
 
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
@@ -825,11 +833,11 @@ final class WorkspaceStore {
     }
 
     /// 文稿所在根文件夹或根目录的附件设置。
-    func assetFolderSetting(forDocument path: String) -> AssetFolderSetting? {
-        if WorkspacePath.parent(of: path).isEmpty {
-            return rootLooseAssetFolderSetting(isICloud: WorkspacePath.isICloudContainerPath(path))
+    func assetFolderSetting(forDocument path: WorkspacePath) -> AssetFolderSetting? {
+        if path.parent == nil {
+            return rootLooseAssetFolderSetting(isICloud: path.isInICloud)
         }
-        guard let workspace = workspace(named: WorkspacePath.workspace(of: path)) else { return nil }
+        guard let workspace = workspace(at: path.root) else { return nil }
         return assetFolderSetting(for: workspace)
     }
 
@@ -858,7 +866,7 @@ final class WorkspaceStore {
         let generation = advanceICloudImportGeneration()
         pendingICloudImportGeneration = generation
         // 即使换号前后容器 URL 相同，通知到达时也要切断旧下载。外部挂载不受影响。
-        for path in inFlightDownloads.invalidate(where: WorkspacePath.isICloudContainerPath) {
+        for path in inFlightDownloads.invalidate(where: \.isInICloud) {
             iCloudItems.downloadDidEnd(at: path)
         }
         iCloudItems.removeAllMetadata()
@@ -959,6 +967,7 @@ final class WorkspaceStore {
         }
     }
 
+    /// `availabilities` 按实时元数据的键（规范化的磁盘路径）。
     func applyMetadataAvailability(_ availabilities: [String: ICloudItemAvailability]) {
         guard !isICloudFrozen else { return }
         iCloudItems.replaceMetadata(availabilities)
@@ -966,7 +975,7 @@ final class WorkspaceStore {
 
     /// 冻结恢复重载期间的占位符下载：统一接入 `inFlightDownloads` 去重表，再次冻结推进代次时立即取消底层下载并唤醒等待者。
     func downloadForFrozenReload(
-        path: String,
+        path: WorkspacePath,
         logicalURL: URL,
         placeholderURL: URL?,
         expectedGeneration: UUID
@@ -986,7 +995,7 @@ final class WorkspaceStore {
     /// `waitForCurrent` 为 true 时（如用户显式点「立即下载」），即使已有旧版本地副本（`.outdated`）也等待最新版到位。
     @discardableResult
     func ensureDownloaded(
-        path: String,
+        path: WorkspacePath,
         waitForCurrent: Bool = false,
         rescanOnComplete: Bool = true
     ) async throws -> URL {
@@ -994,11 +1003,11 @@ final class WorkspaceStore {
             throw CocoaError(.fileNoSuchFile)
         }
 
-        let generation = WorkspacePath.isICloudContainerPath(path) ? iCloudImportFence.generation : nil
+        let generation = path.isInICloud ? iCloudImportFence.generation : nil
         if generation != nil, !isICloudContainerAvailable || stage(of: .iCloud) == .waiting {
             throw ICloudDownloadError.cancelled
         }
-        let download: InFlightDownloads.Download
+        let download: InFlightDownloads<WorkspacePath>.Download
         if let joined = inFlightDownloads.join(path: path, waitForCurrent: waitForCurrent, rescanOnComplete: rescanOnComplete) {
             download = joined
         } else {
@@ -1022,7 +1031,7 @@ final class WorkspaceStore {
                 waitForCurrent: waitForCurrent,
                 rescanOnComplete: rescanOnComplete,
                 operation: { try await downloader(logicalURL, placeholder, waitForCurrent) },
-                observer: InFlightDownloads.Observer(
+                observer: InFlightDownloads<WorkspacePath>.Observer(
                     succeeded: { [weak self] in self?.iCloudItems.downloadDidSucceed(at: path) },
                     rescan: { [weak self] in await self?.rescan(touching: [.iCloud]) },
                     failed: { [weak self] error in self?.downloadDidFail(at: path, error: error) },
@@ -1037,7 +1046,7 @@ final class WorkspaceStore {
         return ready
     }
 
-    private func downloadDidFail(at path: String, error: any Error) {
+    private func downloadDidFail(at path: WorkspacePath, error: any Error) {
         let wasCancelled: Bool = {
             if error is CancellationError { return true }
             if let dl = error as? ICloudDownloadError, case .cancelled = dl { return true }

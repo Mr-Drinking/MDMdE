@@ -30,24 +30,24 @@ final class ExternalFolderMountTests: XCTestCase {
         var store: WorkspaceStore? = makeStore(env)
 
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
-        XCTAssertEqual(mounted.name, externalName("资料"))
+        XCTAssertEqual(mounted.path, externalName("资料"))
         XCTAssertEqual(mounted.origin, .externalBookmark)
         XCTAssertEqual(mounted.section, .external)
         XCTAssertFalse(mounted.bookmarkNeedsReauth)
         XCTAssertTrue(mounted.isGitRepository)
         XCTAssertTrue(try XCTUnwrap(mounted.rootURL).isSameFile(as: folder))
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), true)
         XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0, "新挂的不算改名")
         // 函数开头那一次访问已经结束，留下的是挂载表占着的一次
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
 
         // 退出 App：占着的都放掉。再打开：同一个 ID，还能用，仍然只占一次
         try await relaunch(&store, env)
-        let restored = try XCTUnwrap(store?.workspace(named: mounted.name))
+        let restored = try XCTUnwrap(store?.workspace(at: mounted.path))
         XCTAssertEqual(restored.id, mounted.id)
         XCTAssertFalse(restored.bookmarkNeedsReauth)
         XCTAssertTrue(restored.isGitRepository)
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), true)
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }
@@ -64,8 +64,8 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(env.ledger.startCount(folder), starts + 1, "只有挂载开头看地址的那一次，挂载表接着用原来的")
         XCTAssertEqual(env.ledger.interruptionCount(folder), interruptions, "访问没有断过")
         XCTAssertEqual(again.id, first.id)
-        XCTAssertEqual(again.name, first.name)
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [externalName("资料")], "不挂第二份")
+        XCTAssertEqual(again.path, first.path)
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [externalName("资料")], "不挂第二份")
         XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1], "重复挂不多占一次")
         XCTAssertEqual(env.ledger.bookmarksMade(for: folder), 2, "书签续成新的")
@@ -92,8 +92,8 @@ final class ExternalFolderMountTests: XCTestCase {
         try Data("本机另一个文稿".utf8).write(to: local.appending(path: "稿.md"))
         var store: WorkspaceStore? = makeStore(env)
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: external)
-        let path = "External:外部文稿/稿.md"
-        XCTAssertEqual(mounted.name, "External:外部文稿")
+        let path: WorkspacePath = "External://外部文稿/稿.md"
+        XCTAssertEqual(mounted.path, "External://外部文稿")
         do {
             let win = WindowModel(
                 shared: SharedAppStore(store: try XCTUnwrap(store), defaults: env.defaults), isPrimaryWindow: true
@@ -115,7 +115,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(win.currentDocument, path)
         XCTAssertEqual(win.favorites, [path])
         // 别的文稿里的链接指着它，点了也是请用户重新选，不说找不到
-        win.openMarkdownLink(WorkspacePath.displayPath(of: path), fromDocument: "外部文稿/稿.md")
+        win.openMarkdownLink(path.address, fromDocument: "外部文稿/稿.md")
         XCTAssertNotNil(win.fileImporterRequest)
         XCTAssertNil(win.pendingMissingLocalLink)
     }
@@ -139,9 +139,9 @@ final class ExternalFolderMountTests: XCTestCase {
         try await relaunch(&store, env)
         let relaunched = try XCTUnwrap(store)
         let win = WindowModel(shared: SharedAppStore(store: relaunched, defaults: env.defaults), isPrimaryWindow: true)
-        XCTAssertTrue(relaunched.isFile("External:日记/稿.md"))
+        XCTAssertTrue(relaunched.isFile("External://日记/稿.md"))
         XCTAssertEqual(win.tabs.map(\.currentPage), [.startPage])
-        XCTAssertFalse(win.recent.contains { WorkspacePath.name(of: $0) == "稿.md" })
+        XCTAssertFalse(win.recent.contains { $0.name == "稿.md" })
     }
 
     // MARK: - 重新授权
@@ -158,19 +158,19 @@ final class ExternalFolderMountTests: XCTestCase {
 
         env.ledger.revokeBookmarks(for: folder)
         try await relaunch(&store, env)
-        let broken = try XCTUnwrap(store?.workspace(named: mounted.name))
+        let broken = try XCTUnwrap(store?.workspace(at: mounted.path))
         XCTAssertEqual(broken.id, mounted.id)
         XCTAssertTrue(broken.bookmarkNeedsReauth)
         XCTAssertNil(broken.rootURL)
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), false)
+        XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), false)
         XCTAssertEqual(env.ledger.activeFolders, [:], "打不开的文件夹不占安全作用域")
 
         // 重新选了原来那个文件夹
         let fixed = try await XCTUnwrap(store).mountExternalFolder(url: folder, replacingWorkspaceID: mounted.id)
         XCTAssertEqual(fixed.id, mounted.id)
-        XCTAssertEqual(fixed.name, mounted.name)
+        XCTAssertEqual(fixed.path, mounted.path)
         XCTAssertFalse(fixed.bookmarkNeedsReauth)
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), true)
         XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
         XCTAssertEqual(store?.assetFolderSetting(for: fixed), setting)
         XCTAssertEqual(externalWorkspaces(store).count, 1)
@@ -181,21 +181,21 @@ final class ExternalFolderMountTests: XCTestCase {
         let renamedFolder = folder.deletingLastPathComponent().appending(path: "资料新", directoryHint: .isDirectory)
         try FileManager.default.moveItem(at: folder, to: renamedFolder)
         try await relaunch(&store, env)
-        XCTAssertEqual(store?.workspace(named: mounted.name)?.bookmarkNeedsReauth, true)
+        XCTAssertEqual(store?.workspace(at: mounted.path)?.bookmarkNeedsReauth, true)
 
         let moved = try await XCTUnwrap(store).mountExternalFolder(url: renamedFolder, replacingWorkspaceID: mounted.id)
         XCTAssertEqual(moved.id, mounted.id)
-        XCTAssertEqual(moved.name, externalName("资料新"))
-        XCTAssertEqual(store?.isFile("\(moved.name)/稿.md"), true)
+        XCTAssertEqual(moved.path, externalName("资料新"))
+        XCTAssertEqual(store?.isFile("\(moved.path)/稿.md"), true)
         let shifted = try XCTUnwrap(store).consumeExternalNameChanges().renamed
-        XCTAssertEqual(shifted.map(\.old), [mounted.name])
-        XCTAssertEqual(shifted.map(\.new), [moved.name])
+        XCTAssertEqual(shifted.map(\.old), [mounted.path])
+        XCTAssertEqual(shifted.map(\.new), [moved.path])
         XCTAssertEqual(store?.assetFolderSetting(for: moved), setting)
         XCTAssertEqual(env.ledger.activeFolders, ["资料新": 1])
 
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id])
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [moved.name])
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [moved.path])
         XCTAssertEqual(externalWorkspaces(store).map(\.bookmarkNeedsReauth), [false])
         XCTAssertEqual(env.ledger.violations, [])
     }
@@ -216,13 +216,13 @@ final class ExternalFolderMountTests: XCTestCase {
 
         let merged = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: lostRecord.id)
         XCTAssertEqual(merged.id, keptRecord.id)
-        XCTAssertEqual(merged.name, keptRecord.name)
+        XCTAssertEqual(merged.path, keptRecord.path)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id])
-        XCTAssertEqual(store?.isFile("\(keptRecord.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(keptRecord.path)/稿.md"), true)
         // 原来指着「资料」的标签页、收藏改指「笔记」
         let shifted = try XCTUnwrap(store).consumeExternalNameChanges().renamed
-        XCTAssertEqual(shifted.map(\.old), [lostRecord.name])
-        XCTAssertEqual(shifted.map(\.new), [keptRecord.name])
+        XCTAssertEqual(shifted.map(\.old), [lostRecord.path])
+        XCTAssertEqual(shifted.map(\.new), [keptRecord.path])
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1])
         XCTAssertEqual(env.ledger.bookmarksMade(for: kept), 2, "留下的那个书签续成新的")
         XCTAssertEqual(env.ledger.startCount(kept), starts + 1, "只有挂载开头看地址的那一次")
@@ -241,14 +241,14 @@ final class ExternalFolderMountTests: XCTestCase {
         var store: WorkspaceStore? = makeStore(env)
         let lostRecord = try await XCTUnwrap(store).mountExternalFolder(url: lost)
         let keptRecord = try await XCTUnwrap(store).mountExternalFolder(url: kept)
-        XCTAssertEqual([lostRecord.name, keptRecord.name], [externalName("资料"), externalName("资料 2")])
+        XCTAssertEqual([lostRecord.path, keptRecord.path], [externalName("资料"), externalName("资料 2")])
         env.ledger.revokeBookmarks(for: lost)
         try await relaunch(&store, env)
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [externalName("资料"), externalName("资料 2")])
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [externalName("资料"), externalName("资料 2")])
 
         let merged = try await XCTUnwrap(store).mountExternalFolder(url: kept, replacingWorkspaceID: lostRecord.id)
         XCTAssertEqual(merged.id, keptRecord.id)
-        XCTAssertEqual(merged.name, externalName("资料"))
+        XCTAssertEqual(merged.path, externalName("资料"))
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [keptRecord.id])
         XCTAssertEqual(store?.isFile("\(externalName("资料"))/稿.md"), true)
         let shifted = try XCTUnwrap(store).consumeExternalNameChanges().renamed
@@ -272,11 +272,11 @@ final class ExternalFolderMountTests: XCTestCase {
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
         XCTAssertFalse(mounted.bookmarkNeedsReauth)
         XCTAssertTrue(try XCTUnwrap(mounted.rootURL).isSameFile(as: folder))
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), true)
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
 
         try await relaunch(&store, env)
-        let restored = try XCTUnwrap(store?.workspace(named: mounted.name))
+        let restored = try XCTUnwrap(store?.workspace(at: mounted.path))
         XCTAssertEqual(restored.id, mounted.id)
         XCTAssertTrue(restored.bookmarkNeedsReauth)
         XCTAssertEqual(env.ledger.activeFolders, [:])
@@ -363,7 +363,7 @@ final class ExternalFolderMountTests: XCTestCase {
                 XCTAssertTrue(error.localizedDescription.contains("原有位置仍保留"))
             }
             XCTAssertEqual(store?.workspaces, listBefore)
-            XCTAssertEqual(store?.isFile("\(keptRecord.name)/稿.md"), true)
+            XCTAssertEqual(store?.isFile("\(keptRecord.path)/稿.md"), true)
             XCTAssertEqual(savedBookmarks(env), savedBefore, "存下来的书签不动")
             XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
             XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1], "不多占")
@@ -405,7 +405,7 @@ final class ExternalFolderMountTests: XCTestCase {
             } catch let error as ExternalFolderNotRememberableError {
                 XCTAssertEqual(error.folderName, name)
             }
-            let waiting = try XCTUnwrap(store?.workspace(named: lostRecord.name))
+            let waiting = try XCTUnwrap(store?.workspace(at: lostRecord.path))
             XCTAssertEqual(waiting.id, lostRecord.id)
             XCTAssertTrue(waiting.bookmarkNeedsReauth)
             XCTAssertNil(waiting.rootURL)
@@ -426,7 +426,7 @@ final class ExternalFolderMountTests: XCTestCase {
         let fixed = try await XCTUnwrap(store).mountExternalFolder(url: other, replacingWorkspaceID: lostRecord.id)
         XCTAssertEqual(fixed.id, lostRecord.id)
         XCTAssertFalse(fixed.bookmarkNeedsReauth)
-        XCTAssertEqual(store?.isFile("\(fixed.name)/新.md"), true)
+        XCTAssertEqual(store?.isFile("\(fixed.path)/新.md"), true)
         XCTAssertEqual(try savedBookmarkIDs(env), [keptRecord.id, lostRecord.id])
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1, "别处": 1])
         XCTAssertEqual(env.ledger.violations, [])
@@ -472,7 +472,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertTrue(alert.message.contains("无法记住"), alert.message)
         XCTAssertTrue(alert.message.contains("原有位置仍保留"))
         XCTAssertNil(win.revealTarget)
-        XCTAssertEqual(live.workspace(named: lostRecord.name)?.bookmarkNeedsReauth, true)
+        XCTAssertEqual(live.workspace(at: lostRecord.path)?.bookmarkNeedsReauth, true)
         XCTAssertEqual(live.workspaces, listBefore)
         XCTAssertEqual(env.ledger.activeFolders, [:])
         XCTAssertEqual(env.ledger.violations, [])
@@ -490,17 +490,17 @@ final class ExternalFolderMountTests: XCTestCase {
         store?.setAssetFolderSetting(AssetFolderSetting(placement: .nearest, folderName: "图"), for: firstRecord)
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1, "笔记": 1])
 
-        let missed = try await XCTUnwrap(store).unmountExternalWorkspace(named: externalName("没有这个"))
+        let missed = try await XCTUnwrap(store).unmountExternalWorkspace(at: externalName("没有这个"))
         XCTAssertFalse(missed)
-        let builtIn = try await XCTUnwrap(store).unmountExternalWorkspace(named: WorkspaceStore.defaultWorkspaceName)
+        let builtIn = try await XCTUnwrap(store).unmountExternalWorkspace(at: WorkspaceStore.defaultWorkspacePath)
         XCTAssertFalse(builtIn, "只有挂载的外部文件夹能移除")
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1, "笔记": 1])
 
-        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(named: firstRecord.name)
+        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(at: firstRecord.path)
         XCTAssertTrue(removed)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [secondRecord.id])
-        XCTAssertEqual(store?.isFile("\(firstRecord.name)/稿.md"), false)
-        XCTAssertEqual(store?.isFile("\(secondRecord.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(firstRecord.path)/稿.md"), false)
+        XCTAssertEqual(store?.isFile("\(secondRecord.path)/稿.md"), true)
         XCTAssertEqual(env.ledger.activeFolders, ["笔记": 1], "卸掉的那个放掉了，别的还占着")
         XCTAssertTrue(FileManager.default.fileExists(atPath: first.appending(path: "稿.md").path), "只取下引用，原件不动")
 
@@ -521,8 +521,8 @@ final class ExternalFolderMountTests: XCTestCase {
         // 等重新授权的那一行也能移除
         env.ledger.revokeBookmarks(for: second)
         try await relaunch(&store, env)
-        XCTAssertEqual(store?.workspace(named: secondRecord.name)?.bookmarkNeedsReauth, true)
-        let removedBroken = try await XCTUnwrap(store).unmountExternalWorkspace(named: secondRecord.name)
+        XCTAssertEqual(store?.workspace(at: secondRecord.path)?.bookmarkNeedsReauth, true)
+        let removedBroken = try await XCTUnwrap(store).unmountExternalWorkspace(at: secondRecord.path)
         XCTAssertTrue(removedBroken)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [remounted.id])
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
@@ -538,20 +538,20 @@ final class ExternalFolderMountTests: XCTestCase {
         let store = makeStore(env)
         let record = try await store.mountExternalFolder(url: first)
         let other = try await store.mountExternalFolder(url: second)
-        XCTAssertEqual(other.name, "\(record.name) 2")
+        XCTAssertEqual(other.path, "\(record.path) 2")
         _ = store.consumeExternalNameChanges()
 
         XCTAssertTrue(store.unmountExternalWorkspace(record.id))
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [other.id])
-        XCTAssertEqual(Set(store.files.filter(WorkspacePath.isExternalScopePath)), ["\(record.name)/稿.md", "\(record.name)/二的.md"])
-        XCTAssertEqual(Set(store.childPaths[record.name] ?? []), ["\(record.name)/稿.md", "\(record.name)/二的.md"])
-        XCTAssertNil(store.childPaths[other.name])
-        XCTAssertEqual(store.url(for: "\(record.name)/稿.md").map { WorkspaceStore.sameFile($0, second.appending(path: "稿.md")) }, true)
-        XCTAssertNil(store.url(for: "\(other.name)/稿.md"))
+        XCTAssertEqual(Set(store.files.filter(\.isExternal)), ["\(record.path)/稿.md", "\(record.path)/二的.md"])
+        XCTAssertEqual(Set(store.childPaths[record.path] ?? []), ["\(record.path)/稿.md", "\(record.path)/二的.md"])
+        XCTAssertNil(store.childPaths[other.path])
+        XCTAssertEqual(store.url(for: "\(record.path)/稿.md").map { WorkspaceStore.sameFile($0, second.appending(path: "稿.md")) }, true)
+        XCTAssertNil(store.url(for: "\(other.path)/稿.md"))
         let changes = store.consumeExternalNameChanges()
-        XCTAssertEqual(changes.removed, [record.name])
-        XCTAssertEqual(changes.renamed.map(\.old), [other.name])
-        XCTAssertEqual(changes.renamed.map(\.new), [record.name])
+        XCTAssertEqual(changes.removed, [record.path])
+        XCTAssertEqual(changes.renamed.map(\.old), [other.path])
+        XCTAssertEqual(changes.renamed.map(\.new), [record.path])
         // 后台那次扫描收尾时才放手，机器忙时晚一步
         try await waitUntil("放开移除的那一个") { env.ledger.activeFolders == ["资料": 1] }
 
@@ -576,16 +576,16 @@ final class ExternalFolderMountTests: XCTestCase {
 
         let mounted = try await XCTUnwrap(store).mountExternalFolder(url: folder)
         XCTAssertFalse(mounted.bookmarkNeedsReauth)
-        XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), true)
         // 书签解析不回来、退回去直接用选的地址时也一样
         let fallback = try await XCTUnwrap(store).mountExternalFolder(url: unresolvable)
         XCTAssertFalse(fallback.bookmarkNeedsReauth)
-        XCTAssertEqual(store?.isFile("\(fallback.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(fallback.path)/稿.md"), true)
         XCTAssertEqual(env.ledger.activeFolders, [:])
 
         try await relaunch(&store, env)
         XCTAssertEqual(externalWorkspaces(store).map(\.bookmarkNeedsReauth), [false, true])
-        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(named: mounted.name)
+        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(at: mounted.path)
         XCTAssertTrue(removed)
         XCTAssertEqual(env.ledger.activeFolders, [:])
         XCTAssertEqual(env.ledger.violations, [])
@@ -609,7 +609,7 @@ final class ExternalFolderMountTests: XCTestCase {
         try await relaunch(&store, env)
         XCTAssertEqual(env.ledger.bookmarksMade(for: folder), 2)
         XCTAssertEqual(env.ledger.bookmarksMade(for: denied), 1)
-        XCTAssertEqual(store?.workspace(named: mounted.name)?.bookmarkNeedsReauth, false)
+        XCTAssertEqual(store?.workspace(at: mounted.path)?.bookmarkNeedsReauth, false)
 
         try await relaunch(&store, env)
         XCTAssertEqual(env.ledger.bookmarksMade(for: folder), 2, "不过期就不重做")
@@ -628,7 +628,7 @@ final class ExternalFolderMountTests: XCTestCase {
         var store: WorkspaceStore? = makeStore(env)
 
         let matched = try await XCTUnwrap(store).mountExternalFolder(url: inner)
-        XCTAssertEqual(matched.name, "项目")
+        XCTAssertEqual(matched.path, "项目")
         XCTAssertFalse(matched.isExternalBookmark)
         XCTAssertEqual(externalWorkspaces(store).count, 0)
         XCTAssertEqual(env.ledger.activeFolders, [:])
@@ -660,7 +660,7 @@ final class ExternalFolderMountTests: XCTestCase {
         for _ in 0..<2000 where env.ledger.bookmarksMade(for: kept) < 2 { await Task.yield() }
         XCTAssertEqual(env.ledger.bookmarksMade(for: kept), 2, "书签已经续上了")
         XCTAssertEqual(externalWorkspaces(live).map(\.id), [lostRecord.id, keptRecord.id], "列表还是原来那一份")
-        let stillListed = try XCTUnwrap(live.workspace(named: lostRecord.name))
+        let stillListed = try XCTUnwrap(live.workspace(at: lostRecord.path))
         XCTAssertTrue(stillListed.bookmarkNeedsReauth)
         XCTAssertNil(stillListed.rootURL)
         XCTAssertEqual(env.ledger.activeCount(lost), 0)
@@ -688,35 +688,57 @@ final class ExternalFolderMountTests: XCTestCase {
             XCTAssertEqual(title, "我的\(device)")
 
             let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
-            XCTAssertEqual(mounted.name, externalName(title), device)
+            XCTAssertEqual(mounted.path, externalName(title), device)
             XCTAssertEqual(mounted.displayName, title, device)
-            XCTAssertEqual(store?.isFile("\(mounted.name)/稿.md"), true)
-            XCTAssertEqual(WorkspacePath.displayPath(of: "\(mounted.name)/稿.md"), "External://\(title)/稿.md")
+            XCTAssertEqual(store?.isFile("\(mounted.path)/稿.md"), true)
+            XCTAssertEqual(mounted.path.appending("稿.md").address, "External://\(title)/稿.md")
             XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
             XCTAssertEqual(env.ledger.activeFolders, ["File Provider Storage": 1])
 
             let again = try await XCTUnwrap(store).mountExternalFolder(url: root)
             XCTAssertEqual(again.id, mounted.id)
-            XCTAssertEqual(again.name, mounted.name)
+            XCTAssertEqual(again.path, mounted.path)
             XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
 
             let other = try await XCTUnwrap(store).mountExternalFolder(url: namesake)
-            XCTAssertEqual(other.name, externalName("\(title) 2"), device)
-            XCTAssertEqual(store?.isFile("\(other.name)/别的.md"), true)
-            XCTAssertEqual(externalWorkspaces(store).map(\.name), [externalName(title), externalName("\(title) 2")])
+            XCTAssertEqual(other.path, externalName("\(title) 2"), device)
+            XCTAssertEqual(store?.isFile("\(other.path)/别的.md"), true)
+            XCTAssertEqual(externalWorkspaces(store).map(\.path), [externalName(title), externalName("\(title) 2")])
             XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
 
             try await relaunch(&store, env)
             XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id, other.id])
-            XCTAssertEqual(externalWorkspaces(store).map(\.name), [externalName(title), externalName("\(title) 2")])
+            XCTAssertEqual(externalWorkspaces(store).map(\.path), [externalName(title), externalName("\(title) 2")])
             XCTAssertEqual(try savedDisplayNames(env), [title, title], "存下来的是去重之前的名字")
             XCTAssertEqual(env.ledger.violations, [])
         }
     }
 
+    /// 磁盘上名字带冒号的文件夹，系统的显示名写成斜杠：列表里照磁盘上的写，路径不断成两截，里面的文稿打得开，重开以后还是。
+    /// 早先挂上的，存着的名字里是斜杠、跟着的名字是旧写法，也一样，还是原来那一行。
+    func testFolderNamesWithColons() async throws {
+        let env = try makeFolderEnvironment()
+        let root = try makeFolder(in: env, "外面/10:30 资料", files: ["12:30.md"]), path = externalName("10:30 资料")
+        XCTAssertEqual(try root.resourceValues(forKeys: [.localizedNameKey]).localizedName, "10/30 资料")
+        var store: WorkspaceStore? = makeStore(env)
+        let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
+        XCTAssertEqual(mounted.path, path)
+        XCTAssertEqual(store?.isFile(path.appending("12:30.md")), true)
+        XCTAssertEqual(try savedDisplayNames(env), ["10:30 资料"])
+        for (saved, followed) in [("10:30 资料", path.address), ("10/30 资料", "External:10/30 资料")] {
+            try setSavedDisplayName(env, of: mounted.id, to: saved)
+            env.defaults.set([mounted.id.uuidString: followed], forKey: "mdmde_followedExternalNames_v1")
+            try await relaunch(&store, env)
+            XCTAssertEqual(externalWorkspaces(store).map(\.path), [path], saved)
+            XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id], saved)
+            XCTAssertEqual(store?.isFile(path.appending("12:30.md")), true, saved)
+            XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0, saved)
+        }
+    }
+
     /// 旧版挂整个「我的iPhone」时存成「本地文件」的那一行，名字照旧：退出 App 再打开、挂别的文件夹、
-    /// 重新扫描、书签失效等重新授权，都还叫「本地文件」，ID 和里面的文稿不变。名字存在挂载表里，是逻辑路径 `External:本地文件/…`
-    /// 的第一段，标签页、收藏、最近打开都记着它，取法改了不跟着改名。（钉的是原来就有的行为，旧实现上也通过。）
+    /// 重新扫描、书签失效等重新授权，都还叫「本地文件」，ID 和里面的文稿不变。名字存在挂载表里，是路径 `External://本地文件/…`
+    /// 的第一级，标签页、收藏、最近打开都记着它，取法改了不跟着改名。（钉的是原来就有的行为，旧实现上也通过。）
     func testRowSavedAsLocalFilesKeepsItsName() async throws {
         let env = try makeFolderEnvironment()
         let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
@@ -727,28 +749,28 @@ final class ExternalFolderMountTests: XCTestCase {
         let legacy = externalName("本地文件")
 
         try await relaunch(&store, env)
-        let restored = try XCTUnwrap(store?.workspace(named: legacy))
+        let restored = try XCTUnwrap(store?.workspace(at: legacy))
         XCTAssertEqual(restored.id, mounted.id)
         XCTAssertFalse(restored.bookmarkNeedsReauth)
         XCTAssertEqual(store?.isFile("\(legacy)/稿.md"), true)
-        XCTAssertEqual(WorkspacePath.displayPath(of: "\(legacy)/稿.md"), "External://本地文件/稿.md")
+        XCTAssertEqual(legacy.appending("稿.md").address, "External://本地文件/稿.md")
 
         // 挂别的文件夹：名字照存下来的
         let otherRecord = try await XCTUnwrap(store).mountExternalFolder(url: other)
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy, otherRecord.name])
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [legacy, otherRecord.path])
         XCTAssertEqual(store?.consumeExternalNameChanges().renamed.count, 0)
         await store?.rescanAllWorkspacesAsync()
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy, otherRecord.name])
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [legacy, otherRecord.path])
         XCTAssertEqual(store?.isFile("\(legacy)/稿.md"), true)
         XCTAssertEqual(try savedDisplayNames(env), ["本地文件", "资料"])
 
         // 书签失效、等重新授权：还叫「本地文件」
         env.ledger.revokeBookmarks(for: root)
         try await relaunch(&store, env)
-        let waiting = try XCTUnwrap(store?.workspace(named: legacy))
+        let waiting = try XCTUnwrap(store?.workspace(at: legacy))
         XCTAssertEqual(waiting.id, mounted.id)
         XCTAssertTrue(waiting.bookmarkNeedsReauth)
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy, otherRecord.name])
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [legacy, otherRecord.path])
         XCTAssertEqual(try savedDisplayNames(env), ["本地文件", "资料"])
         XCTAssertEqual(env.ledger.violations, [])
     }
@@ -768,10 +790,10 @@ final class ExternalFolderMountTests: XCTestCase {
         // 重复挂
         try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
         try await relaunch(&store, env)
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [legacy])
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [legacy])
         let again = try await XCTUnwrap(store).mountExternalFolder(url: root)
         XCTAssertEqual(again.id, mounted.id)
-        XCTAssertEqual(again.name, renamed)
+        XCTAssertEqual(again.path, renamed)
         XCTAssertEqual(store?.isFile("\(renamed)/稿.md"), true)
         var shifted = try XCTUnwrap(store).consumeExternalNameChanges().renamed
         XCTAssertEqual(shifted.map(\.old), [legacy])
@@ -782,10 +804,10 @@ final class ExternalFolderMountTests: XCTestCase {
         try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
         env.ledger.revokeBookmarks(for: root)
         try await relaunch(&store, env)
-        XCTAssertEqual(store?.workspace(named: legacy)?.bookmarkNeedsReauth, true)
+        XCTAssertEqual(store?.workspace(at: legacy)?.bookmarkNeedsReauth, true)
         let fixed = try await XCTUnwrap(store).mountExternalFolder(url: root, replacingWorkspaceID: mounted.id)
         XCTAssertEqual(fixed.id, mounted.id)
-        XCTAssertEqual(fixed.name, renamed)
+        XCTAssertEqual(fixed.path, renamed)
         XCTAssertFalse(fixed.bookmarkNeedsReauth)
         shifted = try XCTUnwrap(store).consumeExternalNameChanges().renamed
         XCTAssertEqual(shifted.map(\.old), [legacy])
@@ -794,12 +816,12 @@ final class ExternalFolderMountTests: XCTestCase {
         // 移除以后重新打开
         try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
         try await relaunch(&store, env)
-        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(named: legacy)
+        let removed = try await XCTUnwrap(store).unmountExternalWorkspace(at: legacy)
         XCTAssertTrue(removed)
         let remounted = try await XCTUnwrap(store).mountExternalFolder(url: root)
         XCTAssertNotEqual(remounted.id, mounted.id)
-        XCTAssertEqual(remounted.name, renamed)
-        XCTAssertEqual(externalWorkspaces(store).map(\.name), [renamed])
+        XCTAssertEqual(remounted.path, renamed)
+        XCTAssertEqual(externalWorkspaces(store).map(\.path), [renamed])
         XCTAssertEqual(env.ledger.activeFolders, ["File Provider Storage": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }
@@ -814,8 +836,8 @@ final class ExternalFolderMountTests: XCTestCase {
         try setSavedDisplayName(env, of: mounted.id, to: "本地文件")
         try await relaunch(&store, env)
         let live = try XCTUnwrap(store)
-        let oldDoc = "\(externalName("本地文件"))/稿.md"
-        let newDoc = "\(externalName("我的iPhone"))/稿.md"
+        let oldDoc: WorkspacePath = "\(externalName("本地文件"))/稿.md"
+        let newDoc: WorkspacePath = "\(externalName("我的iPhone"))/稿.md"
         let win = WindowModel(shared: SharedAppStore(store: live, defaults: env.defaults), isPrimaryWindow: false)
         win.openFile(oldDoc)
         win.toggleFavorite(oldDoc)
@@ -843,8 +865,8 @@ final class ExternalFolderMountTests: XCTestCase {
         let store = makeStore(env)
         let noteRecord = try await store.mountExternalFolder(url: note)
         let win = WindowModel(shared: SharedAppStore(store: store, defaults: env.defaults), isPrimaryWindow: false)
-        win.openFile("\(noteRecord.name)/稿.md")
-        let session = try XCTUnwrap(win.documentSession(for: "\(noteRecord.name)/稿.md"))
+        win.openFile("\(noteRecord.path)/稿.md")
+        let session = try XCTUnwrap(win.documentSession(for: "\(noteRecord.path)/稿.md"))
         try await waitUntil { session.isLoaded }
         session.applyExternalBatchReplacement("还没存的字")
         let starts = env.ledger.startCount(note)
@@ -852,8 +874,8 @@ final class ExternalFolderMountTests: XCTestCase {
         func check(_ step: String, line: UInt = #line) {
             XCTAssertEqual(env.ledger.startCount(note), starts, "\(step)：重新开始了访问", line: line)
             XCTAssertEqual(env.ledger.interruptionCount(note), interruptions, "\(step)：访问断过", line: line)
-            XCTAssertEqual(store.workspace(named: noteRecord.name)?.bookmarkNeedsReauth, false, step, line: line)
-            XCTAssertTrue(store.isFile("\(noteRecord.name)/稿.md"), step, line: line)
+            XCTAssertEqual(store.workspace(at: noteRecord.path)?.bookmarkNeedsReauth, false, step, line: line)
+            XCTAssertTrue(store.isFile("\(noteRecord.path)/稿.md"), step, line: line)
         }
 
         let record = try await store.mountExternalFolder(url: first)
@@ -871,7 +893,7 @@ final class ExternalFolderMountTests: XCTestCase {
             XCTFail("做不出书签不该挂上")
         } catch is ExternalFolderNotRememberableError {}
         check("别的没挂上")
-        let removed = await store.unmountExternalWorkspace(named: moved.name)
+        let removed = await store.unmountExternalWorkspace(at: moved.path)
         XCTAssertTrue(removed)
         check("卸掉别的")
 
@@ -893,12 +915,12 @@ final class ExternalFolderMountTests: XCTestCase {
 
         let again = try await XCTUnwrap(store).mountExternalFolder(url: renamed)
         XCTAssertEqual(again.id, mounted.id)
-        XCTAssertEqual(again.name, externalName("资料新"))
+        XCTAssertEqual(again.path, externalName("资料新"))
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id], "不挂第二份")
-        XCTAssertEqual(store?.isFile("\(again.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(again.path)/稿.md"), true)
         let shifted = try XCTUnwrap(store).consumeExternalNameChanges().renamed
-        XCTAssertEqual(shifted.map(\.old), [mounted.name])
-        XCTAssertEqual(shifted.map(\.new), [again.name])
+        XCTAssertEqual(shifted.map(\.old), [mounted.path])
+        XCTAssertEqual(shifted.map(\.new), [again.path])
         XCTAssertEqual(env.ledger.activeFolders, ["资料新": 1], "旧地址不再占着")
 
         try await relaunch(&store, env)
@@ -920,7 +942,7 @@ final class ExternalFolderMountTests: XCTestCase {
         let again = try await XCTUnwrap(store).mountExternalFolder(url: folder)
         XCTAssertEqual(again.id, mounted.id)
         XCTAssertEqual(externalWorkspaces(store).map(\.id), [mounted.id])
-        XCTAssertEqual(store?.isFile("\(again.name)/稿.md"), true)
+        XCTAssertEqual(store?.isFile("\(again.path)/稿.md"), true)
         XCTAssertEqual(env.ledger.activeFolders, ["资料": 1])
         XCTAssertEqual(env.ledger.violations, [])
     }
@@ -1011,8 +1033,8 @@ final class ExternalFolderMountTests: XCTestCase {
         env.defaults.set(encoded, forKey: "mdmde_mountedFolderBookmarks_v1")
     }
 
-    private func externalName(_ folderName: String) -> String {
-        WorkspacePath.externalLogicalRoot(forFolderName: folderName)
+    private func externalName(_ folderName: String) -> WorkspacePath {
+        WorkspacePath(.external, [folderName])
     }
 }
 

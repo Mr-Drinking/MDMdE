@@ -4,8 +4,8 @@
 
 // 个人收藏的存法与同步记录（R1，决定第六节第 3、7、8、10 条）。
 //
-// 本机的收藏是一条条条目：在哪（本机、外部文件夹里的路径，或专属 iCloud 容器里的规范路径）、是不是文件夹、收藏时间。
-// 界面列表由条目按收藏时间从新到旧排出；iCloud 条目显示时才换成本机列表里的路径，所以合并只看规范路径，
+// 本机的收藏是一条条条目：在哪（`WorkspacePath`）、是不是文件夹、收藏时间。
+// 界面列表由条目按收藏时间从新到旧排出；iCloud 里的条目照云端的写法记，显示时才对上磁盘上的大小写，所以合并
 // 不等文件索引、不等容器接上。专属 iCloud 容器里的条目每条占一个 KVS 键，值是 `FavoriteSyncRecord`。
 
 import Foundation
@@ -85,52 +85,38 @@ public struct FavoriteSyncRecord: Equatable, Codable, Sendable {
 
 // MARK: - 本机条目
 
-/// 一条收藏在哪。
-public enum FavoriteLocation: Hashable, Sendable {
-    /// 本地工作区、外部文件夹里的。
-    case workspace(WorkspacePath)
-    /// 专属 iCloud 容器 `Documents/` 下的规范路径。
-    case iCloud(String)
-
-    /// 判断是不是同一条：iCloud 的按 KVS 键（不区分大小写），本机的按路径原样。
-    public var identity: String {
-        switch self {
-        case .workspace(let path): "w:" + path.stored
-        case .iCloud(let path): "c:" + FavoriteSyncKey.key(forCanonicalPath: path)
-        }
-    }
-
-    /// 列表里的这个文件、文件夹，收藏时怎么记：专属 iCloud 容器里的换成规范路径，其余原样。
-    public init(_ path: WorkspacePath) {
-        self = ICloudFavoriteCodec.canonicalPath(for: path).map(FavoriteLocation.iCloud) ?? .workspace(path)
-    }
-}
-
+/// 一条收藏。
 public struct FavoriteEntry: Equatable, Codable, Sendable {
-    public var location: FavoriteLocation
+    /// 收藏的是哪一个。iCloud 里的照云端记的写法，大小写可能和磁盘上的不同。
+    public var path: WorkspacePath
     public var isFolder: Bool
     public var addedAt: Double
     /// iCloud 条目所属的 Apple 账号（归档后的 `ubiquityIdentityToken`，决定第六节第 3 条）；收藏时认不出账号的为 nil。
     /// 本机条目不记。
     public var account: Data?
 
-    public init(location: FavoriteLocation, isFolder: Bool, addedAt: Double, account: Data? = nil) {
-        self.location = location
+    public init(path: WorkspacePath, isFolder: Bool, addedAt: Double, account: Data? = nil) {
+        self.path = path
         self.isFolder = isFolder
         self.addedAt = addedAt
-        if case .iCloud = location { self.account = account }
+        if path.isInICloud { self.account = account }
     }
 
-    public init(record: FavoriteSyncRecord, account: Data? = nil) {
-        self.init(location: .iCloud(record.path), isFolder: record.isFolder, addedAt: record.addedAt, account: account)
+    /// 记录里的路径不合法的（`ICloudFavoriteCodec`）为 nil。
+    public init?(record: FavoriteSyncRecord, account: Data? = nil) {
+        guard let path = ICloudFavoriteCodec.path(forCanonicalPath: record.path) else { return nil }
+        self.init(path: path, isFolder: record.isFolder, addedAt: record.addedAt, account: account)
     }
 
     /// iCloud 条目的同步记录；本机条目为 nil。
     public var syncRecord: FavoriteSyncRecord? {
-        guard case .iCloud(let path) = location else { return nil }
-        return FavoriteSyncRecord(path: path, isFolder: isFolder, addedAt: addedAt)
+        ICloudFavoriteCodec.canonicalPath(for: path).map { FavoriteSyncRecord(path: $0, isFolder: isFolder, addedAt: addedAt) }
     }
 
+    /// 判断是不是同一条：iCloud 的按 KVS 键（不区分大小写），本机的按路径原样。
+    public var identity: String { syncRecord.map { "c:" + $0.key } ?? "w:" + path.stored }
+
+    // 存盘的写法不能改，改了收藏就读不出了：iCloud 里的只写容器里的规范路径，和同步记录一样；别处的写全。
     private enum CodingKeys: String, CodingKey {
         case kind, path, isFolder = "folder", addedAt, account
     }
@@ -147,25 +133,28 @@ public struct FavoriteEntry: Equatable, Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .kind) {
-        case .workspace: location = .workspace(try c.decode(WorkspacePath.self, forKey: .path))
-        case .iCloud: location = .iCloud(try c.decode(String.self, forKey: .path))
+        case .workspace: path = try c.decode(WorkspacePath.self, forKey: .path)
+        case .iCloud:
+            guard let path = ICloudFavoriteCodec.path(forCanonicalPath: try c.decode(String.self, forKey: .path)) else {
+                throw DecodingError.dataCorruptedError(forKey: .path, in: c, debugDescription: "不是容器里的规范路径")
+            }
+            self.path = path
         }
         isFolder = try c.decode(Bool.self, forKey: .isFolder)
         addedAt = try c.decode(Double.self, forKey: .addedAt)
         guard addedAt.isFinite else {
             throw DecodingError.dataCorruptedError(forKey: .addedAt, in: c, debugDescription: "收藏时间不是有限数")
         }
-        if case .iCloud = location { account = try c.decodeIfPresent(Data.self, forKey: .account) }
+        if path.isInICloud { account = try c.decodeIfPresent(Data.self, forKey: .account) }
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        switch location {
-        case .workspace(let path):
-            try c.encode(Kind.workspace, forKey: .kind)
-            try c.encode(path, forKey: .path)
-        case .iCloud(let path):
+        if let canonical = ICloudFavoriteCodec.canonicalPath(for: path) {
             try c.encode(Kind.iCloud, forKey: .kind)
+            try c.encode(canonical, forKey: .path)
+        } else {
+            try c.encode(Kind.workspace, forKey: .kind)
             try c.encode(path, forKey: .path)
         }
         try c.encode(isFolder, forKey: .isFolder)
@@ -251,13 +240,10 @@ public enum FavoriteEntries {
         var items: [FavoriteListItem] = []
         var seen: Set<WorkspacePath> = []
         for entry in newestFirst(entries) {
-            let path: WorkspacePath
-            switch entry.location {
-            case .workspace(let local):
-                path = local
-            case .iCloud(let canonical):
-                guard showsICloud, let listed = ICloudFavoriteCodec.path(forCanonicalPath: canonical) else { continue }
-                path = resolveExistingLocalPath(listed) ?? listed
+            var path = entry.path
+            if path.isInICloud {
+                guard showsICloud else { continue }
+                path = resolveExistingLocalPath(path) ?? path
             }
             if seen.insert(path).inserted {
                 items.append(FavoriteListItem(path: path, entry: entry))
@@ -274,12 +260,13 @@ public enum FavoriteEntries {
 
     /// 收藏（或重新收藏）：去掉同一条，插入新条目。
     public static func adding(_ entry: FavoriteEntry, to entries: [FavoriteEntry]) -> [FavoriteEntry] {
-        removing(entry.location, from: entries) + [entry]
+        removing(entry, from: entries) + [entry]
     }
 
-    public static func removing(_ location: FavoriteLocation, from entries: [FavoriteEntry]) -> [FavoriteEntry] {
-        let identity = location.identity
-        return entries.filter { $0.location.identity != identity }
+    /// 取消收藏：去掉同一条。
+    public static func removing(_ entry: FavoriteEntry, from entries: [FavoriteEntry]) -> [FavoriteEntry] {
+        let identity = entry.identity
+        return entries.filter { $0.identity != identity }
     }
 
     /// 文件索引里看得到的，按索引改「是不是文件夹」；看不到的照旧，图标靠记下的类型。
@@ -289,11 +276,11 @@ public enum FavoriteEntries {
     ) -> [FavoriteEntry] {
         var kinds: [String: Bool] = [:]
         for item in items {
-            if let isFolder = indexedIsFolder(item.path) { kinds[item.entry.location.identity] = isFolder }
+            if let isFolder = indexedIsFolder(item.path) { kinds[item.entry.identity] = isFolder }
         }
         guard !kinds.isEmpty else { return entries }
         return entries.map { entry in
-            guard let isFolder = kinds[entry.location.identity], isFolder != entry.isFolder else { return entry }
+            guard let isFolder = kinds[entry.identity], isFolder != entry.isFolder else { return entry }
             var updated = entry
             updated.isFolder = isFolder
             return updated
@@ -325,7 +312,9 @@ public enum FavoriteEntries {
             return changes[record.key] == nil
         }
         for (_, change) in changes.sorted(by: { $0.key < $1.key }) {
-            if case .set(let record) = change { result.append(FavoriteEntry(record: record, account: account)) }
+            // 云端的记录读进来时已经查过路径（`FavoriteSyncRecord.init(propertyList:)`），这里一条不会少：
+            // 少了的，下次合并会当成在本机取消了，去删云端的
+            if case .set(let record) = change, let entry = FavoriteEntry(record: record, account: account) { result.append(entry) }
         }
         return result
     }
@@ -335,7 +324,7 @@ public enum FavoriteEntries {
         of entries: [FavoriteEntry], with records: [String: FavoriteSyncRecord], account: Data? = nil
     ) -> [FavoriteEntry] {
         entries.filter { $0.syncRecord == nil || !$0.belongs(to: account) }
-            + records.sorted(by: { $0.key < $1.key }).map { FavoriteEntry(record: $0.value, account: account) }
+            + records.sorted(by: { $0.key < $1.key }).compactMap { FavoriteEntry(record: $0.value, account: account) }
     }
 
     // MARK: 账号
@@ -374,35 +363,19 @@ public enum FavoriteEntries {
     ) -> [FavoriteEntry] {
         guard !mappings.isEmpty else { return entries }
         // 长的前缀先比：A/B 和 A 都改了时，A/B 下面的按 A/B 的改
-        let iCloudMappings: [(old: String, new: WorkspacePath)] = mappings.compactMap { old, new in
-            guard let canonical = ICloudFavoriteCodec.canonicalPath(for: old) else { return nil }
-            return (canonical, new)
-        }.sorted { $0.old.count > $1.old.count }
+        let iCloudMappings = mappings.filter { $0.key.isInICloud }.sorted { $0.key.names.count > $1.key.names.count }
         var result: [FavoriteEntry] = []
         var moved: [FavoriteEntry] = []
         for entry in entries {
-            var newPath: WorkspacePath?
-            switch entry.location {
-            case .workspace(let path):
-                newPath = path.rewritten(using: mappings)
-            case .iCloud(let path):
-                for mapping in iCloudMappings {
-                    guard let rest = canonicalRemainder(of: path, under: mapping.old) else { continue }
-                    newPath = mapping.new.appending(contentsOf: rest)
-                    break
-                }
-            }
-            guard let newPath else {
-                result.append(entry)
-                continue
-            }
-            let location = FavoriteLocation(newPath)
-            guard location != entry.location else {
+            let newPath = entry.path.isInICloud
+                ? iCloudMappings.lazy.compactMap { old, new in canonicalRemainder(of: entry.path, under: old).map(new.appending(contentsOf:)) }.first
+                : entry.path.rewritten(using: mappings)
+            guard let newPath, newPath != entry.path else {
                 result.append(entry)
                 continue
             }
             moved.append(FavoriteEntry(
-                location: location, isFolder: entry.isFolder, addedAt: entry.addedAt, account: entry.account ?? account
+                path: newPath, isFolder: entry.isFolder, addedAt: entry.addedAt, account: entry.account ?? account
             ))
         }
         for entry in moved { result = adding(entry, to: result) }
@@ -411,27 +384,21 @@ public enum FavoriteEntries {
 
     /// 在 App 里删掉文件或文件夹以后去掉收藏：iCloud 条目按规范身份比，别的按路径原样比。
     public static func removing(under deletedPaths: [WorkspacePath], from entries: [FavoriteEntry]) -> [FavoriteEntry] {
-        let canonicalPrefixes = deletedPaths.compactMap(ICloudFavoriteCodec.canonicalPath)
-        return entries.filter { entry in
-            switch entry.location {
-            case .workspace(let path):
-                return !deletedPaths.contains(where: path.isSameOrDescendant)
-            case .iCloud(let path):
-                return !canonicalPrefixes.contains { canonicalRemainder(of: path, under: $0) != nil }
+        entries.filter { entry in
+            !deletedPaths.contains {
+                entry.path.isInICloud ? canonicalRemainder(of: entry.path, under: $0) != nil : entry.path.isSameOrDescendant(of: $0)
             }
         }
     }
 
-    /// `path` 等于 `prefix` 或在它下面时，交回下面那几级名字（等于时为空）；按规范身份比，交回的保留 `path` 原来的写法。
-    static func canonicalRemainder(of path: String, under prefix: String) -> [String]? {
-        let pathParts = WorkspacePath.components(of: path).map(String.init)
-        let prefixParts = WorkspacePath.components(of: prefix).map(String.init)
-        guard !prefixParts.isEmpty, pathParts.count >= prefixParts.count else { return nil }
-        for (a, b) in zip(pathParts, prefixParts)
-        where FavoriteSyncKey.identity(ofCanonicalPath: a) != FavoriteSyncKey.identity(ofCanonicalPath: b) {
-            return nil
-        }
-        return Array(pathParts.dropFirst(prefixParts.count))
+    /// iCloud 里的 `path` 就是 `folder` 或者在它里面时，交回下面那几级名字（就是它的为空）；按规范身份比，交回的保留 `path` 原来的写法。
+    private static func canonicalRemainder(of path: WorkspacePath, under folder: WorkspacePath) -> ArraySlice<String>? {
+        guard path.scope == folder.scope, !folder.names.isEmpty, path.names.count >= folder.names.count,
+              zip(path.names, folder.names).allSatisfy({
+                  FavoriteSyncKey.identity(ofCanonicalPath: $0) == FavoriteSyncKey.identity(ofCanonicalPath: $1)
+              })
+        else { return nil }
+        return path.names.dropFirst(folder.names.count)
     }
 }
 

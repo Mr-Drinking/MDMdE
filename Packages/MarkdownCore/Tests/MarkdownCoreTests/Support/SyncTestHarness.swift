@@ -242,13 +242,13 @@ final class FakeDevice {
     // MARK: 用户操作
 
     func toggleFavorite(_ path: String) {
-        let location = FavoriteLocation.iCloud(path)
-        if entries.contains(where: { $0.location.identity == location.identity && $0.belongs(to: identity) }) {
-            setEntries(FavoriteEntries.removing(location, from: entries))
+        let path: WorkspacePath = "iCloud://\(path)"
+        if let entry = entries.first(where: { $0.syncRecord?.key == FavoriteSyncKey.key(forCanonicalPath: path.inner) && $0.belongs(to: identity) }) {
+            setEntries(FavoriteEntries.removing(entry, from: entries))
         } else {
             clock += 1
             let addedAt = FavoriteEntries.nextAddedAt(now: clock, entries: entries)
-            setEntries(FavoriteEntries.adding(FavoriteEntry(location: location, isFolder: false, addedAt: addedAt, account: identity), to: entries))
+            setEntries(FavoriteEntries.adding(FavoriteEntry(path: path, isFolder: false, addedAt: addedAt, account: identity), to: entries))
         }
         engine.localStateDidChange()
     }

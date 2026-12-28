@@ -1523,14 +1523,14 @@ final class SharedAppStore {
 
     func isFavorite(_ path: WorkspacePath) -> Bool { favoriteEntryByPath[path] != nil }
 
-    /// 收藏或取消收藏。新收藏、重新收藏排在最前面；专属 iCloud 容器里的存规范路径。
+    /// 收藏或取消收藏。新收藏、重新收藏排在最前面。
     func toggleFavorite(_ path: WorkspacePath) {
         if let entry = favoriteEntryByPath[path] {
-            favoriteEntries = FavoriteEntries.removing(entry.location, from: favoriteEntries)
+            favoriteEntries = FavoriteEntries.removing(entry, from: favoriteEntries)
             return
         }
         let entry = FavoriteEntry(
-            location: FavoriteLocation(path),
+            path: path,
             isFolder: store.isFolder(path),
             addedAt: FavoriteEntries.nextAddedAt(now: Date().timeIntervalSince1970, entries: favoriteEntries),
             account: favoriteAccount

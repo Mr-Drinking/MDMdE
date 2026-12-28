@@ -106,9 +106,8 @@ private final class FolderRun {
     private func mark(at url: URL?) -> String? { url.flatMap { try? String(contentsOf: $0.appending(path: ".mark"), encoding: .utf8) } }
     private func mark(ofPath path: WorkspacePath) -> String? { store.url(for: path).flatMap { mark(at: $0.deletingLastPathComponent()) } }
     private func favoritePath(_ key: String) -> WorkspacePath? {
-        guard case .entries(let list) = FavoriteEntryStorage.decode(defaults.data(forKey: "mdmde_favoriteEntries_v2")),
-              let e = list.first(where: { "\($0.addedAt)" == key }), case .workspace(let p) = e.location else { return nil }
-        return p
+        guard case .entries(let list) = FavoriteEntryStorage.decode(defaults.data(forKey: "mdmde_favoriteEntries_v2")) else { return nil }
+        return list.first { "\($0.addedAt)" == key }?.path
     }
     private func path(of ref: Ref) -> WorkspacePath? {
         ref.isTab ? windows[0].tabs.first { $0.id.uuidString == ref.key }?.documentPath : favoritePath(ref.key)
@@ -219,7 +218,7 @@ private final class FolderRun {
             guard !windows[0].favorites.contains(path) else { return nil }
             windows[0].toggleFavorite(path)
             guard case .entries(let list) = FavoriteEntryStorage.decode(defaults.data(forKey: "mdmde_favoriteEntries_v2")),
-                  let e = list.first(where: { $0.location == .workspace(path) }) else { return nil }
+                  let e = list.first(where: { $0.path == path }) else { return nil }
             refs.append(Ref(isTab: false, key: "\(e.addedAt)", file: file, row: row.id, mark: m))
             return Launched(text: "收藏 \(store.shown(path).address)（\(m)）", isDone: { true })
         case 90..<95:

@@ -163,7 +163,7 @@ final class ICloudRulesTests: XCTestCase {
 
     // MARK: 收藏跨设备
 
-    func testFavoritesCarryOverToAnotherDevice() {
+    func testFavoritesCarryOverToAnotherDevice() throws {
         XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://日记/2026/今天.md"), "日记/2026/今天.md")
         XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://日记"), "日记")
         XCTAssertEqual(ICloudFavoriteCodec.canonicalPath(for: "iCloud://草稿.md"), "草稿.md")
@@ -175,7 +175,7 @@ final class ICloudRulesTests: XCTestCase {
         let favoritesOnA: [WorkspacePath] = ["斟酌笔记/本地.md", "iCloud://日记/2026/今天.md", "iCloud://草稿.md", "iCloud://日记/2026/今天.md"]
         let entriesOnA = favoritesOnA.enumerated().reversed().reduce([]) {
             FavoriteEntries.adding(FavoriteEntry(
-                location: FavoriteLocation($1.element), isFolder: false, addedAt: Double(100 - $1.offset)
+                path: $1.element, isFolder: false, addedAt: Double(100 - $1.offset)
             ), to: $0)
         }
         let records = FavoriteEntries.syncRecords(entriesOnA)
@@ -184,8 +184,8 @@ final class ICloudRulesTests: XCTestCase {
         // B 上本机自己的收藏留着；别的设备取消收藏的（B 有基线、云端已经没有）跟着去掉
         let gone = FavoriteSyncRecord(path: "项目/已被另一台取消收藏.md", isFolder: false, addedAt: 1)
         let entriesOnB = [
-            FavoriteEntry(location: .workspace("本机文件夹/旧藏.md"), isFolder: false, addedAt: 2),
-            FavoriteEntry(record: gone),
+            FavoriteEntry(path: "本机文件夹/旧藏.md", isFolder: false, addedAt: 2),
+            try XCTUnwrap(FavoriteEntry(record: gone)),
         ]
         let result = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entriesOnB), remote: records, baseline: [gone.key: gone])
         let mergedOnB = FavoriteEntries.applying(result.local, to: entriesOnB)
@@ -198,8 +198,8 @@ final class ICloudRulesTests: XCTestCase {
     /// iCloud 还在连接时，收藏照常显示、照常合并：R1 起合并只看规范路径，不等容器接上。
     func testFavoriteMergePreservesLocalWhileICloudStillLoading() {
         let entries = [
-            FavoriteEntry(location: .iCloud("日记/今天.md"), isFolder: false, addedAt: 2),
-            FavoriteEntry(location: .workspace("斟酌笔记/本地.md"), isFolder: false, addedAt: 1),
+            FavoriteEntry(path: "iCloud://日记/今天.md", isFolder: false, addedAt: 2),
+            FavoriteEntry(path: "斟酌笔记/本地.md", isFolder: false, addedAt: 1),
         ]
         XCTAssertEqual(
             FavoriteEntries.displayList(entries, showsICloud: true).map(\.path),
@@ -218,14 +218,14 @@ final class ICloudRulesTests: XCTestCase {
             let record = FavoriteSyncRecord(path: $1.element, isFolder: false, addedAt: Double(10 - $1.offset))
             $0[record.key] = record
         }
-        var entries = [FavoriteEntry(location: .workspace("本机文件夹/旧藏.md"), isFolder: false, addedAt: 1)]
+        var entries = [FavoriteEntry(path: "本机文件夹/旧藏.md", isFolder: false, addedAt: 1)]
         let first = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: [:])
         entries = FavoriteEntries.applying(first.local, to: entries)
         let firstList = FavoriteEntries.displayList(entries, showsICloud: true).map(\.path)
         XCTAssertEqual(firstList, ["iCloud://日记/今天.md", "iCloud://未同步目录/明早.md", "iCloud://新散稿.md", "本机文件夹/旧藏.md"])
 
         // 这台设备收藏一个本地文件：同步记录不变，不会把别的设备上的收藏抹掉
-        entries.append(FavoriteEntry(location: .workspace("本机文件夹/新增本地.md"), isFolder: false, addedAt: 20))
+        entries.append(FavoriteEntry(path: "本机文件夹/新增本地.md", isFolder: false, addedAt: 20))
         let second = ThreeWayMerge.merge(local: FavoriteEntries.syncRecords(entries), remote: remote, baseline: first.merged)
         XCTAssertEqual(second.remote, [:])
         XCTAssertEqual(second.local, [:])

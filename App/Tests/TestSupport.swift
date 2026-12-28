@@ -46,9 +46,9 @@ extension UserDefaults {
         let now = Date().timeIntervalSince1970
         let entries = paths.enumerated().map { offset, path in
             let entry = FavoriteEntry(
-                location: FavoriteLocation(path), isFolder: folders.contains(path), addedAt: now - Double(offset)
+                path: path, isFolder: folders.contains(path), addedAt: now - Double(offset)
             )
-            return kv?.favoriteRecords.first { $0.key == entry.syncRecord?.key }.map { FavoriteEntry(record: $0) } ?? entry
+            return kv?.favoriteRecords.first { $0.key == entry.syncRecord?.key }.flatMap { FavoriteEntry(record: $0) } ?? entry
         }
         set(FavoriteEntryStorage.encode(entries), forKey: "mdmde_favoriteEntries_v2")
     }

@@ -182,24 +182,42 @@ final class FavoriteSyncTests: XCTestCase {
 
     // MARK: 本机条目
 
-    private func entry(_ location: FavoriteLocation, _ addedAt: Double, folder: Bool = false) -> FavoriteEntry {
-        FavoriteEntry(location: location, isFolder: folder, addedAt: addedAt)
+    private func entry(_ path: WorkspacePath, _ addedAt: Double, folder: Bool = false) -> FavoriteEntry {
+        FavoriteEntry(path: path, isFolder: folder, addedAt: addedAt)
     }
 
     func testEntriesRoundTripThroughJSON() throws {
-        let entries = [entry(.workspace("本地/草稿.md"), 3), entry(.iCloud("笔记"), 2, folder: true), entry(.workspace("External://外部/甲.md"), 1)]
+        let entries = [entry("本地/草稿.md", 3), entry("iCloud://笔记", 2, folder: true), entry("External://外部/甲.md", 1)]
         let data = try JSONEncoder().encode(entries)
         XCTAssertEqual(try JSONDecoder().decode([FavoriteEntry].self, from: data), entries)
     }
 
+    /// 存盘的写法不能改：改了，升级以后收藏就读不出了。iCloud 里的只写容器里的路径，别处的写全。
+    func testStoredFavoritesKeepTheirWrittenForm() throws {
+        let folder = "0B5F1B1E-6E57-4C1D-9A34-0A1B2C3D4E5F", account = Data("甲".utf8)
+        let entries = [
+            FavoriteEntry(path: "iCloud://笔记/甲.md", isFolder: false, addedAt: 4, account: account), entry("iCloud://笔记", 3.5, folder: true),
+            entry("笔记/甲.md", 3), entry(WorkspacePath(externalFolder: try XCTUnwrap(UUID(uuidString: folder))).appending("甲.md"), 2),
+        ]
+        let written = """
+        [{"kind":"iCloud","path":"笔记/甲.md","folder":false,"addedAt":4,"account":"\(account.base64EncodedString())"},
+         {"kind":"iCloud","path":"笔记","folder":true,"addedAt":3.5},
+         {"kind":"workspace","path":"Local://笔记/甲.md","folder":false,"addedAt":3},
+         {"kind":"workspace","path":"External://\(folder)/甲.md","folder":false,"addedAt":2}]
+        """
+        XCTAssertEqual(FavoriteEntryStorage.decode(Data(written.utf8)), .entries(entries))
+        func object(_ data: Data) throws -> NSArray { try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? NSArray) }
+        XCTAssertEqual(try object(XCTUnwrap(FavoriteEntryStorage.encode(entries))), try object(Data(written.utf8)))
+    }
+
     /// 列表按收藏时间从新到旧，时间一样的保持原来的先后；重新收藏置顶。
     func testListIsNewestFirstAndRefavoritingMovesToTop() {
-        var entries = [entry(.workspace("旧.md"), 1), entry(.workspace("同时甲.md"), 5), entry(.workspace("同时乙.md"), 5), entry(.workspace("新.md"), 9)]
+        var entries = [entry("旧.md", 1), entry("同时甲.md", 5), entry("同时乙.md", 5), entry("新.md", 9)]
         XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true).map(\.path), ["新.md", "同时甲.md", "同时乙.md", "旧.md"])
 
         let at = FavoriteEntries.nextAddedAt(now: 3, entries: entries)
         XCTAssertGreaterThan(at, 9, "本机时钟慢了，新收藏也排在最前面")
-        entries = FavoriteEntries.adding(entry(.workspace("旧.md"), at), to: entries)
+        entries = FavoriteEntries.adding(entry("旧.md", at), to: entries)
         XCTAssertEqual(entries.count, 4)
         XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: true).map(\.path), ["旧.md", "新.md", "同时甲.md", "同时乙.md"])
         XCTAssertEqual(FavoriteEntries.nextAddedAt(now: 100, entries: entries), 100)
@@ -207,17 +225,17 @@ final class FavoriteSyncTests: XCTestCase {
 
     /// iCloud 条目大小写不同的算同一条：重新收藏换掉旧的那条；本机条目按路径原样。
     func testICloudEntriesWithDifferentCaseAreTheSameFavorite() {
-        var entries = [entry(.iCloud("笔记/Readme.md"), 1), entry(.workspace("本地/a.md"), 2)]
-        entries = FavoriteEntries.adding(entry(.iCloud("笔记/README.md"), 3), to: entries)
-        XCTAssertEqual(entries.map(\.location), [.workspace("本地/a.md"), .iCloud("笔记/README.md")])
-        entries = FavoriteEntries.adding(entry(.workspace("本地/A.md"), 4), to: entries)
+        var entries = [entry("iCloud://笔记/Readme.md", 1), entry("本地/a.md", 2)]
+        entries = FavoriteEntries.adding(entry("iCloud://笔记/README.md", 3), to: entries)
+        XCTAssertEqual(entries.map(\.path), ["本地/a.md", "iCloud://笔记/README.md"])
+        entries = FavoriteEntries.adding(entry("本地/A.md", 4), to: entries)
         XCTAssertEqual(entries.count, 3)
-        XCTAssertEqual(FavoriteEntries.removing(.iCloud("笔记/readme.md"), from: entries).count, 2)
+        XCTAssertEqual(FavoriteEntries.removing(entry("iCloud://笔记/readme.md", 0), from: entries).count, 2)
     }
 
     /// 关了「使用iCloud云盘」：iCloud 条目不显示，记录不动；同步记录只有 iCloud 条目。
     func testICloudEntriesAreHiddenWithoutTouchingTheRecords() {
-        let entries = [entry(.iCloud("笔记/甲.md"), 2), entry(.workspace("本地/草稿.md"), 1)]
+        let entries = [entry("iCloud://笔记/甲.md", 2), entry("本地/草稿.md", 1)]
         XCTAssertEqual(FavoriteEntries.displayList(entries, showsICloud: false).map(\.path), ["本地/草稿.md"])
         XCTAssertEqual(
             FavoriteEntries.syncRecords(entries),
@@ -226,15 +244,15 @@ final class FavoriteSyncTests: XCTestCase {
     }
 
     /// 合并得出的本机改动套到条目上：iCloud 的按键增删改，本机条目不动；以云端为准时 iCloud 条目整个换掉。
-    func testApplyingMergeChangesAndReplacingICloudEntries() {
+    func testApplyingMergeChangesAndReplacingICloudEntries() throws {
         let a = FavoriteSyncRecord(path: "笔记/甲.md", isFolder: false, addedAt: 1)
         let b = FavoriteSyncRecord(path: "笔记/乙.md", isFolder: false, addedAt: 2)
-        let entries = [FavoriteEntry(record: a), FavoriteEntry(record: b), entry(.workspace("本地/草稿.md"), 0)]
+        let entries = try [XCTUnwrap(FavoriteEntry(record: a)), XCTUnwrap(FavoriteEntry(record: b)), entry("本地/草稿.md", 0)]
         let renamed = FavoriteSyncRecord(path: "笔记/甲.md", isFolder: true, addedAt: 5)
         let c = FavoriteSyncRecord(path: "丙.md", isFolder: false, addedAt: 3)
         let applied = FavoriteEntries.applying([a.key: .set(renamed), b.key: .remove, c.key: .set(c)], to: entries)
         XCTAssertEqual(FavoriteEntries.syncRecords(applied), [a.key: renamed, c.key: c])
-        XCTAssertTrue(applied.contains(entry(.workspace("本地/草稿.md"), 0)))
+        XCTAssertTrue(applied.contains(entry("本地/草稿.md", 0)))
 
         let replaced = FavoriteEntries.replacingICloudEntries(of: entries, with: [c.key: c])
         XCTAssertEqual(FavoriteEntries.syncRecords(replaced), [c.key: c])
@@ -244,8 +262,8 @@ final class FavoriteSyncTests: XCTestCase {
     /// 图标按当前索引优先：索引里看得到的按索引改，看不到的照旧（原来 `FavoriteStatus.rememberedFolders` 的用例改写）。
     func testFolderFlagsFollowTheIndexAndKeepMemoryWhileUnseen() {
         let entries = [
-            entry(.workspace("目录.md"), 4), entry(.workspace("已变成文件"), 3, folder: true),
-            entry(.workspace("暂时失联"), 2, folder: true), entry(.workspace("旧收藏"), 1),
+            entry("目录.md", 4), entry("已变成文件", 3, folder: true),
+            entry("暂时失联", 2, folder: true), entry("旧收藏", 1),
         ]
         let folders: Set<WorkspacePath> = ["目录.md", "未收藏"]
         let files: Set<WorkspacePath> = ["已变成文件"]
@@ -253,7 +271,7 @@ final class FavoriteSyncTests: XCTestCase {
         let updated = FavoriteEntries.updatingFolderFlags(entries, listed: items) { path in
             folders.contains(path) ? true : files.contains(path) ? false : nil
         }
-        XCTAssertEqual(updated.filter(\.isFolder).map(\.location), [.workspace("目录.md"), .workspace("暂时失联")])
+        XCTAssertEqual(updated.filter(\.isFolder).map(\.path), ["目录.md", "暂时失联"])
     }
 
     // MARK: 上限

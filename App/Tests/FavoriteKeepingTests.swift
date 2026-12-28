@@ -895,8 +895,8 @@ extension FavoriteKeepingTests {
         guard case .entries(var expected) = stored(), expected.count == 2 else {
             return XCTFail("改名前应有两条收藏")
         }
-        expected[0].location = .iCloud("笔记/SUB")
-        expected[1].location = .iCloud("笔记/SUB/a.md")
+        expected[0].path = "iCloud://笔记/SUB"
+        expected[1].path = "iCloud://笔记/SUB/a.md"
         let new = try await d.shared.sessions.withClosedDocuments(at: [old]) {
             try await d.store.rename(path: old, to: "SUB")
         }

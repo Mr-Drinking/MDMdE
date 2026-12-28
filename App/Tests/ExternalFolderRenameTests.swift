@@ -813,6 +813,41 @@ final class ExternalFolderRenameTests: XCTestCase {
         }
     }
 
+    /// 挂载表读不出时，里面还有没存的字：恢复成只读的一页，字都在，原件不动。重新打开那个文件夹以后也一样，里面同名的那一篇照常写。
+    func testUnsavedTextSurvivesAnUnreadableMountTable() async throws {
+        let env = try makeFolderEnvironment()
+        let folder = try makeFolder(env, "外面/资料", ["稿.md": "# 稿\n"]), file = folder.appending(path: "稿.md")
+        do {
+            let (store, window) = makeApp(env, isPrimary: true, usesRandomIDs: true)
+            try await pick(folder, in: window)
+            let path = try XCTUnwrap(store.externalNames.path(of: "External://资料/稿.md"))
+            window.openFile(path)
+            let session = try await loaded(path, in: window)
+            session.applyExternalBatchReplacement("没存的字")
+            _ = await session.backUpNow()?.value
+            window.saveTabs()
+        }
+        env.defaults.set(Data("以后的写法".utf8), forKey: "mdmde_mountedFolderBookmarks_v1")
+        let (store, window) = makeApp(env, isPrimary: true, usesRandomIDs: true)
+        await store.rescanAllWorkspacesAsync()
+        try await waitUntil { window.existingSession(for: window.currentTab) != nil }
+        let page = try XCTUnwrap(window.existingSession(for: window.currentTab)), tab = window.selectedID
+        XCTAssertEqual(page.currentText, "没存的字")
+        XCTAssertFalse(page.canEdit)
+        try await pick(folder, in: window)
+        XCTAssertEqual(page.currentText, "没存的字")
+        XCTAssertTrue(window.tabs.contains { $0.id == tab && window.existingSession(for: $0) === page })
+        let isSaved = await page.flushSaveIfNeeded()
+        XCTAssertFalse(isSaved)
+        XCTAssertEqual(text(file), "# 稿\n")
+        let path = try XCTUnwrap(store.externalNames.path(of: "External://资料/稿.md"))
+        window.openFile(path, inNewTab: true)
+        let fresh = try await loaded(path, in: window)
+        XCTAssertFalse(fresh === page)
+        XCTAssertTrue(fresh.canEdit)
+        await page.discardAndCloseDocument()
+    }
+
     // MARK: - Git 图标
 
     /// 挂上以后才 `git init` 的外部文件夹，重新扫描时图标跟上，和文稿目录里的一样。

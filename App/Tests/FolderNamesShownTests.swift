@@ -112,7 +112,7 @@ final class FolderNamesShownTests: SwipeTestCase {
             check("补全\(written)", items.map { "\($0.title)\($0.source.map { "（\($0)）" } ?? "") \($0.insertion)" }.joined(separator: "|"), expected)
         }
 
-        // 移除以后还留着的旧页
+        // 移除了、不在列表里的，也不写出编号
         check("移除以前", m.store.shown(page.logicalPath).address, "External://Docs/Sub/里.md")
         win.removeWorkspace(at: m.root)
         try await waitUntil { m.store.externalFolderNames.isEmpty }

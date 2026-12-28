@@ -191,6 +191,12 @@ final class SharedAppStore {
         set { defaults.set(newValue, forKey: Self.toldUnreadablePreferencesKey) }
     }
 
+    /// 外部文件夹的挂载表读不出的，提示过几份。另存的比它多，就是又有一份读不出，还没说。
+    var toldUnreadableFolderTables: Int {
+        get { defaults.integer(forKey: Self.toldUnreadableFolderTablesKey) }
+        set { defaults.set(newValue, forKey: Self.toldUnreadableFolderTablesKey) }
+    }
+
     var recent: [WorkspacePath] = [] {
         didSet { defaults.set(recent.map(\.stored), forKey: Self.recentKey) }
     }
@@ -304,6 +310,7 @@ final class SharedAppStore {
     private static let unreadableEditorPrefsKey = "mdmde_unreadableEditorPrefs_v1"
     private static let localSyncDataUnreadableKey = "mdmde_localSyncDataUnreadable_v1"
     private static let toldUnreadablePreferencesKey = "mdmde_toldUnreadablePreferences_v1"
+    private static let toldUnreadableFolderTablesKey = "mdmde_toldUnreadableMountedFolders_v1"
     private static let previewModeKey = "mdmde_previewMode_v1"
     private static let navBehaviorKey = "mdmde_navBehavior_v1"
     private static let openPlacementKey = "mdmde_fileTreeOpenBehavior_v1"
@@ -531,6 +538,7 @@ final class SharedAppStore {
         }
         // 没开同步时「读不出」的标记一直在，提示过就不再每次启动都说
         if wasUnreadable, !hasToldUnreadablePreferences { reportUnreadablePreferences(restoredFromCloud: !isLocalSyncDataUnreadable) }
+        if store.unreadableFolderTableCount > toldUnreadableFolderTables { reportUnreadableFolders() }
 
         iCloudSync?.onColdStartAccountSwitch = { [weak self] _, _ in
             guard let self else { return }

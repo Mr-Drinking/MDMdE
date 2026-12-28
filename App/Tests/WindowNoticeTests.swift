@@ -179,6 +179,35 @@ final class WindowNoticeTests: XCTestCase {
         }
     }
 
+    /// 外部文件夹的挂载表读不出：露出来过就不再说，又有一份读不出再说。只坏了一行的也说，别的几行照用。
+    /// 收藏也读不出的，两条各说各的。
+    func testUnreadableFolderTableIsToldOnce() throws {
+        func row(_ id: UUID) -> String { #"{"bookmarkData":"6LWE5paZ","displayName":"资料","folderName":"资料","id":"\#(id.uuidString)"}"# }
+        let key = "mdmde_mountedFolderBookmarks_v1", env = try makeFolderEnvironment(), id = UUID()
+        func launch() -> SharedAppStore {
+            let store = WorkspaceStore(defaults: env.defaults, documentsDirectoryURL: env.documents, securityScope: env.ledger.system)
+            return SharedAppStore(store: store, defaults: env.defaults)
+        }
+        XCTAssertNil(launch().currentNotice, "从没挂过")
+        env.defaults.set(Data("[\(row(id))]".utf8), forKey: key)
+        XCTAssertNil(launch().currentNotice, "读得出")
+        for (table, listed) in [("以后的写法", []), ("[\(row(id)),{\"id\":1}]", [WorkspacePath(externalFolder: id)])] {
+            env.defaults.set(Data(table.utf8), forKey: key)
+            XCTAssertEqual(launch().currentNotice?.subject, .unreadableFolders, table)
+            let again = launch()
+            XCTAssertEqual(again.currentNotice?.subject, .unreadableFolders, "没露出来过，不算说过")
+            XCTAssertEqual(again.store.workspaces.filter(\.isExternalBookmark).map(\.path), listed)
+            again.noticeWasSeen(try XCTUnwrap(again.currentNotice?.id))
+            XCTAssertNil(launch().currentNotice, table)
+        }
+        env.defaults.set(Data("另一种写法".utf8), forKey: key)
+        env.defaults.set(Data("读不出".utf8), forKey: "mdmde_favoriteEntries_v2")
+        let both = launch()
+        XCTAssertEqual(both.currentNotice?.subject, .unreadablePreferences)
+        both.dismissNotice(try XCTUnwrap(both.currentNotice?.id))
+        XCTAssertEqual(both.currentNotice?.subject, .unreadableFolders)
+    }
+
     /// 界面上的横幅跟着变，每一种收起、换一条都有通知，不用等别的事来刷新。
     func testTheBannerFollowsEveryChange() async throws {
         let app = try makeTwoWindowApp()

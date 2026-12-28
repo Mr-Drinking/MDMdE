@@ -341,8 +341,10 @@ final class WorkspaceStore {
         }
     }
 
+    /// 外部文件夹的挂载表读不出、另存过几份。
+    var unreadableFolderTableCount: Int { externalMounts.unreadableTableCount }
     /// 挂过哪些外部文件夹全知道。不是的话，不在列表里的不能说是移除了。
-    var knowsEveryExternalFolder: Bool { externalMounts.knowsEveryFolder }
+    var knowsEveryExternalFolder: Bool { unreadableFolderTableCount == 0 }
 
     func indexPart(of destination: CreateItemDestination) -> IndexPart {
         switch destination {

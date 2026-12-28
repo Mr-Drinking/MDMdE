@@ -17,6 +17,8 @@ struct WindowNotice: Equatable {
         case sync(CloudPreferencesSync.Notice)
         /// 个人收藏或设置读不出来。
         case unreadablePreferences
+        /// 外部文件夹的挂载表读不出来，有的文件夹没有列出。
+        case unreadableFolders
         case download(WorkspacePath)
         /// 窗口关了以后，它发起的操作才出错。
         case operation(UUID)
@@ -41,7 +43,7 @@ extension WindowNotice.Subject {
         case .saveFailed(let id): id == current ? 1 : 2
         case .operation: 3
         case .backup, .download: 4
-        case .sync, .unreadablePreferences: 5
+        case .sync, .unreadablePreferences, .unreadableFolders: 5
         }
     }
 
@@ -78,7 +80,7 @@ extension SharedAppStore {
         // 已经不在列表里的不算，不然「已被移动或删除」那一句，重扫一次就没了
         case .download(let path):
             (store.isFile(path) || store.isFolder(path)) && !store.isCloudOnlyFile(path) && !store.canRequestDownload(for: path)
-        case .backup, .sync, .unreadablePreferences, .operation: false
+        case .backup, .sync, .unreadablePreferences, .unreadableFolders, .operation: false
         }
     }
 
@@ -135,6 +137,12 @@ extension SharedAppStore {
             : "个人收藏或设置无法读取，原有数据已另外保存。", brief: "无法读取个人收藏或设置"), about: .unreadablePreferences)
     }
 
+    /// 重新打开的是新的一行，原来那几行里的收藏、标签页接不回来，要说清楚。
+    func reportUnreadableFolders() {
+        post(WindowNotice(message: "部分外部文件夹无法读取，请重新打开，并重新收藏其中的文稿。原有数据已另外保存。", brief: "无法读取部分外部文件夹"),
+             about: .unreadableFolders)
+    }
+
     func reportDownloadFailure(of path: WorkspacePath, _ error: Error) {
         let title = "无法下载“\(path.name)”"
         post(WindowNotice(title: title, message: error.localizedDescription, brief: title), about: .download(path))
@@ -166,6 +174,7 @@ extension SharedAppStore {
         switch notices.markSeen(id)?.subject {
         case .sync(let notice): preferencesSync?.noticeWasShown(notice)
         case .unreadablePreferences: hasToldUnreadablePreferences = true
+        case .unreadableFolders: toldUnreadableFolderTables = store.unreadableFolderTableCount
         case .saveFailed, .backup, .download, .operation, nil: break
         }
     }

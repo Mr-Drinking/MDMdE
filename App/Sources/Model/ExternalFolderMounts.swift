@@ -104,8 +104,8 @@ final class ExternalFolderMounts {
 
     private var table: ExternalFolderTable { didSet { if table != oldValue { needsSaving = true } } }
     private var needsSaving: Bool
-    /// 挂过哪些全知道。有一份读不出、另存着的，就不能凭表里没有说它移除了。
-    let knowsEveryFolder: Bool
+    /// 读不出的表另存过几份。有过，就不能凭现在的表里没有说它移除了。
+    let unreadableTableCount: Int
     private var folders: [UUID: OpenFolder] = [:]
     /// 用户刚选的，等后台打开。书签刚做出来就解析不回来的，这次运行直接用它。
     private var picked: [UUID: Picked] = [:]
@@ -130,7 +130,7 @@ final class ExternalFolderMounts {
             unreadable.append(stored)
             defaults.set(unreadable, forKey: Self.unreadableTablesKey)
         }
-        knowsEveryFolder = unreadable.isEmpty
+        unreadableTableCount = unreadable.count
         save()
     }
 

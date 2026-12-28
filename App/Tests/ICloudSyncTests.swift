@@ -274,13 +274,13 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(repoWS.hasGitInsideICloudWarning)
 
         // 在 iCloud 根目录创建与本机「斟酌笔记」同名的顶级文件夹：两处互不相干，路径是 iCloud://斟酌笔记，展示名为「斟酌笔记」
-        let createdFolder = try await store.createFolder(at: .iCloudDocumentsRoot, named: WorkspaceStore.defaultWorkspaceName)
+        let createdFolder = try await store.createFolder(in: WorkspacePath(.iCloud), named: WorkspaceStore.defaultWorkspaceName)
         XCTAssertEqual(createdFolder, WorkspaceStore.iCloudDefaultWorkspacePath)
         XCTAssertEqual(store.workspace(at: createdFolder)?.displayName, WorkspaceStore.defaultWorkspaceName)
         XCTAssertEqual(store.workspace(at: createdFolder)?.isManagedRootFolder, true, "iCloud里的「斟酌笔记」是普通文件夹，能改名、删除")
 
         // 在 iCloud 根目录直接新建散文稿（扁平挂载，不包裹虚拟根目录）
-        let createdDoc = try await store.createDocument(at: .iCloudDocumentsRoot, named: "灵感")
+        let createdDoc = try await store.createDocument(in: WorkspacePath(.iCloud), named: "灵感")
         XCTAssertEqual(createdDoc, "iCloud://灵感.md")
         XCTAssertTrue(store.isFile(createdDoc))
         XCTAssertTrue(store.isRootLooseFile(createdDoc))
@@ -966,7 +966,7 @@ final class ICloudSyncTests: XCTestCase {
 
         let imported = try await store.importItems(
             from: [importSourceFile, importSourceDir],
-            into: store.importDestinationSnapshot(.folder(WorkspaceStore.defaultWorkspacePath))
+            into: store.importDestinationSnapshot(WorkspaceStore.defaultWorkspacePath)
         )
         XCTAssertEqual(imported.count, 2)
         XCTAssertTrue(imported.contains("\(WorkspaceStore.defaultWorkspacePath)/导入单稿.md"))
@@ -1038,8 +1038,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(window.canCreateInICloud, "iCloud 就绪后应开放默认新建到 iCloud")
         window.defaultCreateLocation = .iCloud
         XCTAssertEqual(window.effectiveDefaultCreateLocation, .iCloud)
-        XCTAssertEqual(window.defaultToolbarDestination, .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName))
-        let cloudDoc = try await loadingStore.createDocument(at: window.defaultToolbarDestination, named: "云端笔记")
+        XCTAssertEqual(window.defaultToolbarDestination, WorkspaceStore.iCloudDefaultWorkspacePath)
+        let cloudDoc = try await loadingStore.createDocument(in: window.defaultToolbarDestination, named: "云端笔记")
         XCTAssertEqual(cloudDoc, "\(WorkspaceStore.iCloudDefaultWorkspacePath)/云端笔记.md")
         shared.replaceFavorites([cloudDoc])
         XCTAssertEqual(kv.favoritePaths, ["斟酌笔记/云端笔记.md"])
@@ -1068,7 +1068,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertFalse(loadingStore.isICloudContainerAvailable)
         XCTAssertFalse(window.canCreateInICloud, "关闭 iCloud 后应禁用默认新建到 iCloud")
         XCTAssertEqual(window.effectiveDefaultCreateLocation, .local, "关闭 iCloud 后实际生效的默认新建位置应立即回落本地")
-        XCTAssertEqual(window.defaultToolbarDestination, .builtIn(WorkspaceStore.defaultWorkspaceName))
+        XCTAssertEqual(window.defaultToolbarDestination, WorkspaceStore.defaultWorkspacePath)
         XCTAssertEqual(kv.favoritePaths, ["斟酌笔记/云端笔记.md"], "本机关闭 iCloud 云盘不应抹掉其他设备的云端收藏")
 
         // 5. 删掉磁盘上的 iCloud「斟酌笔记」后重新开启 iCloud 开关：再问一次，不自己补建。选「等待同步」不建、开关开着，
@@ -1084,8 +1084,8 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(window.isICloudDriveEnabled)
         XCTAssertFalse(loadingStore.hasICloudDefaultWorkspace)
         XCTAssertEqual(window.effectiveDefaultCreateLocation, .iCloud)
-        XCTAssertEqual(window.defaultToolbarDestination, .iCloudDocumentsRoot)
-        let rootDoc = try await loadingStore.createDocument(at: window.defaultToolbarDestination, named: "根目录笔记")
+        XCTAssertEqual(window.defaultToolbarDestination, WorkspacePath(.iCloud))
+        let rootDoc = try await loadingStore.createDocument(in: window.defaultToolbarDestination, named: "根目录笔记")
         XCTAssertEqual(rootDoc, "iCloud://根目录笔记.md")
         XCTAssertTrue(loadingStore.isRootLooseFile(rootDoc))
     }
@@ -1128,7 +1128,7 @@ final class ICloudSyncTests: XCTestCase {
         XCTAssertTrue(store.isICloudContainerAvailable)
         XCTAssertTrue(store.hasICloudDefaultWorkspace)
 
-        let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "笔记")
+        let cloudDoc = try await store.createDocument(in: WorkspaceStore.iCloudDefaultWorkspacePath, named: "笔记")
         XCTAssertTrue(cloudDoc.isInICloud)
         window.openFile(cloudDoc)
         let session = try await loadedSession(cloudDoc, in: window)
@@ -1254,7 +1254,7 @@ final class ICloudSyncTests: XCTestCase {
         } catch is GitMoveIntoICloudNotAllowedError { }
 
         do {
-            _ = try await store.importItems(from: [localRepo], into: store.importDestinationSnapshot(.folder("iCloud://云端目录")))
+            _ = try await store.importItems(from: [localRepo], into: store.importDestinationSnapshot("iCloud://云端目录"))
             XCTFail("包含 .git 的文件夹不能导入进 iCloud")
         } catch is GitMoveIntoICloudNotAllowedError { }
     }

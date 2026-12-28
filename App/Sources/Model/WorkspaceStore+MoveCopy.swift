@@ -118,22 +118,17 @@ extension WorkspaceStore {
         return ICloudImportPermit(account: account, fence: iCloudImportFence, generation: generation, root: root, rootIdentity: identity)
     }
 
-    func importDestinationSnapshot(_ destination: CreateItemDestination) throws -> ImportDestinationSnapshot {
+    func importDestinationSnapshot(_ destination: WorkspacePath) throws -> ImportDestinationSnapshot {
         guard let folder = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
-        let isCloud = isICloudDestination(destination)
         let folderIdentity = ImportDiskIdentity(at: folder)
-        let cloud = isCloud ? try iCloudImportPermit() : nil
+        let cloud = destination.isInICloud ? try iCloudImportPermit() : nil
         if let cloud {
             guard stage(of: .iCloud) != .waiting, folderIdentity != nil, Self.isSameOrDescendant(folder, of: cloud.root)
             else { throw FileImportIssue.iCloudUnavailable }
         }
-        let excludedNames: Set<String> = switch destination {
-        case .appDocumentsRoot, .iCloudDocumentsRoot: Self.reservedRootFolderNames
-        default: []
-        }
         return ImportDestinationSnapshot(
             destination: destination, folder: folder, folderIdentity: folderIdentity,
-            cloud: cloud, excludedNames: excludedNames
+            cloud: cloud, excludedNames: destination.names.isEmpty ? Self.reservedRootFolderNames : []
         )
     }
 
@@ -164,7 +159,7 @@ extension WorkspaceStore {
             let unsavedNames: Set<String> = allowReuseExisting
                 ? Set(unsavedDocumentPaths().compactMap { path in
                     let name = path.name
-                    return target.destination.container == path.container ? name : nil
+                    return target.destination == path.container ? name : nil
                 })
                 : []
             do {
@@ -191,7 +186,7 @@ extension WorkspaceStore {
             guard canUseICloudImportGeneration(permit.generation), permit.isCurrent,
                   indexedICloudDocumentsURL == permit.root else { return nil }
         }
-        let path = target.destination.container.appending(item.url.lastPathComponent)
+        let path = target.destination.appending(item.url.lastPathComponent)
         guard let indexedURL = url(for: path), let identity = item.identity,
               ICloudSyncService.normalizedPathKey(for: indexedURL) == ICloudSyncService.normalizedPathKey(for: item.url),
               ImportDiskIdentity(at: indexedURL) == identity

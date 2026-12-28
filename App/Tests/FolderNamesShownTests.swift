@@ -70,7 +70,7 @@ final class FolderNamesShownTests: SwipeTestCase {
         win.requestRemoveWorkspace(at: m.root)
         check("移除", win.dialogs.all.first?.title(in: win), "从列表中移除“Docs”？")
         win.dismissFirstDialog()
-        win.requestCreateDocument(in: m.root)
+        win.requestCreate(.file, in: m.root)
         check("新建", win.dialogs.all.first?.message(in: win), "在“Docs”中创建。不填名称则使用“未命名.md”。")
         win.dismissFirstDialog()
         for (link, source, expected) in [
@@ -95,7 +95,7 @@ final class FolderNamesShownTests: SwipeTestCase {
         win.dismissFirstDialog()
         let outside = try makeFolder(m.env, "别处", ["外来.md": "# 外来\n"]).appending(path: "外来.md")
         win.toastMessage = nil
-        win.openIncomingFile(outside, pickerTarget: try m.store.importDestinationSnapshot(.folder(m.root.appending("Sub"))), isPicked: true)
+        win.openIncomingFile(outside, pickerTarget: try m.store.importDestinationSnapshot(m.root.appending("Sub")), isPicked: true)
         try await waitUntil { win.toastMessage != nil || win.pendingErrorAlert != nil }
         check("导入", win.toastMessage, "已导入到“External://Docs/Sub”，打开的是副本，原文件未修改")
 

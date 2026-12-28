@@ -446,7 +446,7 @@ final class ExternalFolderRenameTests: XCTestCase {
             let page = try await loaded("External://资料/净.md", in: window)
             try await coordinatedMove(folder, to: env.root.appending(path: "外面/资料新"))
             try await waitUntil { page.isPendingExternalMoveDetach }
-            if opensAnother { try await pick(other, in: window) } else { _ = try await store.createDocument(at: .appDocumentsRoot) }
+            if opensAnother { try await pick(other, in: window) } else { _ = try await store.createDocument(in: WorkspacePath(.local)) }
             try await waitUntil { store.url(for: "External://资料/净.md").map { self.resolved($0).contains("资料新") } == true }
             XCTAssertEqual(store.externalFolderNames, opensAnother ? ["资料", "别的"] : ["资料"])
             try await waitUntil { page.isDetached }

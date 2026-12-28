@@ -23,8 +23,8 @@ final class FolderScanTests: XCTestCase {
         for folder in [drive, other] { _ = try await store.mountExternalFolder(url: folder) }
         let stuck = try await StuckFolder(drive)
         let folder: WorkspacePath = "External://资料"
-        try await finishes("新建文稿") { _ = try await store.createDocument(at: .appDocumentsRoot, named: "新稿") }
-        try await finishes("新建文件夹") { _ = try await store.createFolder(at: .folder(folder), named: "夹") }
+        try await finishes("新建文稿") { _ = try await store.createDocument(in: WorkspacePath(.local), named: "新稿") }
+        try await finishes("新建文件夹") { _ = try await store.createFolder(in: folder, named: "夹") }
         try await finishes("改名") { _ = try await store.rename(path: "\(folder)/稿.md", to: "改名.md") }
         try await finishes("复制") { _ = try await store.duplicate(path: "\(folder)/改名.md") }
         try await finishes("拷贝") { _ = try await store.copy(paths: ["新稿.md"], toFolder: folder, conflictPolicy: .ask) }
@@ -321,7 +321,7 @@ final class FolderScanTests: XCTestCase {
     /// 用户重新选了它，前面那一笔跟着放行。标签页、收藏照常改好；另一个同名文件夹的收藏不动。
     func testFolderTakesANewNameWhileAnOperationWaits() async throws {
         let operations: [(String, @MainActor (WindowModel) -> Void, String, String)] = [
-            ("新建", { $0.createDocument(at: .folder("External://资料"), named: "新") }, "新.md", "稿.md"),
+            ("新建", { $0.createDocument(in: "External://资料", named: "新") }, "新.md", "稿.md"),
             ("改名", { $0.rename(path: "External://资料/稿.md", to: "改名.md") }, "改名.md", "改名.md"),
             ("移动", { $0.move(paths: ["External://资料/稿.md"], toFolder: "External://资料/夹") }, "夹/稿.md", "夹/稿.md"),
             ("复制", { $0.duplicate(path: "External://资料/稿.md") }, "稿副本.md", "稿.md"),
@@ -370,9 +370,9 @@ final class FolderScanTests: XCTestCase {
             let (store, window) = makeApp(env)
             for folder in [one, two] { try await pick(folder, in: window) }
             let target: WorkspacePath = isAboutTheRemovedOne ? "External://资料" : "External://资料 2"
-            window.requestCreateDocument(in: target)
+            window.requestCreate(.file, in: target)
             let creating = try XCTUnwrap(window.createItemRequest)
-            window.requestImportFiles(into: .folder(target))
+            window.requestImportFiles(into: target)
             let importing = try XCTUnwrap(window.fileImporterRequest)
             window.openMarkdownLink("链接的.md", fromDocument: "\(target)/稿.md")
             await window.linkLookup?.value

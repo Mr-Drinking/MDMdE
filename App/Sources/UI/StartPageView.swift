@@ -62,7 +62,7 @@ struct StartPageView: View {
             // 大标题和标语放在标题区，不当成一行：列表的行都照圆角卡片裁，没有底色也裁，标语第一个字的左下角会被切掉
             // 两张卡片上下各占一行（作者定，2026-12-10）：并排时窄屏上「打开文件夹…」放不下
             Section {
-                startAction("新建文稿", symbol: "square.and.pencil", tint: .blue) { model.requestCreateDocument() }
+                startAction("新建文稿", symbol: "square.and.pencil", tint: .blue) { model.requestCreate(.file) }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("斟酌")

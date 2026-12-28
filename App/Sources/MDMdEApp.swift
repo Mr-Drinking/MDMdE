@@ -152,7 +152,7 @@ private struct MDMdECommands: Commands {
             .disabled(window?.recentlyClosed.isEmpty ?? true)
 
             Button("新建文稿") {
-                window?.requestCreateDocument()
+                window?.requestCreate(.file)
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
             .disabled(window == nil)

@@ -552,22 +552,13 @@ final class WindowModel {
         fileTreeDetent != Self.collapsedFileSheetDetent
     }
 
-    var defaultToolbarDestination: CreateItemDestination {
+    var defaultToolbarDestination: WorkspacePath {
         store.toolbarDestination(for: defaultCreateLocation)
     }
 
-    var targetDestinationForNewItem: CreateItemDestination {
-        if let doc = currentDocument {
-            if let parent = doc.parent {
-                if canAddItems(in: parent) { return .folder(parent) }
-            } else if store.isRootLooseFile(doc) {
-                if doc.isInICloud {
-                    if store.isICloudContainerAvailable { return .iCloudDocumentsRoot }
-                } else {
-                    return .appDocumentsRoot
-                }
-            }
-        }
+    /// 和当前文稿放在一起：它所在的文件夹，散文件的是那一节的根目录。没有打开文稿、那里放不进去的，照默认新建位置。
+    var targetDestinationForNewItem: WorkspacePath {
+        if let doc = currentDocument, doc.parent != nil || store.isRootLooseFile(doc), canAddItems(in: doc.container) { return doc.container }
         return defaultToolbarDestination
     }
 

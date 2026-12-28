@@ -549,7 +549,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(win.selectedID, writing)
         XCTAssertEqual(win.currentDisplay, .edit, "切回去也还在写")
 
-        win.createDocument(at: .folder(folder), named: "新写的")
+        win.createDocument(in: folder, named: "新写的")
         try await waitUntil { win.currentDocument == "\(self.folder)/新写的.md" }
         XCTAssertEqual(win.currentDisplay, .edit, "新建的直接写")
         win.createDocumentAtFullPath("\(folder)/也是新写的.md")
@@ -800,14 +800,14 @@ final class WindowModelTests: XCTestCase {
     func testAttachmentFoldersAreListedLikeTheFilePanel() async throws {
         let env = try makeEnvironment()
         let (store, _, win) = try launchWithICloud(env)
-        _ = try await store.createFolder(at: .iCloudDocumentsRoot, named: folder.name)
+        _ = try await store.createFolder(in: WorkspacePath(.iCloud), named: folder.name)
         let outside = env.documents.deletingLastPathComponent().appending(path: "外面/资料", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         _ = try await store.mountExternalFolder(url: outside)
         func names() -> [[String]] { WorkspaceScope.allCases.map { win.store.settingsFolders(in: $0).map(\.name) } }
         XCTAssertEqual(names(), [[folder.name], [folder.name], ["资料"]])
 
-        for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] { _ = try await store.createDocument(at: destination, named: "散稿") }
+        for destination in [WorkspacePath(.local), WorkspacePath(.iCloud)] { _ = try await store.createDocument(in: destination, named: "散稿") }
         XCTAssertEqual(names(), [["根目录", folder.name], ["根目录", folder.name], ["资料"]])
         let listed = WorkspaceScope.allCases.flatMap(win.store.settingsFolders)
         XCTAssertEqual(
@@ -823,7 +823,7 @@ final class WindowModelTests: XCTestCase {
     /// 根文件夹改名，它那一级跟着改名；移除了，记录里的换成「附件」。
     func testAssetFolderPageFollowsItsFolder() async throws {
         let app = launch(try makeEnvironment(), primary: false), win = app.win
-        let made = try await app.store.createFolder(at: .appDocumentsRoot, named: "稿子")
+        let made = try await app.store.createFolder(in: WorkspacePath(.local), named: "稿子")
         let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(app.store.workspace(at: made)).id))
         win.presentSettings(at: .attachments)
         win.presentSettings(at: place)
@@ -1149,8 +1149,8 @@ final class WindowModelTests: XCTestCase {
     func testRestoreTakesSavedPathsAsTheyAre() async throws {
         let env = try makeEnvironment()
         let seed = launch(env, primary: false)
-        let named = try await seed.store.createFolder(at: .appDocumentsRoot, named: "斟酌（根目录）")
-        let inside = try await seed.store.createDocument(in: named, named: "甲"), loose = try await seed.store.createDocument(at: .appDocumentsRoot, named: "甲")
+        let named = try await seed.store.createFolder(in: WorkspacePath(.local), named: "斟酌（根目录）")
+        let inside = try await seed.store.createDocument(in: named, named: "甲"), loose = try await seed.store.createDocument(in: WorkspacePath(.local), named: "甲")
         XCTAssertEqual([inside, loose], ["斟酌（根目录）/甲.md", "甲.md"])
         let missing: WorkspacePath = "External://外部文稿/不在了.md"
 
@@ -1249,57 +1249,57 @@ final class WindowModelTests: XCTestCase {
         let app = try launchWithICloud(try makeEnvironment())
         let sub = try await app.store.createFolder(in: folder, named: "子")
         _ = try await app.store.createDocument(in: sub, named: "未命名")
-        _ = try await app.store.createDocument(at: .appDocumentsRoot, named: "未命名")
-        _ = try await app.store.createFolder(at: .appDocumentsRoot, named: "未命名文件夹")
-        _ = try await app.store.createFolder(at: .appDocumentsRoot, named: "未命名文件夹 2")
-        _ = try await app.store.createDocument(at: .iCloudDocumentsRoot, named: "未命名")
-        _ = try await app.store.createDocument(at: .iCloudDocumentsRoot, named: "未命名 2")
+        _ = try await app.store.createDocument(in: WorkspacePath(.local), named: "未命名")
+        _ = try await app.store.createFolder(in: WorkspacePath(.local), named: "未命名文件夹")
+        _ = try await app.store.createFolder(in: WorkspacePath(.local), named: "未命名文件夹 2")
+        _ = try await app.store.createDocument(in: WorkspacePath(.iCloud), named: "未命名")
+        _ = try await app.store.createDocument(in: WorkspacePath(.iCloud), named: "未命名 2")
 
         // 文件面板「＋」：默认新建位置是本机，「斟酌笔记」在，就建在它下面；提示长按
         app.win.requestCreateFromFileTreeToolbar(.file)
-        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder.name), named: "未命名.md", hint: true)
+        try assertCreatePrompt(in: app.win, .file, at: folder, named: "未命名.md", hint: true)
         app.win.requestCreateFromFileTreeToolbar(.folder)
-        try assertCreatePrompt(in: app.win, .folder, at: .builtIn(folder.name), named: "未命名文件夹", hint: true)
+        try assertCreatePrompt(in: app.win, .folder, at: folder, named: "未命名文件夹", hint: true)
 
         // 「本地工作区」分区空着时的入口：本机根目录
-        app.win.requestCreateInLocalWorkspaceRoot(.file)
-        try assertCreatePrompt(in: app.win, .file, at: .appDocumentsRoot, named: "未命名 2.md", hint: false)
-        app.win.requestCreateInLocalWorkspaceRoot(.folder)
-        try assertCreatePrompt(in: app.win, .folder, at: .appDocumentsRoot, named: "未命名文件夹 3", hint: false)
+        app.win.requestCreate(.file, in: WorkspacePath(.local))
+        try assertCreatePrompt(in: app.win, .file, at: WorkspacePath(.local), named: "未命名 2.md", hint: false)
+        app.win.requestCreate(.folder, in: WorkspacePath(.local))
+        try assertCreatePrompt(in: app.win, .folder, at: WorkspacePath(.local), named: "未命名文件夹 3", hint: false)
 
         // 「iCloud工作区」分区空着时的入口：iCloud 根目录
-        app.win.requestCreateInICloud(.file)
-        try assertCreatePrompt(in: app.win, .file, at: .iCloudDocumentsRoot, named: "未命名 3.md", hint: false)
-        app.win.requestCreateInICloud(.folder)
-        try assertCreatePrompt(in: app.win, .folder, at: .iCloudDocumentsRoot, named: "未命名文件夹", hint: false)
+        app.win.requestCreate(.file, in: WorkspacePath(.iCloud))
+        try assertCreatePrompt(in: app.win, .file, at: WorkspacePath(.iCloud), named: "未命名 3.md", hint: false)
+        app.win.requestCreate(.folder, in: WorkspacePath(.iCloud))
+        try assertCreatePrompt(in: app.win, .folder, at: WorkspacePath(.iCloud), named: "未命名文件夹", hint: false)
 
         // 长按菜单「在此处…」：建在那个文件夹里
-        app.win.requestCreateDocument(in: sub)
-        try assertCreatePrompt(in: app.win, .file, at: .folder(sub), named: "未命名 2.md", hint: false)
-        app.win.requestCreateFolder(in: sub)
-        try assertCreatePrompt(in: app.win, .folder, at: .folder(sub), named: "未命名文件夹", hint: false)
+        app.win.requestCreate(.file, in: sub)
+        try assertCreatePrompt(in: app.win, .file, at: sub, named: "未命名 2.md", hint: false)
+        app.win.requestCreate(.folder, in: sub)
+        try assertCreatePrompt(in: app.win, .folder, at: sub, named: "未命名文件夹", hint: false)
 
         // 没说建在哪：建在当前文稿所在的文件夹
         let doc = try await app.store.createDocument(in: sub, named: "甲")
         app.win.openFile(doc)
         try await waitUntil { app.win.currentDocument == doc }
-        app.win.requestCreateDocument()
-        try assertCreatePrompt(in: app.win, .file, at: .folder(sub), named: "未命名 2.md", hint: false)
-        app.win.requestCreateFolder()
-        try assertCreatePrompt(in: app.win, .folder, at: .folder(sub), named: "未命名文件夹", hint: false)
+        app.win.requestCreate(.file)
+        try assertCreatePrompt(in: app.win, .file, at: sub, named: "未命名 2.md", hint: false)
+        app.win.requestCreate(.folder)
+        try assertCreatePrompt(in: app.win, .folder, at: sub, named: "未命名文件夹", hint: false)
     }
 
     /// iCloud 用不了的时候，「iCloud工作区」分区的入口不弹命名框；文件面板「＋」就算默认新建位置选的是 iCloud，也回落到本机。
     func testICloudCreatePromptNeedsAnAvailableContainer() async throws {
         let app = launch(try makeEnvironment(), primary: false)
         XCTAssertFalse(app.store.isICloudContainerAvailable)
-        app.win.requestCreateInICloud(.file)
-        app.win.requestCreateInICloud(.folder)
+        app.win.requestCreate(.file, in: WorkspacePath(.iCloud))
+        app.win.requestCreate(.folder, in: WorkspacePath(.iCloud))
         XCTAssertNil(app.win.createItemRequest)
 
         app.win.defaultCreateLocation = .iCloud
         app.win.requestCreateFromFileTreeToolbar(.file)
-        try assertCreatePrompt(in: app.win, .file, at: .builtIn(folder.name), named: "未命名.md", hint: true)
+        try assertCreatePrompt(in: app.win, .file, at: folder, named: "未命名.md", hint: true)
     }
 
     // MARK: - 挪到本机或 iCloud 根目录
@@ -1368,7 +1368,7 @@ final class WindowModelTests: XCTestCase {
         // 挪回本机根目录，同样挪了一半
         app.win.pendingErrorAlert = nil
         app.win.setLocationSectionExpanded(.iCloud, false)
-        let docC = try await app.store.createDocument(at: .iCloudDocumentsRoot, named: "丙")
+        let docC = try await app.store.createDocument(in: WorkspacePath(.iCloud), named: "丙")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: docC)))
         app.win.moveToLocalRoot(paths: [docInICloud, docC])
         try await waitUntil { app.win.pendingErrorAlert != nil }
@@ -1505,7 +1505,7 @@ final class WindowModelTests: XCTestCase {
     private func assertCreatePrompt(
         in win: WindowModel,
         _ kind: CreateItemKind,
-        at destination: CreateItemDestination,
+        at destination: WorkspacePath,
         named name: String,
         hint: Bool,
         file: StaticString = #filePath,

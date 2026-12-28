@@ -283,7 +283,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
             } isDone: { exists($0, "稿.md") && exists($0, "副本.md") },
             Operation(name: "导入") { area in
                 let target = ImportDestinationSnapshot(
-                    destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area), cloud: nil, excludedNames: []
+                    destination: "夹", folder: area, folderIdentity: ImportDiskIdentity(at: area), cloud: nil, excludedNames: []
                 )
                 _ = try await WorkspaceStore.coordinatedImportCopy(
                     from: source, sourceCloud: nil, named: "外来.md", isDirectory: false, into: target,
@@ -391,7 +391,7 @@ extension FileCoordinationIntegrationTests {
             func run() async throws -> Task<ImportedDiskItem, any Error> {
                 let sourceCloud = change == .sourceAccount ? try permit(outside) : nil
                 let target = ImportDestinationSnapshot(
-                    destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area),
+                    destination: "夹", folder: area, folderIdentity: ImportDiskIdentity(at: area),
                     cloud: change == .targetAccount ? try permit(area) : nil, excludedNames: []
                 )
                 let inbox = change == .inbox ? try await WorkspaceStore.readInboxDelivery(at: source) : nil
@@ -482,7 +482,7 @@ extension FileCoordinationIntegrationTests {
             account: nil, fence: fence, generation: fence.generation, root: area, rootIdentity: try XCTUnwrap(ImportDiskIdentity(at: area))
         )
         let target = ImportDestinationSnapshot(
-            destination: .folder("夹"), folder: area, folderIdentity: ImportDiskIdentity(at: area), cloud: permit, excludedNames: []
+            destination: "夹", folder: area, folderIdentity: ImportDiskIdentity(at: area), cloud: permit, excludedNames: []
         )
         let delivery = try await WorkspaceStore.readInboxDelivery(at: source)
         let item = try await WorkspaceStore.coordinatedImportCopy(

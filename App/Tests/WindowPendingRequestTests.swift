@@ -346,7 +346,7 @@ final class WindowPendingRequestTests: XCTestCase {
         XCTAssertEqual(win.lastOpenedFolder, WorkspaceStore.defaultWorkspacePath)
 
         // 新建到某个文件夹里、找不到的链接：不动。回答的时候按当时的文件列表去找，文件夹没了就报错
-        let create = CreateItemRequest(kind: .file, destination: .folder(old), defaultName: "未命名.md")
+        let create = CreateItemRequest(kind: .file, destination: old, defaultName: "未命名.md")
         let missing = PendingMissingLink(rawLink: "文稿.md", suggestedPath: inside)
         win.createItemRequest = create
         win.pendingMissingLocalLink = missing
@@ -363,7 +363,7 @@ final class WindowPendingRequestTests: XCTestCase {
         let sub = try await store.createFolder(in: folder, named: "子文件夹")
         _ = try await store.createDocument(in: sub, named: "文稿")
         let subURL = try XCTUnwrap(store.url(for: sub))
-        win.requestCreateDocument(in: sub)
+        win.requestCreate(.file, in: sub)
         let create = try XCTUnwrap(win.createItemRequest)
 
         app.second.pendingDeleteRequest = app.second.makeDeleteRequest([sub], permanently: true)
@@ -381,8 +381,8 @@ final class WindowPendingRequestTests: XCTestCase {
     func testTurningOffICloudDriveClosesRequestsAboutCloudItems() async throws {
         let app = try await makeICloudApp()
         let (store, shared, win) = (app.store, app.shared, app.win)
-        let cloudDoc = try await store.createDocument(at: .iCloudBuiltIn(WorkspaceStore.defaultWorkspaceName), named: "云端")
-        let localDoc = try await store.createDocument(at: .appDocumentsRoot, named: "本机")
+        let cloudDoc = try await store.createDocument(in: WorkspaceStore.iCloudDefaultWorkspacePath, named: "云端")
+        let localDoc = try await store.createDocument(in: WorkspacePath(.local), named: "本机")
         XCTAssertTrue(cloudDoc.isInICloud)
         XCTAssertFalse(localDoc.isInICloud)
 

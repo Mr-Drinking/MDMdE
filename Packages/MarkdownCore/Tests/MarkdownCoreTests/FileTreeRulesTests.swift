@@ -7,17 +7,6 @@ import XCTest
 
 final class FileTreeRulesTests: XCTestCase {
 
-    func testImportedPathUsesActualNameAndPreservesDestinationScope() {
-        let name = "稿 2.md"
-        XCTAssertEqual(CreateItemDestination.appDocumentsRoot.container.appending(name), "稿 2.md")
-        XCTAssertEqual(CreateItemDestination.iCloudDocumentsRoot.container.appending(name), "iCloud://稿 2.md")
-        XCTAssertEqual(CreateItemDestination.builtIn("斟酌笔记").container.appending(name), "斟酌笔记/稿 2.md")
-        XCTAssertEqual(CreateItemDestination.iCloudBuiltIn("斟酌笔记").container.appending(name), "iCloud://斟酌笔记/稿 2.md")
-        for folder: WorkspacePath in ["项目/草稿", "External://项目/草稿", "iCloud://项目/草稿"] {
-            XCTAssertEqual(CreateItemDestination.folder(folder).container.appending(name), "\(folder)/稿 2.md")
-        }
-    }
-
     // MARK: 行分隔线按较浅层级对齐
 
     func testSeparatorAlignsToShallowerAdjacentDepthAcrossNestedFolders() {
@@ -146,7 +135,7 @@ final class FileTreeRulesTests: XCTestCase {
 
     func testPromptMessageIncludesLongPressHintOnlyWhenRequested() {
         let withHint = FileTreeCreateRules.promptMessage(
-            destination: .folder("斟酌笔记"),
+            destination: "斟酌笔记",
             defaultName: "未命名.md",
             showsLongPressHint: true
         )
@@ -158,7 +147,7 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertTrue(withHint.contains("“在此处…”"))
 
         let rootWithHint = FileTreeCreateRules.promptMessage(
-            destination: .appDocumentsRoot,
+            destination: WorkspacePath(.local),
             defaultName: "未命名文件夹",
             showsLongPressHint: true
         )
@@ -169,12 +158,28 @@ final class FileTreeRulesTests: XCTestCase {
         XCTAssertTrue(rootWithHint.contains("“在此处…”"))
 
         let contextMenuNoHint = FileTreeCreateRules.promptMessage(
-            destination: .folder("斟酌笔记/子目录"),
+            destination: "斟酌笔记/子目录",
             defaultName: "未命名.md",
             showsLongPressHint: false
         )
         XCTAssertTrue(contextMenuNoHint.contains("在“子目录”中创建"))
         XCTAssertFalse(contextMenuNoHint.contains("在此处…"))
+    }
+
+    /// 命名框里说清楚建在哪：两边的根目录、iCloud 里和本地同名的根文件夹要分得出来，再往里的只说文件夹名。
+    func testPromptMessageNamesEveryPlace() {
+        let places: [(WorkspacePath, String)] = [
+            (WorkspacePath(.local), "在根目录中创建"), (WorkspacePath(.iCloud), "在iCloud根目录中创建"),
+            ("斟酌笔记", "在“斟酌笔记”中创建"), ("iCloud://斟酌笔记", "在iCloud的“斟酌笔记”中创建"),
+            ("iCloud://iCloud笔记", "在“iCloud笔记”中创建"), ("iCloud://斟酌笔记/夹", "在“夹”中创建"),
+            ("项目/夹", "在“夹”中创建"), ("External://资料", "在“资料”中创建"), ("External://资料/夹", "在“夹”中创建"),
+        ]
+        for (destination, place) in places {
+            XCTAssertEqual(
+                FileTreeCreateRules.promptMessage(destination: destination, defaultName: "未命名.md", showsLongPressHint: false),
+                "\(place)。不填名称则使用“未命名.md”。"
+            )
+        }
     }
 
     // MARK: 文件名里的格式字符与控制符（修复重构计划 1D）

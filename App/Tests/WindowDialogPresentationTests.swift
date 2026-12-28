@@ -332,7 +332,7 @@ final class WindowDialogPresentationTests: XCTestCase {
     /// 弹窗里正打着名字，慢的操作做完了要收主界面的键盘：弹窗的键盘不动。
     func testDismissingTheKeyboardLeavesTheDialogAlone() async throws {
         try await launch()
-        model.requestCreateDocument()
+        model.requestCreate(.file)
         let alert = try await expect("新建文稿")
         let field = try XCTUnwrap((alert as? UIAlertController)?.textFields?.first)
         try await waitUntil("光标在输入框里") { field.isFirstResponder }
@@ -473,7 +473,7 @@ final class WindowDialogPresentationTests: XCTestCase {
         try await launch()
         let outside = root.appending(path: "外来.md")
         try Data("外面的字\n".utf8).write(to: outside)
-        model.requestImportFiles(into: .folder("笔记"))
+        model.requestImportFiles(into: "笔记")
         let shown = try await expect(UIDocumentPickerViewController.self)
         let picker = try XCTUnwrap(shown as? UIDocumentPickerViewController)
         XCTAssertTrue(picker.allowsMultipleSelection)

@@ -344,14 +344,6 @@ final class WorkspaceStore {
     /// 挂过哪些外部文件夹全知道。不是的话，不在列表里的不能说是移除了。
     var knowsEveryExternalFolder: Bool { unreadableFolderTableCount == 0 }
 
-    func indexPart(of destination: CreateItemDestination) -> IndexPart {
-        switch destination {
-        case .appDocumentsRoot, .builtIn: .local
-        case .iCloudDocumentsRoot, .iCloudBuiltIn: .iCloud
-        case .folder(let folder): indexPart(of: folder)
-        }
-    }
-
     /// 磁盘上的这个文件可能在哪几份里。
     func indexParts(containing file: URL) async -> Set<IndexPart> {
         if Self.isSameOrDescendant(file, of: documentsDirectoryURL) { return [.local] }

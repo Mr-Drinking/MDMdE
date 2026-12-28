@@ -18,11 +18,11 @@ final class FileActivityTests: XCTestCase {
             let isDone: (Env) -> Bool
         }
         let cases: [Case] = [
-            Case(name: "新建文稿", kind: .create, row: "甲夹", start: { $0.createDocument(at: .folder("甲夹"), named: "新") }) { $0.has("甲夹/新.md") },
-            Case(name: "新建文件夹", kind: .create, row: "甲夹", start: { $0.createFolder(at: .folder("甲夹"), named: "新夹") }) { $0.has("甲夹/新夹") },
+            Case(name: "新建文稿", kind: .create, row: "甲夹", start: { $0.createDocument(in: "甲夹", named: "新") }) { $0.has("甲夹/新.md") },
+            Case(name: "新建文件夹", kind: .create, row: "甲夹", start: { $0.createFolder(in: "甲夹", named: "新夹") }) { $0.has("甲夹/新夹") },
             Case(name: "地址栏里新建", kind: .create, row: "甲夹", start: { $0.createDocumentAtFullPath("甲夹/里面/新.md") }) { $0.has("甲夹/里面/新.md") },
             Case(name: "导入", kind: .importing, row: "甲夹", start: { window in
-                guard let target = try? window.store.importDestinationSnapshot(.folder("甲夹")) else { return XCTFail("定不下目标") }
+                guard let target = try? window.store.importDestinationSnapshot("甲夹") else { return XCTFail("定不下目标") }
                 window.handlePicked([window.store.documentsDirectoryURL.appending(path: "../外来.md")], for: .importFiles(into: target))
             }) { $0.has("甲夹/外来.md") },
             Case(name: "粘贴", kind: .paste, row: "甲夹", start: {
@@ -96,7 +96,7 @@ final class FileActivityTests: XCTestCase {
             return url
         }
         let release = await occupy(sources[1])
-        let target = try env.store.importDestinationSnapshot(.folder("甲夹"))
+        let target = try env.store.importDestinationSnapshot("甲夹")
         env.window.handlePicked(sources, for: .importFiles(into: target))
         try await waitUntil { env.has("甲夹/一.md") && env.window.fileActivities(on: "甲夹").first?.canCancel == true }
         env.window.shared.fileActivities.cancel(try XCTUnwrap(env.window.fileActivities(on: "甲夹").first))
@@ -187,7 +187,7 @@ final class FileActivityTests: XCTestCase {
         let env = try makeEnv()
         let lock = try await holdCopyDirectory(env.documents.appending(path: "甲夹"))
         var seen: [FileActivity.Kind] = []
-        env.window.createDocument(at: .folder("甲夹"), named: "新")
+        env.window.createDocument(in: "甲夹", named: "新")
         env.window.duplicate(path: "甲夹/稿.md")
         for step in 0..<40 {
             if step == 12 { lock.signal() }
@@ -204,9 +204,9 @@ final class FileActivityTests: XCTestCase {
         let other = WindowModel(shared: env.window.shared, isPrimaryWindow: false)
         let lock = try await holdCopyDirectory(env.documents)
         env.window.duplicate(path: "甲夹/稿.md")
-        env.window.createDocument(at: .appDocumentsRoot, named: "散稿")
+        env.window.createDocument(in: WorkspacePath(.local), named: "散稿")
         try await waitUntil { other.fileActivities(on: "甲夹/稿.md").first?.canCancel == true && env.window.shared.fileActivities.slow.count == 2 }
-        XCTAssertTrue(env.window.shared.fileActivities.slow.contains { $0.kind == .create && $0.rows == [.section(.local)] })
+        XCTAssertTrue(env.window.shared.fileActivities.slow.contains { $0.kind == .create && $0.rows == [WorkspacePath(.local)] })
         XCTAssertTrue(other.fileActivities(on: "甲夹").isEmpty, "只转它自己那一行")
         for activity in env.window.shared.fileActivities.slow { other.shared.fileActivities.cancel(activity) }
         XCTAssertTrue(env.window.fileActivities(on: "甲夹/稿.md").isEmpty)

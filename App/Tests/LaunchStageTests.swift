@@ -203,7 +203,7 @@ final class LaunchStageTests: XCTestCase {
         XCTAssertEqual(app.shared.recent.count, 3)
 
         app.shared.defaultCreateLocation = .iCloud
-        XCTAssertEqual(app.window.defaultToolbarDestination, .builtIn("斟酌笔记"), "iCloud里有没有「斟酌笔记」还不知道，不能建在它的根目录")
+        XCTAssertEqual(app.window.defaultToolbarDestination, WorkspaceStore.defaultWorkspacePath, "iCloud里有没有「斟酌笔记」还不知道，不能建在它的根目录")
         app.window.openFile("斟酌笔记/本机.md", inNewTab: true)
         let local = try XCTUnwrap(app.window.documentSession(for: "斟酌笔记/本机.md"))
         try await waitUntil { local.isLoaded }
@@ -238,7 +238,7 @@ final class LaunchStageTests: XCTestCase {
             try await waitUntil(timeout: 2) { app.window.toastMessage != nil }
             XCTAssertEqual(app.window.toastMessage, "正在连接iCloud，请稍候…")
         }
-        app.window.requestCreateInICloud(.file)
+        app.window.requestCreate(.file, in: WorkspacePath(.iCloud))
         XCTAssertTrue(app.window.dialogs.all.isEmpty)
         stuck.release()
     }

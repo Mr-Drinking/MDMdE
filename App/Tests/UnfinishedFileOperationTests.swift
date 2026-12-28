@@ -30,7 +30,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
                 switch name {
                 case "复制": _ = try await env.store.duplicate(path: "甲夹/资料")
                 case "粘贴": _ = try await env.store.copy(paths: ["甲夹/资料"], toFolder: "乙夹", conflictPolicy: .ask)
-                default: _ = try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot(.folder("乙夹")))
+                default: _ = try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot("乙夹"))
                 }
             }
             let failed = await Task { @MainActor in try await run() }.result
@@ -98,7 +98,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
         let permit = ICloudImportPermit(account: account, fence: fence, generation: fence.generation, root: folder, rootIdentity: identity)
         let item = try await WorkspaceStore.coordinatedImportCopy(
             from: source, sourceCloud: nil, named: "外来.md", isDirectory: false,
-            into: ImportDestinationSnapshot(destination: .folder("乙夹"), folder: folder, folderIdentity: identity, cloud: permit, excludedNames: []),
+            into: ImportDestinationSnapshot(destination: "乙夹", folder: folder, folderIdentity: identity, cloud: permit, excludedNames: []),
             inbox: nil
         )
         XCTAssertEqual(item.url.lastPathComponent, "外来 2.md")
@@ -117,7 +117,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: source.path)
         let delivery = try await WorkspaceStore.readInboxDelivery(at: source)
         let target = ImportDestinationSnapshot(
-            destination: .folder("乙夹"), folder: folder, folderIdentity: ImportDiskIdentity(at: folder), cloud: nil, excludedNames: []
+            destination: "乙夹", folder: folder, folderIdentity: ImportDiskIdentity(at: folder), cloud: nil, excludedNames: []
         )
         let before = try entries(folder)
         let lock = try await holdCopyDirectory(folder)
@@ -151,7 +151,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
         let source = env.root.appending(path: "云盘夹", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("占位".utf8).write(to: source.appending(path: ".一.md.icloud"))
-        _ = try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot(.folder("乙夹")))
+        _ = try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot("乙夹"))
         XCTAssertEqual(try entries(env.documents.appending(path: "乙夹/云盘夹")), ["一.md", "二.md"])
         XCTAssertEqual(text(env.documents.appending(path: "乙夹/云盘夹/二.md")), "正文")
     }
@@ -188,7 +188,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         try Data("占位".utf8).write(to: source.appending(path: ".一.md.icloud"))
         let before = try entries(env.documents.appending(path: "乙夹"))
-        let result = await Task { @MainActor in try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot(.folder("乙夹"))) }.result
+        let result = await Task { @MainActor in try await env.store.importItems(from: [source], into: env.store.importDestinationSnapshot("乙夹")) }.result
         XCTAssertThrowsError(try result.get()) {
             guard case .timedOut("一.md")? = $0 as? ICloudDownloadError else { return XCTFail("\($0)") }
         }
@@ -241,8 +241,8 @@ final class UnfinishedFileOperationTests: XCTestCase {
     /// 等文件协调的时候 iCloud 冻结了：什么都没改，提示说清是 iCloud 的缘故，和别的时候冻结说的一样。
     func testFreezeWhileWaitingIsExplained() async throws {
         let actions: [(String, @MainActor (WindowModel) -> Void)] = [
-            ("新建", { $0.createDocument(at: .folder("iCloud://云夹"), named: "新") }),
-            ("新建文件夹", { $0.createFolder(at: .folder("iCloud://云夹"), named: "新夹") }),
+            ("新建", { $0.createDocument(in: "iCloud://云夹", named: "新") }),
+            ("新建文件夹", { $0.createFolder(in: "iCloud://云夹", named: "新夹") }),
             ("改名", { $0.rename(path: "iCloud://云夹/云稿.md", to: "改.md") }),
             ("复制", { $0.duplicate(path: "iCloud://云夹/云稿.md") }),
             ("移动", { $0.move(paths: ["甲夹/稿.md"], toFolder: "iCloud://云夹") }),

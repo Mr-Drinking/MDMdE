@@ -39,8 +39,8 @@ final class MainThreadTests: XCTestCase {
     /// 文件夹正被别的程序挪走，索引还没跟上。从界面上发起新建、改名、复制、移动，都不停住主线程。
     func testOperationsOnAFolderBeingMovedAwayDoNotStopTheMainThread() async throws {
         let entries: [(String, @MainActor (Environment) -> Void)] = [
-            ("长按「新建文稿」", { $0.window.requestCreateDocument(in: "斟酌笔记/夹") }),
-            ("长按「新建文件夹」", { $0.window.requestCreateFolder(in: "斟酌笔记/夹") }),
+            ("长按「新建文稿」", { $0.window.requestCreate(.file, in: "斟酌笔记/夹") }),
+            ("长按「新建文件夹」", { $0.window.requestCreate(.folder, in: "斟酌笔记/夹") }),
             ("地址栏输入新路径", { $0.window.createDocumentAtFullPath("斟酌笔记/夹/新.md") }),
             ("重新命名", { $0.window.rename(path: "斟酌笔记/夹/里面.md", to: "改名.md") }),
             ("复制", { $0.window.duplicate(path: "斟酌笔记/夹/里面.md") }),
@@ -61,20 +61,20 @@ final class MainThreadTests: XCTestCase {
     func testSuggestedNamesAvoidWhatIsListed() async throws {
         let env = try makeEnvironment(cloud: true)
         let store = env.store
-        for destination in [CreateItemDestination.folder("斟酌笔记/夹"), .appDocumentsRoot, .iCloudDocumentsRoot, .builtIn("斟酌笔记")] {
-            XCTAssertEqual(store.suggestedNewDocumentName(at: destination), "未命名.md")
-            XCTAssertEqual(store.suggestedNewFolderName(at: destination), "未命名文件夹")
+        for destination: WorkspacePath in ["斟酌笔记/夹", WorkspacePath(.local), WorkspacePath(.iCloud), "斟酌笔记"] {
+            XCTAssertEqual(store.suggestedNewDocumentName(in: destination), "未命名.md")
+            XCTAssertEqual(store.suggestedNewFolderName(in: destination), "未命名文件夹")
             for expected in ["未命名.md", "未命名 2.md"] {
-                XCTAssertEqual(store.suggestedNewDocumentName(at: destination), expected)
-                _ = try await store.createDocument(at: destination, named: expected)
+                XCTAssertEqual(store.suggestedNewDocumentName(in: destination), expected)
+                _ = try await store.createDocument(in: destination, named: expected)
             }
-            _ = try await store.createFolder(at: destination, named: "未命名文件夹")
-            XCTAssertEqual(store.suggestedNewDocumentName(at: destination), "未命名 3.md")
-            XCTAssertEqual(store.suggestedNewFolderName(at: destination), "未命名文件夹 2")
+            _ = try await store.createFolder(in: destination, named: "未命名文件夹")
+            XCTAssertEqual(store.suggestedNewDocumentName(in: destination), "未命名 3.md")
+            XCTAssertEqual(store.suggestedNewFolderName(in: destination), "未命名文件夹 2")
         }
         // 没起名字的，看磁盘：索引还没跟上的也不重
         try Data().write(to: env.store.documentsDirectoryURL.appending(path: "斟酌笔记/夹/未命名 3.md"))
-        let created = try await store.createDocument(at: .folder("斟酌笔记/夹"))
+        let created = try await store.createDocument(in: "斟酌笔记/夹")
         XCTAssertEqual(created, "斟酌笔记/夹/未命名 4.md")
     }
 

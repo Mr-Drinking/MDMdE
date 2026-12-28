@@ -936,7 +936,7 @@ extension ICloudUnsavedChangesTests {
 
         // 冻结态普通云端文件操作依然不可用
         do {
-            _ = try await store.createDocument(at: .iCloudDocumentsRoot, named: "冻结禁止新建")
+            _ = try await store.createDocument(in: WorkspacePath(.iCloud), named: "冻结禁止新建")
             XCTFail("冻结期间普通云端文件操作必须仍不可用")
         } catch {}
 

@@ -630,7 +630,7 @@ final class ICloudFreezeIntegrationTests: XCTestCase {
         XCTAssertNil(win.currentDocument)
         XCTAssertEqual(win.toastMessage, "iCloud不可用，无法打开“甲.md”")
         do {
-            _ = try await store.createDocument(at: .iCloudDocumentsRoot, named: "新稿")
+            _ = try await store.createDocument(in: WorkspacePath(.iCloud), named: "新稿")
             XCTFail("冻结期间不得在 iCloud 新建文稿")
         } catch {}
 
@@ -984,7 +984,7 @@ extension ICloudFreezeIntegrationTests {
         var started = false
         let work = Task { () -> WorkspacePath? in
             started = true
-            return try? await d.store.createDocument(at: .iCloudDocumentsRoot, named: "等待协调")
+            return try? await d.store.createDocument(in: WorkspacePath(.iCloud), named: "等待协调")
         }
         try await waitUntil { started }
         XCTAssertFalse(FileManager.default.fileExists(atPath: dst.path))
@@ -1041,7 +1041,7 @@ extension ICloudFreezeIntegrationTests {
     func testR11AuditPendingImportAcrossSwitch() async throws {
         let d = try await auditDevice()
         let second = WindowModel(shared: d.shared, isPrimaryWindow: false)
-        d.win.requestImportFiles(into: .iCloudDocumentsRoot)
+        d.win.requestImportFiles(into: WorkspacePath(.iCloud))
         let request = try XCTUnwrap(d.win.fileImporterRequest)
         let src = d.env.root.appending(path: "只给账号甲.md")
         try Data("账号甲的资料".utf8).write(to: src)
@@ -1176,7 +1176,7 @@ extension ICloudFreezeIntegrationTests {
         let d = try await auditDevice()
         let second = WindowModel(shared: d.shared, isPrimaryWindow: false)
         d.shared.defaultCreateLocation = .iCloud
-        XCTAssertEqual(d.win.defaultToolbarDestination, .iCloudDocumentsRoot)
+        XCTAssertEqual(d.win.defaultToolbarDestination, WorkspacePath(.iCloud))
         d.win.requestImportDocument()
         let request = try XCTUnwrap(d.win.fileImporterRequest)
         let src = d.env.root.appending(path: "仅限甲账号.md")
@@ -1194,7 +1194,7 @@ extension ICloudFreezeIntegrationTests {
         let src = d.env.root.appending(path: "甲的资料.md")
         try Data("还是甲的私稿".utf8).write(to: src)
         let dst = d.env.docsA.appending(path: src.lastPathComponent)
-        d.win.requestImportFiles(into: .iCloudDocumentsRoot)
+        d.win.requestImportFiles(into: WorkspacePath(.iCloud))
         let request = try XCTUnwrap(d.win.fileImporterRequest)
         // 模拟换号后容器路径和根目录标识均未变、通知还在路上，真实标识已变化。
         d.token.value = Data("account-B".utf8)
@@ -1678,16 +1678,15 @@ extension ICloudFreezeIntegrationTests {
     func testFreezingWithdrawsOnlyQuestionsThatWriteToICloud() async throws {
         let d = try await auditDevice(), other = WindowModel(shared: d.shared, isPrimaryWindow: false)
         let local = try await d.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "甲")
-        func ask(_ win: WindowModel, about path: WorkspacePath, in folder: CreateItemDestination) {
-            let place = folder.container
+        func ask(_ win: WindowModel, about path: WorkspacePath, in folder: WorkspacePath) {
             win.requestRename(path)
             win.requestDelete([path])
-            if case .folder(let folder) = folder { win.requestCreateDocument(in: folder) } else { win.requestCreateInICloud(.file) }
+            win.requestCreate(.file, in: folder)
             win.requestImportFiles(into: folder)
-            win.ask(.missingLink(PendingMissingLink(rawLink: "没有.md", suggestedPath: place.appending("没有.md"))))
+            win.ask(.missingLink(PendingMissingLink(rawLink: "没有.md", suggestedPath: folder.appending("没有.md"))))
             win.ask(.moveConflict(PendingMoveConflict(
                 conflict: MoveConflict(
-                    sourcePath: place.appending("源.md"), destinationFolder: place.appending("目标"), existingPath: place.appending("目标").appending("源.md")
+                    sourcePath: folder.appending("源.md"), destinationFolder: folder.appending("目标"), existingPath: folder.appending("目标").appending("源.md")
                 ), remainingPaths: []
             )))
         }
@@ -1696,8 +1695,8 @@ extension ICloudFreezeIntegrationTests {
         session.hasExternalConflict = true
         d.win.closeTab(d.win.selectedID)
         try await waitUntil { d.win.pendingUnsavedClose != nil && !d.win.isSavingBeforeClose }
-        ask(d.win, about: "iCloud://甲.md", in: .iCloudDocumentsRoot)
-        ask(other, about: local, in: .folder(WorkspaceStore.defaultWorkspacePath))
+        ask(d.win, about: "iCloud://甲.md", in: WorkspacePath(.iCloud))
+        ask(other, about: local, in: WorkspaceStore.defaultWorkspacePath)
         XCTAssertEqual(d.win.dialogs.all.count, 7)
         XCTAssertEqual(other.dialogs.all.count, 6)
         // 发出换号信号的这一拍就要撤下，等一等的话别的核对也会撤，看不出是不是冻结时撤的
@@ -1839,8 +1838,8 @@ extension ICloudFreezeIntegrationTests {
 
     private var cloudOperations: [CloudOperation] {
         [
-            ("新建文稿", { _ = try await $0.store.createDocument(at: .iCloudDocumentsRoot, named: "新") }),
-            ("新建文件夹", { _ = try await $0.store.createFolder(at: .iCloudDocumentsRoot, named: "新夹") }),
+            ("新建文稿", { _ = try await $0.store.createDocument(in: WorkspacePath(.iCloud), named: "新") }),
+            ("新建文件夹", { _ = try await $0.store.createFolder(in: WorkspacePath(.iCloud), named: "新夹") }),
             ("按链接新建", { _ = try await $0.store.createDocumentAtFullLogicalPath("iCloud://夹/新.md") }),
             ("按链接新建（带文件夹）", { _ = try await $0.store.createDocumentAtFullLogicalPath("iCloud://夹/新夹/新.md") }),
             ("改名", { _ = try await $0.store.rename(path: "iCloud://甲.md", to: "改.md") }),
@@ -1853,7 +1852,7 @@ extension ICloudFreezeIntegrationTests {
             ("导入", { d in
                 let source = d.env.root.appending(path: "外来.md")
                 try Data("外来".utf8).write(to: source)
-                _ = try await d.store.importItems(from: [source], into: d.store.importDestinationSnapshot(.iCloudDocumentsRoot))
+                _ = try await d.store.importItems(from: [source], into: d.store.importDestinationSnapshot(WorkspacePath(.iCloud)))
             }),
             ("永久删除", { _ = try await $0.store.trashOrDelete(paths: ["iCloud://甲.md"], permanently: true) }),
             ("新建“斟酌笔记”", { d in

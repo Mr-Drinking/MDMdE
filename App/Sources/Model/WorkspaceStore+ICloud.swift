@@ -168,15 +168,6 @@ extension WorkspaceStore {
         isICloudFrozen && logicalPath.isInICloud
     }
 
-    /// 判断新建或导入目的地是否指向专属 iCloud 容器。
-    func isICloudDestination(_ destination: CreateItemDestination) -> Bool {
-        switch destination {
-        case .iCloudDocumentsRoot, .iCloudBuiltIn: true
-        case .folder(let path): path.isInICloud
-        case .appDocumentsRoot, .builtIn: false
-        }
-    }
-
     /// 重载冻结的 iCloud 会话时，在已恢复的容器目录里看这一篇的真实文件状态：
     /// 区分已就位、确认缺失、占位符下载失败/暂不可读与代次过期，下载经 `inFlightDownloads` 随代次取消。
     func resolveReloadTarget(

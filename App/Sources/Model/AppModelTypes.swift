@@ -181,16 +181,15 @@ enum CreateItemKind: Equatable, Sendable {
 struct CreateItemRequest: Identifiable, Equatable {
     let id = UUID()
     let kind: CreateItemKind
-    let destination: CreateItemDestination
+    /// 建在哪个文件夹里，或者哪一节的根目录里。
+    let destination: WorkspacePath
     let defaultName: String
     /// 由文件面板「＋」触发时在命名弹窗里提示长按文件夹可用「在此处…」。
     var showsLongPressHint: Bool = false
     /// 指向 iCloud 目录时在发起命名框时绑定的云端许可，冻结或换号后作废，不能重签给新账号。
     var cloudPermit: ICloudImportPermit? = nil
 
-    var targetsICloud: Bool {
-        destination.container.isInICloud
-    }
+    var targetsICloud: Bool { destination.isInICloud }
 }
 
 struct PendingMissingLink: Identifiable, Equatable {
@@ -346,8 +345,8 @@ enum FileImporterRequest: Identifiable, Equatable {
         switch self {
         case .externalFolder(let w): return "folder:\(w?.uuidString ?? "new")"
         case .importDocument(let target): return "import-document:\(target?.cloud?.generation.uuidString ?? "local")"
-        case .importFiles(let target): return "import-files:\(target.destination):\(target.cloud?.generation.uuidString ?? "local")"
-        case .importFolder(let target): return "import-folder:\(target.destination):\(target.cloud?.generation.uuidString ?? "local")"
+        case .importFiles(let target): return "import-files:\(target.destination.stored):\(target.cloud?.generation.uuidString ?? "local")"
+        case .importFolder(let target): return "import-folder:\(target.destination.stored):\(target.cloud?.generation.uuidString ?? "local")"
         }
     }
 

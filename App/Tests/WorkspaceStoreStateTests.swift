@@ -15,8 +15,8 @@ final class WorkspaceStoreStateTests: XCTestCase {
     func testRenamingRootFolderKeepsItsIDAndAssetSetting() async throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
-        let local = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
-        let cloud = try await store.createFolder(at: .iCloudDocumentsRoot, named: "项目")
+        let local = try await store.createFolder(in: WorkspacePath(.local), named: "项目")
+        let cloud = try await store.createFolder(in: WorkspacePath(.iCloud), named: "项目")
         XCTAssertEqual(local, "项目")
         XCTAssertEqual(cloud, "iCloud://项目")
         let localRecord = try XCTUnwrap(store.workspace(at: local))
@@ -44,8 +44,8 @@ final class WorkspaceStoreStateTests: XCTestCase {
         XCTAssertEqual(store.assetFolderSetting(for: try XCTUnwrap(store.workspace(at: renamedLocal))), localSetting)
 
         // 原来的名字空出来以后再建一个同名的，是新的文件夹：新的 ID，设置从默认的开始
-        for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] {
-            let again = try await store.createFolder(at: destination, named: "项目")
+        for destination in [WorkspacePath(.local), WorkspacePath(.iCloud)] {
+            let again = try await store.createFolder(in: destination, named: "项目")
             let fresh = try XCTUnwrap(store.workspace(at: again))
             XCTAssertNotEqual(fresh.id, localRecord.id)
             XCTAssertNotEqual(fresh.id, cloudRecord.id)
@@ -69,7 +69,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
         await store.rescanAllWorkspacesAsync()
         XCTAssertNil(store.workspace(at: defaultFolder))
 
-        let folder = try await store.createFolder(at: .appDocumentsRoot, named: "草稿箱")
+        let folder = try await store.createFolder(in: WorkspacePath(.local), named: "草稿箱")
         let setting = AssetFolderSetting(placement: .topmost, folderName: "插图")
         store.setAssetFolderSetting(setting, for: try XCTUnwrap(store.workspace(at: folder)))
 
@@ -87,7 +87,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
     func testRootLooseAssetSettingsAreKeptApart() async throws {
         let env = try makeEnvironment()
         let store = makeStore(env)
-        let folder = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
+        let folder = try await store.createFolder(in: WorkspacePath(.local), named: "项目")
         let local = AssetFolderSetting(placement: .topmost, folderName: "本机图片"), cloud = AssetFolderSetting(placement: .nearest, folderName: "云端图片")
         store.setAssetFolderSetting(local, for: .localRoot)
         XCTAssertEqual(store.assetFolderSetting(forDocument: "iCloud://散稿.md"), .standard, "没设过的是默认的")
@@ -141,8 +141,8 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let store = makeStore(env, trashItem: { _ in throw CocoaError(.featureUnsupported) })
         let setting = AssetFolderSetting(placement: .topmost, folderName: "图")
 
-        for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] {
-            let path = try await store.createFolder(at: destination, named: "临时")
+        for destination in [WorkspacePath(.local), WorkspacePath(.iCloud)] {
+            let path = try await store.createFolder(in: destination, named: "临时")
             let record = try XCTUnwrap(store.workspace(at: path))
             store.setAssetFolderSetting(setting, for: record)
 
@@ -157,7 +157,7 @@ final class WorkspaceStoreStateTests: XCTestCase {
             XCTAssertEqual(deleted.deletedPaths, [path])
             XCTAssertNil(store.workspace(at: path))
 
-            let again = try await store.createFolder(at: destination, named: "临时")
+            let again = try await store.createFolder(in: destination, named: "临时")
             XCTAssertEqual(again, path)
             let fresh = try XCTUnwrap(store.workspace(at: again))
             XCTAssertNotEqual(fresh.id, record.id, "删掉以后再建的同名文件夹是新的")
@@ -167,6 +167,61 @@ final class WorkspaceStoreStateTests: XCTestCase {
         let relaunched = makeStore(env)
         XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "临时"))), .standard)
         XCTAssertEqual(relaunched.assetFolderSetting(for: try XCTUnwrap(relaunched.workspace(at: "iCloud://临时"))), .standard)
+    }
+
+    /// 「＋」的默认位置照磁盘定：「斟酌笔记」刚在「文件」App里建好、索引里还没有，也建得进去；刚在那边删掉、索引里还有，就报错，不在别处另建。
+    func testDefaultFolderIsFoundOnDiskBeforeItIsIndexed() async throws {
+        let env = try makeEnvironment(), store = makeStore(env), fm = FileManager.default
+        try fm.removeItem(at: env.documents.appending(path: WorkspaceStore.defaultWorkspaceName, directoryHint: .isDirectory))
+        await store.rescanAllWorkspacesAsync()
+        for (location, path, root) in [
+            (DefaultCreateLocation.local, WorkspaceStore.defaultWorkspacePath, env.documents),
+            (.iCloud, WorkspaceStore.iCloudDefaultWorkspacePath, env.iCloudDocuments),
+        ] {
+            let folder = root.appending(path: path.name, directoryHint: .isDirectory)
+            XCTAssertEqual(store.toolbarDestination(for: location), WorkspacePath(path.scope), "没有「斟酌笔记」，建在根目录")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            XCTAssertFalse(store.isFolder(path), "还没重新扫描")
+            XCTAssertEqual(store.toolbarDestination(for: location), path)
+            let made = try await store.createDocument(in: path, named: "新稿")
+            XCTAssertEqual(made, path.appending("新稿.md"))
+            XCTAssertTrue(store.isFile(made))
+
+            try fm.removeItem(at: folder)
+            XCTAssertTrue(store.isFolder(path), "还没重新扫描")
+            let others = try fm.contentsOfDirectory(atPath: root.path)
+            do {
+                _ = try await store.createDocument(in: path, named: "再来一篇")
+                XCTFail("文件夹没了，不能说建好了")
+            } catch {}
+            XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), others, "不在别处另建")
+        }
+    }
+
+    /// iCloud 正在重新连接（账号没变，列表还留着）：往里面导入，说的是 iCloud 用不了，不是文件夹不存在。「斟酌笔记」和别的文件夹一样。
+    func testImportingWhileICloudReconnectsSaysItIsUnavailable() async throws {
+        let env = try makeEnvironment(), store = makeStore(env)
+        let folder = try await store.createFolder(in: WorkspacePath(.iCloud), named: WorkspaceStore.defaultWorkspaceName)
+        let other = try await store.createFolder(in: WorkspacePath(.iCloud), named: "项目")
+        await store.updateICloudState(.loading)
+        for path in [folder, other] {
+            XCTAssertTrue(store.isFolder(path), "列表还留着")
+            XCTAssertThrowsError(try store.importDestinationSnapshot(path), path.address) { error in
+                guard case .iCloudUnavailable = error as? FileImportIssue else { return XCTFail("\(path.address)：\(error)") }
+            }
+        }
+    }
+
+    /// 导入到根目录的文件夹不能占用系统的收件箱，另取名字，两边都一样；放进别的文件夹里照用原名。
+    func testImportedFolderDoesNotTakeOverTheSystemInbox() async throws {
+        let env = try makeEnvironment(), store = makeStore(env)
+        let source = try makeExternalFile(in: env, folder: "外面/Inbox", name: "稿.md").deletingLastPathComponent()
+        let inner = try await store.createFolder(in: WorkspaceStore.defaultWorkspacePath, named: "夹")
+        for (destination, name) in [(WorkspacePath(.local), "Inbox 2"), (WorkspacePath(.iCloud), "Inbox 2"), (inner, "Inbox")] {
+            let imported = try await store.importItems(from: [source], into: store.importDestinationSnapshot(destination))
+            XCTAssertEqual(imported, [destination.appending(name)])
+            XCTAssertTrue(store.isFile(destination.appending(name).appending("稿.md")))
+        }
     }
 
     func testRepeatedImportsReuseIdenticalCopyWhilePickerCreatesNewCopy() async throws {

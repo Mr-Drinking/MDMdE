@@ -54,7 +54,7 @@ private struct InboxCopyMarker: Codable {
 
 extension WorkspaceStore {
     /// 新建与自动导入共用落点，不会因导入而创建默认文件夹。还不知道 iCloud 里有什么的时候落本地。
-    func toolbarDestination(for location: DefaultCreateLocation) -> CreateItemDestination {
+    func toolbarDestination(for location: DefaultCreateLocation) -> WorkspacePath {
         FileTreeCreateRules.toolbarDestination(
             defaultLocation: location,
             hasLocalDefaultWorkspace: hasDefaultWorkspace,

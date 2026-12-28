@@ -37,11 +37,11 @@ final class ColonNameTests: XCTestCase {
     func testNamesWithColonsWorkLikeAnyOther() async throws {
         let env = try makeFolderEnvironment()
         var app = try launch(env), win = app.window
-        win.requestCreateInLocalWorkspaceRoot(.folder)
+        win.requestCreate(.folder, in: WorkspacePath(.local))
         XCTAssertTrue(win.press("创建", input: "10:30 会议"))
         let folder: WorkspacePath = "10:30 会议", written = folder.appending("2026-12-27T12:12.md")
         try await waitUntil { app.store.isFolder(folder) }
-        win.requestCreateDocument(in: folder)
+        win.requestCreate(.file, in: folder)
         XCTAssertTrue(win.press("创建", input: "2026-12-27T12:12"))
         try await waitUntil { win.currentDocument == written }
         let session = try await loadedSession(written, in: win)
@@ -90,7 +90,7 @@ final class ColonNameTests: XCTestCase {
         XCTAssertEqual(win.favorites, [renamed])
 
         // 移动、复制、删除
-        let box = try await app.store.createFolder(at: .iCloudDocumentsRoot, named: "箱:子")
+        let box = try await app.store.createFolder(in: WorkspacePath(.iCloud), named: "箱:子")
         XCTAssertEqual(box, WorkspacePath(.iCloud, ["箱:子"]))
         resumed.applyExternalBatchReplacement("[去](12%3A30.md)移动前刚写\n")
         XCTAssertNotEqual(app.text("Documents/10:30 会议/a:b.md"), resumed.currentText + "\n", "还没存")
@@ -109,7 +109,7 @@ final class ColonNameTests: XCTestCase {
         XCTAssertNil(win.currentDocument)
 
         // 地址栏里在列着的根文件夹下新建，它的名字像网址的协议也一样
-        _ = try await app.store.createFolder(at: .appDocumentsRoot, named: "Q4:计划")
+        _ = try await app.store.createFolder(in: WorkspacePath(.local), named: "Q4:计划")
         win.createDocumentAtFullPath(try XCTUnwrap(win.suggestedNewDocumentPath(from: "Q4:计划/新稿")))
         try await waitUntil { win.currentDocument == "Q4:计划/新稿.md" }
         XCTAssertEqual(app.text("Documents/Q4:计划/新稿.md"), "# 新稿\n\n")

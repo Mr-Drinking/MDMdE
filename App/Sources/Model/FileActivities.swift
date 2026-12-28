@@ -16,16 +16,9 @@ final class FileActivity: Identifiable {
         case create, importing, paste, rename, duplicate, move, delete, remove
     }
 
-    /// 转圈的地方。
-    enum Row: Equatable {
-        case item(WorkspacePath)
-        /// 根目录没有自己的行，转在分区标题上。
-        case section(WorkspaceScope)
-    }
-
     let kind: Kind
-    /// 要改的项目。新建、导入、粘贴还没有自己的行，是目标文件夹。
-    let rows: [Row]
+    /// 在哪几行上转圈：要改的项目。新建、导入、粘贴还没有自己的行，是目标文件夹；一节自己的根目录（`WorkspacePath(.local)`）转在分区标题上。
+    let rows: [WorkspacePath]
     /// 现在取消还来不来得及。正在改磁盘的那一步停不下来。
     private(set) var canCancel = true
 
@@ -34,7 +27,7 @@ final class FileActivity: Identifiable {
         Task { @MainActor in self?.update() }
     }
 
-    fileprivate init(_ kind: Kind, rows: [Row]) {
+    fileprivate init(_ kind: Kind, rows: [WorkspacePath]) {
         self.kind = kind
         self.rows = rows
     }
@@ -55,7 +48,7 @@ final class FileActivities {
     init(delay: Duration = .milliseconds(500)) { self.delay = delay }
 
     @discardableResult
-    func start(_ kind: FileActivity.Kind, on rows: [FileActivity.Row], _ work: @escaping @MainActor () async -> Void) -> FileActivity {
+    func start(_ kind: FileActivity.Kind, on rows: [WorkspacePath], _ work: @escaping @MainActor () async -> Void) -> FileActivity {
         let activity = FileActivity(kind, rows: rows)
         let appearing = Task { [weak self, delay] in
             try? await Task.sleep(for: delay)
@@ -77,16 +70,9 @@ final class FileActivities {
     }
 }
 
-extension CreateItemDestination {
-    /// 往这里放东西的时候，转圈的那一行。
-    var activityRow: FileActivity.Row {
-        container.names.isEmpty ? .section(container.scope) : .item(container)
-    }
-}
-
 extension WorkspaceStore {
     /// 按完整路径新建时转圈的那一行：路径上已经有的最里面的那个文件夹，一个都没有就是分区标题。
-    func nearestFolderRow(of fullPath: WorkspacePath) -> FileActivity.Row {
-        fullPath.ancestors.first(where: isFolder).map { .item($0) } ?? .section(fullPath.scope)
+    func nearestFolderRow(of fullPath: WorkspacePath) -> WorkspacePath {
+        fullPath.ancestors.first(where: isFolder) ?? WorkspacePath(fullPath.scope)
     }
 }

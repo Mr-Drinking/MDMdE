@@ -29,20 +29,17 @@ private struct CreatedItem {
 extension WorkspaceStore {
     // MARK: - 新建
 
-    func creationFolderURL(_ destination: CreateItemDestination) -> URL? {
-        switch destination {
-        case .appDocumentsRoot:
-            return documentsDirectoryURL
-        case .iCloudDocumentsRoot:
-            return isICloudFrozen ? nil : iCloudDocumentsDirectoryURL
-        case .builtIn:
-            return hasDefaultWorkspace ? builtInRootURL : nil
-        case .iCloudBuiltIn:
-            return (!isICloudFrozen && hasICloudDefaultWorkspace) ? iCloudBuiltInRootURL : nil
-        case .folder(let folder):
-            guard isFolder(folder), !workspaceNeedsReauth(forPath: folder)
-            else { return nil }
-            return urlByLogicalPath[folder]
+    /// 新建、导入到 `folder`，是放进磁盘上的哪个文件夹。现在放不进去的为 nil。
+    func creationFolderURL(_ folder: WorkspacePath) -> URL? {
+        guard !folder.isInICloud || !isICloudFrozen else { return nil }
+        switch folder {
+        case WorkspacePath(.local): return documentsDirectoryURL
+        case WorkspacePath(.iCloud): return iCloudDocumentsDirectoryURL
+        case _ where isFolder(folder): return workspaceNeedsReauth(forPath: folder) ? nil : urlByLogicalPath[folder]
+        // 「＋」的默认位置照磁盘定（`toolbarDestination(for:)`），索引里可能还没有它
+        case Self.defaultWorkspacePath: return hasDefaultWorkspace ? builtInRootURL : nil
+        case Self.iCloudDefaultWorkspacePath: return hasICloudDefaultWorkspace ? iCloudBuiltInRootURL : nil
+        default: return nil
         }
     }
 
@@ -55,23 +52,18 @@ extension WorkspaceStore {
     }
 
     /// 命名框里的建议名，照索引里现有的名字取，不碰磁盘。真正建的时候协调着再判重。
-    func suggestedNewDocumentName(at destination: CreateItemDestination) -> String {
-        suggestedName(base: "未命名", ext: ".md", at: destination)
+    func suggestedNewDocumentName(in folder: WorkspacePath) -> String {
+        suggestedName(base: "未命名", ext: ".md", in: folder)
     }
 
-    func suggestedNewFolderName(at destination: CreateItemDestination) -> String {
-        suggestedName(base: "未命名文件夹", ext: "", at: destination)
+    func suggestedNewFolderName(in folder: WorkspacePath) -> String {
+        suggestedName(base: "未命名文件夹", ext: "", in: folder)
     }
 
-    private func suggestedName(base: String, ext: String, at destination: CreateItemDestination) -> String {
-        func looseNames(in section: WorkspaceScope) -> [String] {
-            Self.reservedRootFolderNames + workspaces(in: section).map(\.displayName) + rootLooseFiles(in: section).map(\.name)
-        }
-        let taken = switch destination {
-        case .appDocumentsRoot: looseNames(in: .local)
-        case .iCloudDocumentsRoot: looseNames(in: .iCloud)
-        case .builtIn, .iCloudBuiltIn, .folder: children(of: destination.container).map(\.name)
-        }
+    private func suggestedName(base: String, ext: String, in folder: WorkspacePath) -> String {
+        let taken = folder.names.isEmpty
+            ? Self.reservedRootFolderNames + workspaces(in: folder.scope).map(\.displayName) + rootLooseFiles(in: folder.scope).map(\.name)
+            : children(of: folder).map(\.name)
         return Self.uniqueName(base: base, ext: ext) { FileNameCollisionRules.containsCaseInsensitively($0, in: taken) }
     }
 
@@ -86,13 +78,13 @@ extension WorkspaceStore {
     }
 
     func createDocument(
-        at destination: CreateItemDestination,
+        in folder: WorkspacePath,
         named customName: String? = nil,
         cloudPermit: ICloudImportPermit? = nil
     ) async throws -> WorkspacePath {
-        let touched: Set<IndexPart> = [indexPart(of: destination)]
+        let touched: Set<IndexPart> = [indexPart(of: folder)]
         let permit: ICloudImportPermit?
-        if isICloudDestination(destination) {
+        if folder.isInICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
                 throw FileImportIssue.iCloudUnavailable
@@ -101,10 +93,10 @@ extension WorkspaceStore {
         } else {
             permit = nil
         }
-        guard let folderURL = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
+        guard let folderURL = creationFolderURL(folder) else { throw CocoaError(.fileNoSuchFile) }
         let name = try await newItemName(customName, in: folderURL, base: "未命名", ext: ".md")
         let targetName = DocumentFileNaming.normalizedNewFileName(name)
-        if destination == .appDocumentsRoot || destination == .iCloudDocumentsRoot {
+        if folder.names.isEmpty {
             guard FileTreeCreateRules.isValidAppRootFolderName(targetName, reservedNames: Self.reservedRootFolderNames) else {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
@@ -117,13 +109,9 @@ extension WorkspaceStore {
         let created = CreatedItem(at: targetURL)
         guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         await rescan(touching: touched)
-        let path = destination.container.appending(targetName)
+        let path = folder.appending(targetName)
         guard permit?.isCurrent != false, url(for: path).map(created.isSame) == true else { throw CocoaError(.fileNoSuchFile) }
         return path
-    }
-
-    func createDocument(in folder: WorkspacePath, named customName: String? = nil) async throws -> WorkspacePath {
-        try await createDocument(at: .folder(folder), named: customName)
     }
 
     func createDocumentAtFullLogicalPath(_ fullPath: WorkspacePath, cloudPermit: ICloudImportPermit? = nil) async throws -> WorkspacePath {
@@ -206,13 +194,13 @@ extension WorkspaceStore {
     }
 
     func createFolder(
-        at destination: CreateItemDestination,
+        in folder: WorkspacePath,
         named customName: String? = nil,
         cloudPermit: ICloudImportPermit? = nil
     ) async throws -> WorkspacePath {
-        let touched: Set<IndexPart> = [indexPart(of: destination)]
+        let touched: Set<IndexPart> = [indexPart(of: folder)]
         let permit: ICloudImportPermit?
-        if isICloudDestination(destination) {
+        if folder.isInICloud {
             let resolved = try cloudPermit ?? iCloudImportPermit()
             guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
                 throw FileImportIssue.iCloudUnavailable
@@ -221,27 +209,21 @@ extension WorkspaceStore {
         } else {
             permit = nil
         }
-        guard let folderURL = creationFolderURL(destination) else { throw CocoaError(.fileNoSuchFile) }
-        let atLocalRoot = Self.sameFile(folderURL, documentsDirectoryURL)
-        let atICloudRoot = iCloudDocumentsDirectoryURL.map { Self.sameFile(folderURL, $0) } == true
+        guard let folderURL = creationFolderURL(folder) else { throw CocoaError(.fileNoSuchFile) }
         let targetName = try await newItemName(
-            customName, in: folderURL, base: "未命名文件夹", excluding: atLocalRoot || atICloudRoot ? Self.reservedRootFolderNames : []
+            customName, in: folderURL, base: "未命名文件夹", excluding: folder.names.isEmpty ? Self.reservedRootFolderNames : []
         )
-        if atLocalRoot || atICloudRoot { try validateRootFolderName(targetName) }
+        if folder.names.isEmpty { try validateRootFolderName(targetName) }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
         try await Self.coordinatedCreateDirectory(at: targetURL) { permit?.isCurrent != false }
         let created = CreatedItem(at: targetURL)
         guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         await rescan(touching: touched)
-        let path = destination.container.appending(targetName)
+        let path = folder.appending(targetName)
         guard permit?.isCurrent != false,
               isFolder(path), url(for: path).map(created.isSame) == true
         else { throw CocoaError(.fileNoSuchFile) }
         return path
-    }
-
-    func createFolder(in folder: WorkspacePath, named customName: String? = nil) async throws -> WorkspacePath {
-        try await createFolder(at: .folder(folder), named: customName)
     }
 
     // MARK: - 重新命名

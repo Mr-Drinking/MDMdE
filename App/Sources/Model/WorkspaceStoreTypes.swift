@@ -305,7 +305,8 @@ nonisolated struct ICloudImportPermit: Equatable, Sendable {
 }
 
 nonisolated struct ImportDestinationSnapshot: Equatable, Sendable {
-    let destination: CreateItemDestination
+    /// 拷进哪个文件夹里，或者哪一节的根目录里。
+    let destination: WorkspacePath
     let folder: URL
     let folderIdentity: ImportDiskIdentity?
     let cloud: ICloudImportPermit?

@@ -243,36 +243,21 @@ final class ICloudRulesTests: XCTestCase {
         XCTAssertTrue(root.isInICloud)
         XCTAssertEqual(root.name, "斟酌笔记")
         XCTAssertEqual(("\(root)/今天.md" as WorkspacePath).name, "今天.md")
-        // 工具栏「＋」遵循默认新建位置（本地 / iCloud）设置，且 iCloud 不可用时自动回落本地
+        // 工具栏「＋」遵循默认新建位置（本地 / iCloud）设置，且 iCloud 不可用时自动回落本地。那一处有「斟酌笔记」就建在里面，没有就建在根目录
+        let local = WorkspacePath(.local), cloud = WorkspacePath(.iCloud), localFolder: WorkspacePath = "斟酌笔记"
+        for (location, hasLocal, hasCloud, isAvailable, expected) in [
+            (.iCloud, true, true, true, root), (.iCloud, true, false, true, cloud), (.iCloud, false, false, true, cloud),
+            (.iCloud, true, true, false, localFolder), (.iCloud, false, true, false, local),
+            (.local, true, false, true, localFolder), (.local, false, true, true, local),
+        ] as [(DefaultCreateLocation, Bool, Bool, Bool, WorkspacePath)] {
+            XCTAssertEqual(
+                FileTreeCreateRules.toolbarDestination(
+                    defaultLocation: location, hasLocalDefaultWorkspace: hasLocal, hasICloudDefaultWorkspace: hasCloud, isICloudAvailable: isAvailable
+                ), expected, "\(location) \(hasLocal) \(hasCloud) \(isAvailable)"
+            )
+        }
         XCTAssertEqual(
-            FileTreeCreateRules.toolbarDestination(
-                defaultLocation: .iCloud,
-                hasLocalDefaultWorkspace: true,
-                hasICloudDefaultWorkspace: true,
-                isICloudAvailable: true
-            ),
-            .iCloudBuiltIn("斟酌笔记")
-        )
-        XCTAssertEqual(
-            FileTreeCreateRules.toolbarDestination(
-                defaultLocation: .iCloud,
-                hasLocalDefaultWorkspace: true,
-                hasICloudDefaultWorkspace: false,
-                isICloudAvailable: true
-            ),
-            .iCloudDocumentsRoot
-        )
-        XCTAssertEqual(
-            FileTreeCreateRules.toolbarDestination(
-                defaultLocation: .iCloud,
-                hasLocalDefaultWorkspace: true,
-                hasICloudDefaultWorkspace: true,
-                isICloudAvailable: false
-            ),
-            .builtIn("斟酌笔记")
-        )
-        XCTAssertEqual(
-            FileTreeCreateRules.promptMessage(destination: .iCloudBuiltIn("斟酌笔记"), defaultName: "未命名.md", showsLongPressHint: false),
+            FileTreeCreateRules.promptMessage(destination: "iCloud://斟酌笔记", defaultName: "未命名.md", showsLongPressHint: false),
             "在iCloud的“斟酌笔记”中创建。不填名称则使用“未命名.md”。"
         )
 
@@ -308,7 +293,7 @@ final class ICloudRulesTests: XCTestCase {
 
     func testICloudRootPromptAndGitMutexRules() {
         let prompt = FileTreeCreateRules.promptMessage(
-            destination: .iCloudDocumentsRoot,
+            destination: WorkspacePath(.iCloud),
             defaultName: "未命名文件夹",
             showsLongPressHint: false
         )

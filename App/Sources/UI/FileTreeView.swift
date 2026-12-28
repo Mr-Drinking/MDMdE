@@ -80,28 +80,15 @@ struct FileTreePanel: View {
                                     Text(model.store.stage(of: .iCloud) == .waiting ? "正在连接iCloud…" : "暂时无法访问")
                                         .foregroundStyle(.secondary)
                                         .selectionDisabled(true)
-                                } else if section == .iCloud && !isFrozenICloudSection {
+                                } else if section == .local || section == .iCloud && !isFrozenICloudSection {
                                     Button {
-                                        model.requestCreateInICloud(.folder)
+                                        model.requestCreate(.folder, in: WorkspacePath(section))
                                     } label: {
                                         Label("新建文件夹", systemImage: "folder.badge.plus")
                                     }
                                     .selectionDisabled(true)
                                     Button {
-                                        model.requestCreateInICloud(.file)
-                                    } label: {
-                                        Label("新建文稿", systemImage: "square.and.pencil")
-                                    }
-                                    .selectionDisabled(true)
-                                } else if section == .local {
-                                    Button {
-                                        model.requestCreateInLocalWorkspaceRoot(.folder)
-                                    } label: {
-                                        Label("新建文件夹", systemImage: "folder.badge.plus")
-                                    }
-                                    .selectionDisabled(true)
-                                    Button {
-                                        model.requestCreateInLocalWorkspaceRoot(.file)
+                                        model.requestCreate(.file, in: WorkspacePath(section))
                                     } label: {
                                         Label("新建文稿", systemImage: "square.and.pencil")
                                     }
@@ -129,7 +116,7 @@ struct FileTreePanel: View {
                         } header: {
                             SectionHeader(
                                 title: sectionTitle(section),
-                                activities: model.shared.fileActivities.slow.filter { $0.rows.contains(.section(section)) }
+                                activities: model.shared.fileActivities.slow.filter { $0.rows.contains(WorkspacePath(section)) }
                             )
                         }
                     }
@@ -768,7 +755,7 @@ struct FolderContextMenuItems: View {
                         model.duplicate(path: path)
                     }
                 }
-                AddItemsMenu(title: "在此处…", destination: .folder(path))
+                AddItemsMenu(title: "在此处…", folder: path)
                 if model.store.canRequestDownload(for: path) {
                     Button("立即下载", systemImage: "icloud.and.arrow.down") {
                         model.requestDownloadICloudItem(path)
@@ -843,10 +830,9 @@ struct FileContextMenuItems: View {
     let anchor: ShareAnchor
     @Environment(WindowModel.self) private var model
 
-    private var addDestination: CreateItemDestination? {
-        if let parent = path.parent { return .folder(parent) }
-        guard model.store.isRootLooseFile(path) else { return nil }
-        return path.isInICloud ? .iCloudDocumentsRoot : .appDocumentsRoot
+    /// 它所在的文件夹，散文件的是那一节的根目录。
+    private var folder: WorkspacePath? {
+        path.parent != nil || model.store.isRootLooseFile(path) ? path.container : nil
     }
 
     var body: some View {
@@ -910,8 +896,8 @@ struct FileContextMenuItems: View {
                 Button("复制", systemImage: "plus.square.on.square") {
                     model.duplicate(path: path)
                 }
-                if let addDestination {
-                    AddItemsMenu(title: "在此目录…", destination: addDestination)
+                if let folder {
+                    AddItemsMenu(title: "在此目录…", folder: folder)
                 }
             }
 
@@ -945,57 +931,26 @@ struct FileContextMenuItems: View {
 /// 导入是拷进目标位置，原件不动。
 private struct AddItemsMenu: View {
     let title: String
-    let destination: CreateItemDestination
+    let folder: WorkspacePath
     @Environment(WindowModel.self) private var model
 
-    private var canAdd: Bool {
-        switch destination {
-        case .folder(let folder):
-            return model.canAddItems(in: folder)
-        case .builtIn, .iCloudBuiltIn:
-            return false // 内置目录只用在工具栏「＋」上，不经过这个菜单
-        case .appDocumentsRoot:
-            return true
-        case .iCloudDocumentsRoot:
-            return model.store.isICloudContainerAvailable
-        }
-    }
-
     var body: some View {
-        if canAdd {
+        if model.canAddItems(in: folder) {
             Menu {
                 Section {
                     Button("新建文稿", systemImage: "square.and.pencil") {
-                        switch destination {
-                        case .folder(let folder):
-                            model.requestCreateDocument(in: folder)
-                        case .builtIn, .iCloudBuiltIn:
-                            break
-                        case .appDocumentsRoot:
-                            model.requestCreateInLocalWorkspaceRoot(.file)
-                        case .iCloudDocumentsRoot:
-                            model.requestCreateInICloud(.file)
-                        }
+                        model.requestCreate(.file, in: folder)
                     }
                     Button("新建文件夹", systemImage: "folder.badge.plus") {
-                        switch destination {
-                        case .folder(let folder):
-                            model.requestCreateFolder(in: folder)
-                        case .builtIn, .iCloudBuiltIn:
-                            break
-                        case .appDocumentsRoot:
-                            model.requestCreateInLocalWorkspaceRoot(.folder)
-                        case .iCloudDocumentsRoot:
-                            model.requestCreateInICloud(.folder)
-                        }
+                        model.requestCreate(.folder, in: folder)
                     }
                 }
                 Section {
                     Button("导入文件…", systemImage: "square.and.arrow.down") {
-                        model.requestImportFiles(into: destination)
+                        model.requestImportFiles(into: folder)
                     }
                     Button("导入文件夹…", systemImage: "square.and.arrow.down.on.square") {
-                        model.requestImportFolder(into: destination)
+                        model.requestImportFolder(into: folder)
                     }
                 }
             } label: {

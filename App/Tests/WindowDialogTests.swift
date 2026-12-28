@@ -178,7 +178,7 @@ final class WindowDialogTests: XCTestCase {
     func testButtonsDoWhatTheySay() async throws {
         let app = try makeApp(), win = app.first
         func text(_ path: WorkspacePath) -> String? { app.store.isFile(path) ? app.store.readTextFromDisk(at: path) : nil }
-        win.requestCreateDocument(in: folder)
+        win.requestCreate(.file, in: folder)
         XCTAssertTrue(win.press("创建", input: "新写的"))
         try await waitUntil { app.store.isFile("\(folder)/新写的.md") }
         win.requestRename("\(folder)/新写的.md")
@@ -369,20 +369,20 @@ final class WindowDialogTests: XCTestCase {
     /// 快速查看总是换成后来点的。别的种类各问各的。
     func testTheSameRequestIsAskedOnce() throws {
         let app = try makeApp(), win = app.first
-        win.requestCreateDocument()
+        win.requestCreate(.file)
         let early = win.createItemRequest?.id
-        win.requestCreateDocument()
+        win.requestCreate(.file)
         let shown = win.createItemRequest?.id
         XCTAssertEqual(win.dialogs.all.count, 1)
         XCTAssertNotEqual(shown, early)
         _ = win.dialogs.step(canShow: true)
         _ = win.dialogs.step(canShow: true, presence: .arriving)
-        win.requestCreateDocument()
+        win.requestCreate(.file)
         let current = win.createItemRequest?.id
         XCTAssertNotEqual(current, shown, "答应了弹，屏幕上还没有")
         _ = win.dialogs.step(canShow: true, presence: .gone)
         _ = win.dialogs.step(canShow: true, presence: .visible)
-        win.requestCreateDocument()
+        win.requestCreate(.file)
         XCTAssertEqual(win.dialogs.all.map(\.id), [current])
         win.requestOpenExternalFolder()
         win.requestOpenExternalFolder()

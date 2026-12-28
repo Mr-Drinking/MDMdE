@@ -205,7 +205,7 @@ final class SettingsPageTests: SwipeTestCase {
     /// 正看着的那个根文件夹没有了，自己退回「附件」。
     func testPageOfARemovedFolderCloses() async throws {
         let app = try await openInAWindow(.phone), win = app.win
-        let made = try await win.store.createFolder(at: .appDocumentsRoot, named: "要删的")
+        let made = try await win.store.createFolder(in: WorkspacePath(.local), named: "要删的")
         let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(win.store.workspace(at: made)).id))
         _ = try await open(place, in: app)
         try FileManager.default.removeItem(at: XCTUnwrap(win.store.url(for: made)))

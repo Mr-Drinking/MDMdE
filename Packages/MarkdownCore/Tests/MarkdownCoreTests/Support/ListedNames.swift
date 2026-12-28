@@ -119,9 +119,9 @@ extension TextSearch {
 }
 
 extension FileTreeCreateRules {
-    static func promptMessage(destination: CreateItemDestination, defaultName: String, showsLongPressHint: Bool) -> String {
+    static func promptMessage(destination: WorkspacePath, defaultName: String, showsLongPressHint: Bool) -> String {
         promptMessage(
-            destination: destination, names: ExternalFolderNames(listing: [destination.container]), defaultName: defaultName,
+            destination: destination, names: ExternalFolderNames(listing: [destination]), defaultName: defaultName,
             showsLongPressHint: showsLongPressHint
         )
     }

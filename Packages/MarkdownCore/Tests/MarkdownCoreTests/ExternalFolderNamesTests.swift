@@ -140,7 +140,7 @@ final class ExternalFolderNamesTests: XCTestCase {
         }
         XCTAssertEqual(found, documents)
         XCTAssertEqual(
-            FileTreeCreateRules.promptMessage(destination: .folder(second), names: names, defaultName: "未命名", showsLongPressHint: false),
+            FileTreeCreateRules.promptMessage(destination: second, names: names, defaultName: "未命名", showsLongPressHint: false),
             "在“资料 2”中创建。不填名称则使用“未命名”。"
         )
     }

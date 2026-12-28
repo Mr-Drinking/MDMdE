@@ -219,12 +219,12 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertNil(store.workspace(at: cloudPath))
 
         // App 里新建、改名、删除根文件夹
-        let created = try await store.createFolder(at: .appDocumentsRoot, named: "项目")
+        let created = try await store.createFolder(in: WorkspacePath(.local), named: "项目")
         let renamed = try await store.rename(path: created, to: "计划")
         XCTAssertNotNil(store.workspace(at: renamed))
         let deleted = try await store.trashOrDelete(paths: [renamed], permanently: true)
         XCTAssertEqual(deleted.deletedPaths, [renamed])
-        let cloudCreated = try await store.createFolder(at: .iCloudDocumentsRoot, named: "云项目")
+        let cloudCreated = try await store.createFolder(in: WorkspacePath(.iCloud), named: "云项目")
 
         // 导入、删除单文件都同步刷新索引，工作区列表不增加分区。
         let original = try makeExternalFile(in: env, folder: "别处", name: "原件.md")

@@ -9,7 +9,7 @@ import XCTest
 /// 几个窗口同时打开、重选、移除外部文件夹，外面同时在改名、删除、收回授权，中间还退出再打开。随机地来，每一步以后核对：
 ///   · 行没有凭空没掉，访问配对、每行一次、能用的没有断过；
 ///   · 标签页、收藏跟着自己那一行，不指到别的文件夹；
-///   · 好好的稿不断开、存得进，字不写进别人的文件夹。
+///   · 好好的稿不断开、存得进，字不写进别人的文件夹；那一行换了地方，不还连着老地方；列表里有的打得开。
 /// 引用按行和文件夹身份（里面的 `.mark`）记账，不看路径。出错时按种子重放：`TEST_RUNNER_MDMDE_FOLDER_SEED`、
 /// `TEST_RUNNER_MDMDE_FOLDER_SEQUENCES`。
 @MainActor
@@ -46,6 +46,8 @@ private final class FolderRun {
     private var typed = 0
     private var leftover = 0
     private var blocked: Set<Int> = []
+    /// 走的时候就看出来的问题。
+    private var problem: String?
 
     init(seed: UInt64) throws {
         random = SplitMix(state: seed)
@@ -137,6 +139,7 @@ private final class FolderRun {
                 for _ in 0..<12 { await Task.yield() }
             }
             log.append("  → " + rows.map { "\($0.path.address)=\($0.bookmarkNeedsReauth ? "待授权" : mark(at: $0.rootURL) ?? "空")" }.joined(separator: "，"))
+            if let problem { return problem }
             if let problem = await check(ops, busy: relaunched ? [] : busy) { return problem }
             if !unfinished.isEmpty { return "没做成也没提示：\(unfinished)" }
         }
@@ -205,6 +208,7 @@ private final class FolderRun {
                 let tab = windows[0].selectedID
                 guard windows[0].currentDocument == path else { return nil }
                 let session = windows[0].documentSession(for: path, tabID: tab)
+                if session == nil, alone { problem = "列表里有 \(path.address)，却打不开" }
                 refs.append(Ref(isTab: true, key: tab.uuidString, file: file, row: row.id, mark: m))
                 return Launched(text: "打开文稿 \(path.address)（\(m)）", isDone: { session?.isLoaded != false || session?.loadError != nil || session?.isClosed == true })
             }
@@ -307,6 +311,8 @@ private final class FolderRun {
             guard let tab = windows[0].tabs.first(where: { $0.id.uuidString == ref.key }), let s = windows[0].existingSession(for: tab),
                   s.isLoaded else { continue }
             let home = s.originalURL.deletingLastPathComponent()
+            if !s.isDetached, !s.isPendingExternalMoveDetach, let root = rows.first(where: { $0.id == ref.row })?.rootURL,
+               !WorkspaceStore.sameFile(home, root) { return "\(ref.mark)/\(ref.file)没断开，还连着老地方 \(short(home))，那一行现在在 \(short(root))" }
             let still = mark(at: home) == ref.mark && folders.first { $0.mark == ref.mark }?.past.last?.path == home.path
             let neverMoved = folders.first { $0.mark == ref.mark }?.past.count == 1
             if still, neverMoved, s.isDetached { return "好好的稿断开了：\(ref.mark)/\(ref.file)，页面叫 \(tab.documentPath?.address ?? "")" }

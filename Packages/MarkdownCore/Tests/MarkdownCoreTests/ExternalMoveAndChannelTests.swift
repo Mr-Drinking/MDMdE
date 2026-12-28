@@ -308,16 +308,25 @@ final class ExternalMoveAndChannelTests: XCTestCase {
             var moveIndex = 0
             var deletedAt: Date?
             var knownHistoryCounts: [URL: Int] = [:]
+            /// 每个地址上的文件有过的各版，文件挪了跟着挪。
+            var versions = [originalURL: ["初始"]]
 
-            /// 屏幕上的字是原件有过的一版，会话存的、别处写的都算。只改大小写的，会话跟着原件走，两个名字都看；
-            /// 旧名字上后来放的另一份也就算在里面，读成了那一份查不出（`docs/known-issues.md`）。
+            func install(_ text: String, at url: URL) {
+                w.files.install(text, at: url)
+                versions[url, default: []].append(text.trimmingCharacters(in: .newlines))
+            }
+
+            func move(to target: URL) async -> Bool {
+                guard (try? await w.files.move(from: currentLocation, to: target)) != nil else { return false }
+                if target != currentLocation { versions[target] = versions.removeValue(forKey: currentLocation) }
+                return true
+            }
+
+            /// 屏幕上的字是会话跟着的那一份原件有过的一版，会话存的、别处写的都算。
             func isKnownVersion(_ text: String) -> Bool {
-                [originalURL, URL(fileURLWithPath: "/local/主稿.MD")].flatMap(w.files.history(at:)).contains { entry in
-                    switch entry {
-                    case .external(let known), .session(let known): known.trimmingCharacters(in: .newlines) == text.trimmingCharacters(in: .newlines)
-                    case .adopted: false
-                    }
-                }
+                let text = text.trimmingCharacters(in: .newlines)
+                return versions[doc.fileURL]?.contains(text) == true
+                    || w.files.writeLog.contains { $0.text.trimmingCharacters(in: .newlines) == text }
             }
 
             func snapshotHistories() {
@@ -394,7 +403,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                     if w.files.fileExists(at: currentLocation) {
                         moveIndex += 1
                         let dest = URL(fileURLWithPath: "/local/外移\(moveIndex).md")
-                        try? await w.files.move(from: currentLocation, to: dest)
+                        _ = await move(to: dest)
                         currentLocation = dest
                         movedURLs.insert(dest)
                         if !externallyMovedOrDeleted {
@@ -406,7 +415,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                     }
                 case 3:
                     if w.files.fileExists(at: currentLocation) && currentLocation != originalURL {
-                        try? await w.files.move(from: currentLocation, to: originalURL)
+                        _ = await move(to: originalURL)
                         currentLocation = originalURL
                         log.append("moveBack")
                     }
@@ -417,7 +426,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                             // 模拟 100ms 内的原子写重建 vs 持续缺失
                             if Int.random(in: 0..<2, using: &rng) == 0 {
                                 await w.clock.advance(by: 20, waiting: false)
-                                w.files.install("原子重建\(step)\n", at: currentLocation)
+                                install("原子重建\(step)\n", at: currentLocation)
                                 deletedAt = nil
                                 log.append("atomicRecreate")
                             } else {
@@ -430,7 +439,7 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                     }
                 case 5:
                     if !w.files.fileExists(at: originalURL) {
-                        w.files.install("占位新稿\(step)\n", at: originalURL)
+                        install("占位新稿\(step)\n", at: originalURL)
                         if !externallyMovedOrDeleted, let delTime = deletedAt,
                            w.clock.now.timeIntervalSince(delTime) < Double(DocumentSessionCore.externalRemovalCheckDelay) / 1000.0
                         {
@@ -447,13 +456,13 @@ final class ExternalMoveAndChannelTests: XCTestCase {
                 case 7:
                     if !w.files.fileExists(at: currentLocation) {
                         let cased = URL(fileURLWithPath: "/local/MAIN.md")
-                        w.files.install("他稿\n", at: cased)
+                        install("他稿\n", at: cased)
                         log.append("other")
                     } else {
                         let caseTarget = currentLocation.deletingLastPathComponent().appendingPathComponent(
                             currentLocation.lastPathComponent == "主稿.md" ? "主稿.MD" : "主稿.md"
                         )
-                        try? await w.files.move(from: currentLocation, to: caseTarget)
+                        _ = await move(to: caseTarget)
                         currentLocation = caseTarget
                         log.append("case")
                     }
@@ -627,6 +636,35 @@ extension ExternalMoveAndChannelTests {
         XCTAssertNotNil(other, "已腾出的原名应能打开独立新稿")
         let reopened = try await w.openExact(b)
         XCTAssertTrue(reopened === doc, "新名不可再建立第二个可写会话")
+    }
+
+    /// 正在读原件的那一下，外面把它只改了大小写，旧名字又放上另一个文件：读到的是那一份，不算数，再按新名字读。
+    /// 没改动的不闪成别人的字，有没存的字的不误进冲突，存进自己的原件。改名的通知读完才到的也一样。
+    func testReadInFlightIgnoresTheFileThatTookTheOldName() async throws {
+        for (isEdited, isLate) in [(false, false), (false, true), (true, false), (true, true)] {
+            let w = World(), how = "有没存的字=\(isEdited) 通知晚到=\(isLate)"
+            let doc = try await w.openExact("目录/a.md")
+            let old = doc.fileURL, new = try XCTUnwrap(w.files.candidateFileAddress(for: "目录/A.md"))
+            if isEdited { doc.applyExternalBatchReplacement("没存的字\n") }
+            let barrier = w.files.suspendCoordination()
+            let check = try await barrier.start { await doc.scheduleExternalModificationCheck(force: true).value }
+            try await w.files.move(from: old, to: new)
+            w.files.install("另一个文件\n", at: old)
+            if !isLate { await w.clock.advance(by: 0) }
+            barrier.release()
+            _ = try await check.value
+            await w.clock.advance(by: 0)
+            await doc.scheduleExternalModificationCheck(force: true).value
+            XCTAssertEqual(doc.logicalPath, "目录/A.md", how)
+            XCTAssertEqual(doc.currentText, isEdited ? "没存的字\n" : "原文\n", how)
+            XCTAssertFalse(w.files.history(at: new).contains(.adopted("另一个文件\n")), "【\(how)】闪成过别人的字")
+            XCTAssertFalse(doc.hasExternalConflict, how)
+            if !isEdited { doc.applyExternalBatchReplacement("接着写\n") }
+            let isSaved = await doc.flushSaveIfNeeded()
+            XCTAssertTrue(isSaved, how)
+            XCTAssertEqual(w.files.text(at: new), isEdited ? "没存的字\n" : "接着写\n", how)
+            XCTAssertEqual(w.files.text(at: old), "另一个文件\n", how)
+        }
     }
 
     func testR6AuditConflictRevertCannotReplaceMovedDraft() async throws {

@@ -199,6 +199,57 @@ final class ExternalFolderRenameTests: XCTestCase {
         }
     }
 
+    // MARK: - 名字没变，换了地址
+
+    /// 「资料」在外面整个挪了地方，按书签自己接了回来；或者重新选的时候选了另一个也叫「资料」的。名字都不变，开着的页连着的还是老地方：
+    /// 断开，没存的字留着，两边都不写。标签页、收藏还是那一行；从列表打开的是现在这个文件夹里的，能写，写进现在的地方。
+    func testOldPagesLetGoWhenTheFolderIsElsewhereUnderTheSameName() async throws {
+        for picksAnother in [false, true] {
+            let how = picksAnother ? "重新选了另一个同名的" : "挪了地方接回来的"
+            let env = try makeFolderEnvironment()
+            let one = try makeFolder(env, "一/资料", ["稿.md": "# 一的稿\n", "净.md": "# 一的净\n"])
+            let (store, window) = makeApp(env)
+            try await pick(one, in: window)
+            let id = try XCTUnwrap(store.workspaces.first(where: \.isExternalBookmark)?.id)
+            window.toggleFavorite("External://资料/净.md")
+            window.openFile("External://资料/稿.md")
+            let dirtyTab = window.selectedID, dirty = try await loaded("External://资料/稿.md", in: window)
+            window.openFile("External://资料/净.md", inNewTab: true)
+            let clean = try await loaded("External://资料/净.md", in: window)
+            dirty.applyExternalBatchReplacement("一没存的字")
+            let two: URL
+            if picksAnother {
+                two = try makeFolder(env, "二/资料", ["稿.md": "# 二的稿\n", "净.md": "# 二的净\n"])
+                window.revealTarget = nil
+                window.mountFolder(url: two, replacingWorkspaceID: id)
+                try await waitUntil { window.revealTarget != nil || window.pendingErrorAlert != nil }
+            } else {
+                two = env.root.appending(path: "二/资料", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: two.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: one, to: two)
+                await window.shared.rescanAndCheckExternalModifications()
+            }
+            XCTAssertEqual(store.workspaces.filter(\.isExternalBookmark).map(\.id), [id], how)
+            XCTAssertEqual(names(store), ["External://资料"], how)
+            XCTAssertTrue(dirty.isDetached && clean.isDetached, "【\(how)】还连着老地方")
+            XCTAssertEqual(dirty.currentText, "一没存的字", how)
+            XCTAssertTrue(window.documentSession(for: "External://资料/稿.md", tabID: dirtyTab) === dirty, how)
+            XCTAssertEqual(window.favorites, ["External://资料/净.md"], how)
+            window.newTab(animated: false)
+            window.openFile("External://资料/稿.md")
+            let fresh = try await loaded("External://资料/稿.md", in: window)
+            XCTAssertFalse(fresh === dirty, how)
+            XCTAssertEqual(fresh.currentText, picksAnother ? "# 二的稿\n" : "# 一的稿\n", how)
+            fresh.applyExternalBatchReplacement("新打的字")
+            let isSaved = await fresh.flushSaveIfNeeded()
+            XCTAssertTrue(isSaved, how)
+            XCTAssertEqual(text(two.appending(path: "稿.md")), "新打的字\n", how)
+            XCTAssertEqual(text(one.appending(path: "稿.md")), picksAnother ? "# 一的稿\n" : "<读不出>", how)
+            XCTAssertEqual(env.ledger.activeFolders, ["资料": 1], how)
+            XCTAssertEqual(env.ledger.violations, [], how)
+        }
+    }
+
     // MARK: - 两个同名文件夹
 
     /// 前一个「资料」改名重选，后一个顶上来叫「资料」。前一个的旧页后退再前进、退出重开，都不能变成后一个的同名文稿。

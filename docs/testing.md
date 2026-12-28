@@ -149,7 +149,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `EXTERNAL_MOVE` | 外部移动、删除 | 包：`testRandomExternalMoveAndDeleteSequences`、`testRandomMoveDuringHeldSave` |
 | `FREEZE` | iCloud整块冻结与恢复 | 包：`testRandomICloudFreezeSequences` |
 | `SYNC` | 设置与收藏同步 | 包：`testRandomSequencesKeepTheInvariants` |
-| `RENAME_INTERLEAVING`、`WORKSPACE_RENAME` | 外部文件夹换名时的在途操作 | 包：`RenameInterleavingTests`、`WorkspaceRenameTests` |
+| `RENAME_INTERLEAVING`、`WORKSPACE_RENAME` | 外部文件夹换名、换地方时的在途操作 | 包：`RenameInterleavingTests`、`WorkspaceRenameTests` |
 | `SCAN` | 各份文件扫描的先后 | 包：`ScanSchedulerTests.testRandomInterleavings` |
 | `COORDINATION`、`FILE_OPERATION` | 文件协调、文件操作随机停 | 包：`FileCoordinationTests`、`FileOperationTests` |
 | `DIALOG`、`NOTICE` | 弹窗、横幅的先后 | 包：`DialogSequenceTests`、`NoticeBoardTests` |

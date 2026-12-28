@@ -319,28 +319,32 @@ open class SessionPool<Session: DocumentSessionCore> {
         for session in sessions.values { session.backUpNow() }
     }
 
-    /// 外部文件夹换了名字（改名后重选、重新授权、前面的移除后顺移），里面的会话跟着换。可能一批互相顶替：
+    /// 外部文件夹的列表和索引刚换上。里面开着、还连着原件的，都拿现在的地址核对一次，和名字变没变无关：重新授权选了另一个同名的、
+    /// 挪了地方又按书签接回来的，名字都不变。不核对的话，旧会话接着往老地方写，又占着路径，从列表打开的说找不到。
+    ///
+    /// `renamed`：换了名字的（改名后重选、重新授权、前面的移除后顺移），里面的会话跟着换。可能一批互相顶替：
     /// 先一次性腾出参与者自己占的槽，再按原映射分配，不在遍历中级联。
     /// 和原件断开的旧页也跟着换：留着旧名字，那个名字以后归了别的文件夹，旧页就会显示成别人的文稿。它们只换名字，不占槽。
-    public func migrateActiveSessions(using mappings: [WorkspacePath: WorkspacePath]) {
+    public func externalFoldersDidChange(renamed mappings: [WorkspacePath: WorkspacePath] = [:]) {
         let next: (Session) -> WorkspacePath? = { $0.logicalPath.rewritten(using: mappings) }
         // 移动通知可能已经到了还没处理。先处理，才分得清哪些已经移走、不能占新名字的槽
-        for session in sessions.values where !session.isClosed && next(session) != nil { session.reconcilePresentation() }
+        for session in Array(sessions.values) where session.logicalPath.isExternal && !session.isClosed { session.reconcilePresentation() }
         let moves = sessions.values.compactMap { session in next(session).map { (session, $0) } }
             .sorted { $0.0.logicalPath < $1.0.logicalPath }
         // 已经放弃、系统文稿还没关完的也占着槽：一起让开，跟着自己的文件夹走，不然后面的同名文件夹顶上来时会被它挡住
         let holding = Set(moves.map(\.0).filter { sessionIDByPath[$0.logicalPath] == $0.id }.map(\.id))
         for (session, _) in moves { unbind(session) }
+        // 没换名字的先核对，对不上的让出槽。已经锁了写盘的（原件移走了）照自己的核对走，结论里有它移去了哪
+        for session in Array(sessions.values) where session.logicalPath.isExternal && next(session) == nil
+            && !session.isClosed && !session.isDetached && !session.isFrozen && !session.backing.isWriteLockedPermanently {
+            if isElsewhere(session) { letGo(session) }
+        }
         for (session, path) in moves where !session.isClosed {
             session.detachIfMoved()
             session.updateLogicalPath(path)
             guard !session.isDetached, !session.isFrozen else { continue }
-            // 只比地址，不要求文件此刻在索引里：盘拔着、等重新授权的照样跟着换名、留着核对，不当成删了
-            let target = store?.url(for: path) ?? store?.candidateFileAddress(for: path)
-            guard !session.backing.isWriteLockedPermanently, sessionIDByPath[path] == nil,
-                  target.map(session.matchesFile) ?? true else {
-                // 没打开成功过的页放掉会话，按新地址重新打开；留着的话，它认着旧地址，点「重试」也没有反应
-                if session.closeIfNeverOpened() { removeClosedSession(session) } else { session.detachAfterFolderRename(expecting: target) }
+            guard !session.backing.isWriteLockedPermanently, sessionIDByPath[path] == nil, !isElsewhere(session) else {
+                letGo(session)
                 continue
             }
             sessionIDByPath[path] = session.id
@@ -352,6 +356,21 @@ open class SessionPool<Session: DocumentSessionCore> {
             if holding.contains(session.id), sessionIDByPath[path] == nil { sessionIDByPath[path] = session.id }
         }
         if !moves.isEmpty { closedSessionRevision += 1 }
+    }
+
+    /// 这条路径现在的地址，不要求文件此刻在索引里：盘拔着的地址还在，等重新授权的没有。
+    private func currentAddress(of path: WorkspacePath) -> URL? { store?.url(for: path) ?? store?.candidateFileAddress(for: path) }
+
+    /// 会话连着的不是这条路径现在的地方。没有地址的不算，页面照旧留着核对，不当成删了。
+    private func isElsewhere(_ session: Session) -> Bool {
+        currentAddress(of: session.logicalPath).map { !session.matchesFile(at: $0) } ?? false
+    }
+
+    /// 不再占着路径。没打开成功过的页放掉会话，按新地址重新打开；留着的话，它认着旧地址，点「重试」也没有反应。
+    private func letGo(_ session: Session) {
+        if session.closeIfNeverOpened() { removeClosedSession(session) } else {
+            session.detachFromOldAddress(expecting: currentAddress(of: session.logicalPath))
+        }
     }
 
     /// 核对原件时文件夹不可访问，会停在那里等。外部文件夹接回来了、换好名字了，马上接着核对：

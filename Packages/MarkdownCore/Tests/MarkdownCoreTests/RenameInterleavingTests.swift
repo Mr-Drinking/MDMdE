@@ -60,8 +60,10 @@ private final class World {
         let id: Int
         /// 真正所在的目录。
         var address: String
-        /// 列表记着的目录：外面改名以后还是旧的，重选才跟上。
+        /// 列表记着的目录：外面改名以后还是旧的，重选、按书签接回来才跟上。
         var listed: String
+        /// 重名加序号以前的名字，只在重选的那一下取。
+        var base = "资料"
         var isMounted = true
     }
 
@@ -124,9 +126,8 @@ private final class World {
         names = [:]
         list.roots = [:]
         for folder in folders where folder.isMounted {
-            let base = (folder.listed as NSString).lastPathComponent
-            var name = base, suffix = 2
-            while used.contains(name) { name = "\(base) \(suffix)"; suffix += 1 }
+            var name = folder.base, suffix = 2
+            while used.contains(name) { name = "\(folder.base) \(suffix)"; suffix += 1 }
             used.insert(name)
             names[folder.id] = WorkspacePath(.external, [name])
             list.roots[WorkspacePath(.external, [name])] = folder.listed
@@ -149,7 +150,7 @@ private final class World {
         let renamed = Dictionary(uniqueKeysWithValues: old.compactMap { id, name in
             names[id].flatMap { $0 == name ? nil : (name, $0) }
         })
-        pool.migrateActiveSessions(using: renamed)
+        pool.externalFoldersDidChange(renamed: renamed)
         if !renamed.isEmpty { channel.publish(FileChangeBatch(internalRewrites: renamed)) }
     }
 
@@ -179,8 +180,8 @@ private final class World {
         writers[created.instanceID] = page
     }
 
-    /// 不经协调的外部改名，里面的文件当场都换了地址。
-    func moveFolder(_ index: Int, to target: String) {
+    /// 不经协调的外部改名，里面的文件当场都换了地址。`isNoticed`：开着的文稿知不知道，不知道的还认着老地方。
+    func moveFolder(_ index: Int, to target: String, isNoticed: Bool) {
         let old = folders[index].address
         for page in pages where page.session.originalURL.path.hasPrefix(old + "/") { page.isDisturbed = true }
         for source in files.allURLs(under: URL(fileURLWithPath: old)).sorted(by: { $0.path < $1.path }) {
@@ -188,7 +189,7 @@ private final class World {
             let path = target + source.path.dropFirst(old.count)
             files.removeSilently(at: source)
             install(text, at: path, owner: owners.removeValue(forKey: source.path) ?? "?")
-            for observer in files.moveObservers { observer(source, URL(fileURLWithPath: path)) }
+            if isNoticed { for observer in files.moveObservers { observer(source, URL(fileURLWithPath: path)) } }
         }
         folders[index].address = target
     }
@@ -200,7 +201,7 @@ private final class World {
 @MainActor
 private final class Simulation {
     private enum Action {
-        case renameOutside, pickAgain, remove, stopRemoving, mountAgain, newcomer, unplug, plugIn, editOutside, replaceOutside
+        case renameOutside, pickAgain, foundAgain, remove, stopRemoving, mountAgain, newcomer, unplug, plugIn, editOutside, replaceOutside
         case open, type, attach, save, saveCopy, close, resolveConflict, hold, release, wait
     }
 
@@ -226,7 +227,7 @@ private final class Simulation {
         random = SeededGenerator(seed: seed)
         log = SequenceRun(seed: seed, verbose: SequenceRun.seeds("RENAME_INTERLEAVING").count == 1)
         var weights: [(Action, Int)] = [
-            (.renameOutside, 2), (.pickAgain, 3), (.remove, 1), (.stopRemoving, 1), (.mountAgain, 1), (.newcomer, 1), (.editOutside, 1), (.replaceOutside, 1),
+            (.renameOutside, 3), (.pickAgain, 3), (.foundAgain, 2), (.remove, 1), (.stopRemoving, 1), (.mountAgain, 1), (.newcomer, 1), (.editOutside, 1), (.replaceOutside, 1),
             (.open, 2), (.type, 4), (.attach, 1), (.save, 2), (.saveCopy, 1), (.close, 2), (.resolveConflict, 1),
             (.hold, 1), (.release, 1), (.wait, 1),
         ]
@@ -266,20 +267,22 @@ private final class Simulation {
         let folder = world.folders[index]
         switch action {
         case .renameOutside:
-            let target = "/外/\(folder.id)/" + ["资料", "文集", "笔记", "资料\(number)"].randomElement(using: &random)!
+            // 有改名的，也有挪了地方、名字还一样的
+            let target = "/外/\(folder.id)/" + ["资料", "文集", "笔记", "资料\(number)", "挪\(number)/资料", "挪\(number)/\(folder.base)"].randomElement(using: &random)!
             guard target != folder.address, world.list.unplugged.isDisjoint(with: [folder.address, target]),
                   world.files.allURLs(under: URL(fileURLWithPath: target)).isEmpty else { return }
-            // 移动通知有当场到的、晚到的、到两次的，也有不来的
-            let delays = (0..<4).map { _ in [[0], [0], [60], [900], []].randomElement(using: &random)! }
-            log.record("外面把\(folder.id)改名为\(target)，通知\(delays)")
+            // 移动通知有当场到的、晚到的、到两次的，也有不来的；还有系统根本不知道挪了的
+            let delays = (0..<4).map { _ in [[0], [0], [60], [900], []].randomElement(using: &random)! }, isNoticed = Int.random(in: 0..<3, using: &random) > 0
+            log.record("外面把\(folder.id)改名为\(target)，通知\(isNoticed ? "\(delays)" : "一直没有")")
             world.files.deliveryDelays = delays
-            world.moveFolder(index, to: target)
+            world.moveFolder(index, to: target, isNoticed: isNoticed)
             world.files.deliveryDelays = []
-        case .pickAgain:
-            guard folder.isMounted, !isRelisting else { return }
+        case .pickAgain, .foundAgain:
+            guard folder.isMounted, !isRelisting, action == .pickAgain || folder.listed != folder.address else { return }
             let gap = [0, 0, 3, 12].randomElement(using: &random)!
-            log.record("重选\(folder.id)（\(folder.address)），隔\(gap)才跟着换名")
+            log.record("\(action == .pickAgain ? "重选" : "按书签接回")\(folder.id)（\(folder.address)），隔\(gap)会话才跟上")
             world.folders[index].listed = folder.address
+            if action == .pickAgain { world.folders[index].base = (folder.address as NSString).lastPathComponent }
             world.relist()
             isRelisting = true
             await breathe(gap)
@@ -296,6 +299,7 @@ private final class Simulation {
             log.record("再挂上\(folder.id)")
             world.folders[index].isMounted = true
             world.folders[index].listed = folder.address
+            world.folders[index].base = (folder.address as NSString).lastPathComponent
             world.relist()
             // 排回原来的位置会让后面的让出名字：一样要换名
             world.noteMounted(folder.id)

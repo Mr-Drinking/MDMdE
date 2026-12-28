@@ -615,7 +615,7 @@ open class DocumentSessionCore {
     @ObservationIgnored public private(set) var originalURL: URL
     @ObservationIgnored var onSpellingChange: ((WorkspacePath) -> Bool)?
     @ObservationIgnored private var pendingMovedToURL: URL?
-    /// 所在的外部文件夹换名字时断开的，照新名字算它应该移去了哪。只是推断，等移动通知证实（`handlePresentedMove`）。
+    /// 所在的外部文件夹换了地方时断开的，照新地址算它应该移去了哪。只是推断，等移动通知证实（`handlePresentedMove`）。
     @ObservationIgnored private var expectedMove: URL?
     @ObservationIgnored private var externalCheckTimer: SessionTimer?
     @ObservationIgnored var onDetach: ((DocumentSessionCore) -> Void)?
@@ -928,8 +928,8 @@ open class DocumentSessionCore {
         }
     }
 
-    /// 所在的外部文件夹换了名字，原来的地址对不上了：断开。移动通知可能还没到，记下它应该在哪。
-    func detachAfterFolderRename(expecting url: URL?) {
+    /// 所在的外部文件夹换了地方，原来的地址对不上了：断开。移动通知可能还没到，记下它应该在哪。
+    func detachFromOldAddress(expecting url: URL?) {
         detach(.deletedRemotely)
         expectedMove = url
     }
@@ -1741,7 +1741,13 @@ open class DocumentSessionCore {
         guard force || statDate != knownDiskModificationDate else { return .skipped }
         // 修改时间变了不等于内容变了，读出来比内容。内容和修改时间在同一次协调读取里拿：
         // 分两次的话，读完内容再看时间时文件可能又被改了一次，没读到的那一版就被当成已知的了
+        let address = fileURL
         guard let disk = await coordinatedReadDataWithModDate() else { return .readFailed }
+        // 读的时候原件在外面只改了大小写，会话跟着换了地址，旧名字上也许又放了另一个文件，读到的是那一份：不算数，按现在的地址再读
+        guard PathIdentity.equalsDiskURL(address, fileURL, caseSensitive: true) else {
+            scheduleExternalModificationCheck(force: true)
+            return .skipped
+        }
         // 读盘期间会话可能关了、和原件断开了，或者 UIDocument 自己先重读并报了冲突
         guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
               state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return .skipped }

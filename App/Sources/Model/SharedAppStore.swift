@@ -1595,7 +1595,7 @@ final class SharedAppStore {
         for name in changes.removed { publishInternalDelete(name) }
         let mappings = Dictionary(changes.renamed.map { ($0.old, $0.new) }, uniquingKeysWith: { first, _ in first })
         renameWaitingBackups(using: mappings)
-        sessions.migrateActiveSessions(using: mappings)
+        sessions.externalFoldersDidChange(renamed: mappings)
         publishInternalRewrites(mappings)
         store.persistFollowedExternalNames()
         sessions.retryRemovalChecks()

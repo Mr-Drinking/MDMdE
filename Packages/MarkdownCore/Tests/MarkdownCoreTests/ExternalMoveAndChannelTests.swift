@@ -840,6 +840,27 @@ extension ExternalMoveAndChannelTests {
         XCTAssertTrue(old.backing.isWriteLockedPermanently)
     }
 
+    /// 一份扫完，只巡检它自己那几篇：别处的有没有变，等那一份扫完再说。没说是哪一份的，全部都看。
+    func testRescanChecksOnlyDocumentsInTheScannedPart() async throws {
+        let first = UUID(), second = UUID()
+        let places: [(part: IndexPart, folder: WorkspacePath)] = [
+            (.local, WorkspacePath(.local)), (.iCloud, WorkspacePath(.iCloud)),
+            (.external(first), WorkspacePath(externalFolder: first)), (.external(second), WorkspacePath(externalFolder: second)),
+        ]
+        for scanned in places.map(\.part) + [nil] {
+            let w = World()
+            var documents: [(part: IndexPart, session: DocumentSessionCore)] = []
+            for place in places { documents.append((place.part, try await w.openExact(place.folder.appending("甲.md")))) }
+            for document in documents { w.files.removeSilently(at: document.session.fileURL) }
+            w.channel.publish(.init(isRescan: true, rescannedPart: scanned))
+            await w.pool.checkExternalModifications(in: scanned).value
+            await w.clock.advance(by: 150)
+            for document in documents {
+                XCTAssertEqual(document.session.isDetached, scanned == nil || scanned == document.part, "扫的是\(String(describing: scanned))，看\(document.part)")
+            }
+        }
+    }
+
     func testRandomMoveDuringHeldSave() async throws {
         for seed in SequenceRun.seeds("EXTERNAL_MOVE") {
             var rng = SeededGenerator(seed: seed)

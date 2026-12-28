@@ -416,7 +416,6 @@ final class WorkspaceStore {
     /// 一份扫完，换上。
     private func apply(_ output: ScanOutput, to part: IndexPart) {
         var changes: FileChangeCoalescer.DiffResult?
-        var scope = RescanScope.local
         var ignoresDeletions = false
         switch (part, output) {
         case (.local, .local(let scan)):
@@ -424,7 +423,6 @@ final class WorkspaceStore {
             localPart = scan.part
             if !scan.isUnchanged { composeIndex() }
         case (.iCloud, .iCloud(let scan, let documents)):
-            scope = .iCloud
             changes = scan?.diff
             // 容器换了、正在接上或断开：里面少了的不算删掉
             ignoresDeletions = !suppressesAllICloudDiffTokens.isEmpty || isICloudFrozen || !iCloudState.isAvailable
@@ -444,7 +442,6 @@ final class WorkspaceStore {
             // 重新选过的，里面一样，名字也可能变了
             let isRenamed = workspaces.contains { $0.id == id && $0.displayName != externalMounts.name(of: id) }
             if !scan.isUnchanged || isRenamed || !absorbed.isEmpty { composeIndex() }
-            scope = .externalFolder(WorkspacePath(externalFolder: id))
             changes = scan.diff
         default:
             return
@@ -457,7 +454,7 @@ final class WorkspaceStore {
                 || !ignoresDeletions && !suppressed.contains(where: change.path.isSameOrDescendant)
         }
         onFileChanges(FileChangeBatch(
-            changes: reported, caseOrNFCRenames: changes?.caseOrNFCRenames ?? [:], isRescan: true, rescanScope: scope
+            changes: reported, caseOrNFCRenames: changes?.caseOrNFCRenames ?? [:], isRescan: true, rescannedPart: part
         ))
     }
 

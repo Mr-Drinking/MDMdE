@@ -46,24 +46,6 @@ public struct FileChange: Equatable, Sendable {
     }
 }
 
-/// 一次重新扫描扫的是哪一处。各处各扫各的，扫完只巡检里面的文稿。
-public enum RescanScope: Equatable, Sendable {
-    case everything
-    case local
-    case iCloud
-    /// 一个外部文件夹。
-    case externalFolder(WorkspacePath)
-
-    public func contains(_ path: WorkspacePath) -> Bool {
-        switch self {
-        case .everything: true
-        case .local: path.scope == .local
-        case .iCloud: path.isInICloud
-        case .externalFolder(let folder): path.isSameOrDescendant(of: folder)
-        }
-    }
-}
-
 public struct FileChangeBatch: Equatable, Sendable {
     public let changes: [FileChange]
     /// 仅应用内操作（改名、移动，外部文件夹并到了别处）填充；外部移动永远为空。
@@ -73,7 +55,8 @@ public struct FileChangeBatch: Equatable, Sendable {
     /// 仅大小写或 NFC/NFD 写法变化（旧路径→新路径），不断开、不重建预览。
     public let caseOrNFCRenames: [WorkspacePath: WorkspacePath]
     public let isRescan: Bool
-    public let rescanScope: RescanScope
+    /// 重新扫描扫的是哪一份，扫完只巡检里面的文稿。为 nil 是全部。
+    public let rescannedPart: IndexPart?
 
     public init(
         changes: [FileChange] = [],
@@ -81,14 +64,14 @@ public struct FileChangeBatch: Equatable, Sendable {
         mergesIntoExisting: Bool = false,
         caseOrNFCRenames: [WorkspacePath: WorkspacePath] = [:],
         isRescan: Bool = false,
-        rescanScope: RescanScope = .everything
+        rescannedPart: IndexPart? = nil
     ) {
         self.changes = changes
         self.internalRewrites = internalRewrites
         self.mergesIntoExisting = mergesIntoExisting
         self.caseOrNFCRenames = caseOrNFCRenames
         self.isRescan = isRescan
-        self.rescanScope = rescanScope
+        self.rescannedPart = rescannedPart
     }
 
     public var isEmpty: Bool {
@@ -315,7 +298,7 @@ public final class FileChangeChannel {
             mergesIntoExisting: batch.mergesIntoExisting,
             caseOrNFCRenames: batch.caseOrNFCRenames,
             isRescan: batch.isRescan,
-            rescanScope: batch.rescanScope
+            rescannedPart: batch.rescannedPart
         )
         guard !normalized.isEmpty else { return }
         let snapshot = listeners

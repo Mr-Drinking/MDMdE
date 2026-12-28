@@ -9,25 +9,6 @@
 import Foundation
 import MarkdownCore
 
-/// 文件索引的一份。一份卡在提供器上，别的照常。
-nonisolated enum IndexPart: Hashable, Sendable {
-    /// App 自己的文稿目录。
-    case local
-    /// 专属 iCloud 容器。
-    case iCloud
-    /// 挂着的一个外部文件夹，按工作区 ID。
-    case external(UUID)
-
-    /// 成批读这里的文稿排哪一队（`FileCoordination`）。外部文件夹不按名字：停住的那个移除以后，后来的可能还叫这个名字，不能排进占满的那一队。
-    var readingLane: String {
-        switch self {
-        case .local: "local"
-        case .iCloud: "iCloud"
-        case .external(let id): id.uuidString
-        }
-    }
-}
-
 /// 一份扫出来是什么样。
 nonisolated struct ScannedPart: Equatable, Sendable {
     /// 一个根文件夹。

@@ -811,13 +811,13 @@ final class WindowModelTests: XCTestCase {
         win.openFile(try await app.store.createDocument(in: folder, named: "附件"))
         let source = win.selectedID, root = try XCTUnwrap(app.store.workspace(at: folder))
         win.beginAddressEditing()
-        XCTAssertTrue(win.submitAddress("Settings://附件/\(folder.name)", usesSidebar: false))
+        XCTAssertTrue(win.submitAddress("Settings://附件/Local:\(folder.name)", usesSidebar: false))
         XCTAssertFalse(win.isAddressEditing)
         XCTAssertEqual(win.currentPage, .settings(.assetFolder(.folder(root.id))))
         XCTAssertEqual(win.currentTab.openerID, source)
-        XCTAssertEqual(win.currentAddressDisplayText, "附件/\(folder.name)", "平时不写「设置/」（作者定）")
-        XCTAssertEqual(win.currentEditableAddress, "Settings://附件/\(folder.name)")
-        XCTAssertEqual(win.title(of: win.currentTab), folder.name)
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/Local:\(folder.name)", "平时不写「设置/」（作者定）")
+        XCTAssertEqual(win.currentEditableAddress, "Settings://附件/Local:\(folder.name)")
+        XCTAssertEqual(win.title(of: win.currentTab), "Local:\(folder.name)")
         XCTAssertEqual(win.subtitle(of: win.currentTab), "Settings://附件", "名称下面不写它自己这一级（作者定）")
 
         let settings = win.selectedID
@@ -856,14 +856,30 @@ final class WindowModelTests: XCTestCase {
         for destination in [WorkspacePath(.local), WorkspacePath(.iCloud)] { _ = try await store.createDocument(in: destination, named: "散稿") }
         XCTAssertEqual(names(), [["根目录", folder.name], ["根目录", folder.name], ["资料"]])
         let listed = WorkspaceScope.allCases.flatMap(win.store.settingsFolders)
-        XCTAssertEqual(
-            listed.map(\.section), ["本地工作区", "本地工作区", "iCloud工作区", "iCloud工作区", "我的\(store.localDeviceName)"]
-        )
+        XCTAssertEqual(listed.map(\.scope), [.local, .local, .iCloud, .iCloud, .external])
         XCTAssertEqual(
             listed.map { win.title(of: .assetFolder($0.target)) },
-            ["本地工作区根目录", "\(folder.name)（本地工作区）", "iCloud工作区根目录", "\(folder.name)（iCloud工作区）", "资料"]
+            ["Local:", "Local:\(folder.name)", "iCloud:", "iCloud:\(folder.name)", "External:资料"]
+        )
+        XCTAssertEqual(
+            listed.map { win.settingsMap.path(to: .assetFolder($0.target)) },
+            ["Settings://附件/Local:", "Settings://附件/Local:\(folder.name)", "Settings://附件/iCloud:", "Settings://附件/iCloud:\(folder.name)", "Settings://附件/External:资料"]
         )
         XCTAssertEqual(win.settingsMap.children(of: .attachments), listed.map { .assetFolder($0.target) }, "搜出来的先后和页面上一样")
+        // 根目录散文件页可经末尾带冒号的路径直达，地址栏与标签条同样显示单段前缀
+        XCTAssertTrue(win.submitAddress("Settings://附件/Local:", usesSidebar: false))
+        XCTAssertEqual(win.currentPage, .settings(.assetFolder(.localRoot)))
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/Local:")
+        XCTAssertEqual(win.currentEditableAddress, "Settings://附件/Local:")
+        XCTAssertEqual(win.title(of: win.currentTab), "Local:")
+        XCTAssertEqual(win.subtitle(of: win.currentTab), "Settings://附件")
+        XCTAssertTrue(win.submitAddress("Settings://附件/iCloud:", usesSidebar: false))
+        XCTAssertEqual(win.currentPage, .settings(.assetFolder(.iCloudRoot)))
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/iCloud:")
+        XCTAssertEqual(win.resolvePath("Settings://附件/\(folder.name)"), .notFound, "漏写前缀不走路径直达")
+        XCTAssertEqual(win.resolvePath("Settings://附件/Local:\(folder.name)"), .settings(.assetFolder(listed[1].target)))
+        XCTAssertEqual(win.resolvePath("Settings://附件/iCloud:\(folder.name)"), .settings(.assetFolder(listed[3].target)))
+        XCTAssertEqual(win.resolvePath("Settings://附件/External:资料"), .settings(.assetFolder(listed[4].target)))
     }
 
     /// 根文件夹改名，它那一级跟着改名；移除了，记录里的换成「附件」。
@@ -873,9 +889,9 @@ final class WindowModelTests: XCTestCase {
         let place = SettingsPlace.assetFolder(.folder(try XCTUnwrap(app.store.workspace(at: made)).id))
         win.presentSettings(at: .attachments)
         win.presentSettings(at: place)
-        XCTAssertEqual(win.currentAddressDisplayText, "附件/稿子")
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/Local:稿子")
         let renamed = try await app.store.rename(path: made, to: "旧稿")
-        XCTAssertEqual(win.currentAddressDisplayText, "附件/旧稿")
+        XCTAssertEqual(win.currentAddressDisplayText, "附件/Local:旧稿")
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: renamed)))
         await app.store.rescanAllWorkspacesAsync()
         XCTAssertEqual(win.title(of: place), "")

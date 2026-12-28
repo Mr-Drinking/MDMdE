@@ -275,7 +275,7 @@ final class LinkCheckTests: XCTestCase {
         let env = try makeFolderEnvironment()
         try makeFolder(env, "Documents/斟酌笔记", [
             "稿.md": "[云](iCloud://随笔/云.md#节)[外](External://资料/手册)[旁](../别处/甲.md)[坏](iCloud://随笔/没有.md)[差](iCloud://随笔/yun.MD)[没标题](iCloud://随笔/云.md#没有)"
-                + "[没挂](External://没挂的/a.md)[设置](Settings://附件/斟酌笔记)[没这一级](Settings://附件/没有的)[开头](icloud://随笔/云.md)\n",
+                + "[没挂](External://没挂的/a.md)[设置](Settings://附件/Local:斟酌笔记)[漏前缀](Settings://附件/斟酌笔记)[没这一级](Settings://附件/没有的)[开头](icloud://随笔/云.md)\n",
             "图.png": "",
         ])
         try makeFolder(env, "Documents/别处", ["甲.md": "[稿](../斟酌笔记/稿.md)\n![](../斟酌笔记/图.png)\n[图](../斟酌笔记/图.png)\n"])
@@ -288,7 +288,7 @@ final class LinkCheckTests: XCTestCase {
         let report = try await report(for: session, in: app)
         XCTAssertEqual(reasons(report), [
             "iCloud://随笔/没有.md": .noFile, "iCloud://随笔/yun.MD": .wrongCase(actual: "iCloud://随笔/Yun.md"), "iCloud://随笔/云.md#没有": .noAnchor("没有"),
-            "Settings://附件/没有的": .noSetting, "icloud://随笔/云.md": .misspelled(correct: "iCloud://%E9%9A%8F%E7%AC%94/%E4%BA%91.md"),
+            "Settings://附件/斟酌笔记": .noSetting, "Settings://附件/没有的": .noSetting, "icloud://随笔/云.md": .misspelled(correct: "iCloud://%E9%9A%8F%E7%AC%94/%E4%BA%91.md"),
         ])
         XCTAssertEqual(report.unchecked, 1, "这台设备上没有挂的文件夹，里面有什么不知道")
 

@@ -470,15 +470,20 @@ final class WorkspaceLogicTests: XCTestCase {
     /// 开头改对了，后面的名字只差大小写的也一起改对，照着写就打得开。没有的、认不出的不动。
     func testCorrectionsReachTheRealName() {
         let id = UUID(), files: Set<WorkspacePath> = ["iCloud://Notes/README.md", "iCloud://Notes/a b.md", "Work/甲.md", "真有／斜杠.md"], folders: Set<WorkspacePath> = ["iCloud://Notes", "Work"]
-        let settings = SettingsMap(folders: [.init(target: .folder(id), name: "Work", section: "本地工作区")])
+        let settings = SettingsMap(folders: [
+            .init(target: .localRoot, scope: .local, name: "根目录"),
+            .init(target: .folder(id), scope: .local, name: "Work"),
+        ])
         let cases = [
             "iCloud://notes/readme.md?x#节": "iCloud://Notes/README.md?x#节", "iCloud://notes/readme": "iCloud://Notes/README.md", "iCloud://NOTES/A%20B.md": "iCloud://Notes/a%20b.md",
             "iCloud://notes/": "iCloud://Notes/", "Local://work": "Local://Work", "Local://work/甲.md": "Local://Work/甲.md",
-            "Settings://附件/work": "Settings://附件/Work", "Settings://关于斟酌/法律信息/gpl-3.0": "Settings://关于斟酌/法律信息/GPL-3.0",
+            "Settings://附件/local:work": "Settings://附件/Local:Work", "Settings://附件/local:": "Settings://附件/Local:",
+            "Settings://关于斟酌/法律信息/gpl-3.0": "Settings://关于斟酌/法律信息/GPL-3.0",
             // 后面的斜杠也打成了全角的
-            "Local://Work／甲.md#节": "Local://Work/甲.md#节", "iCloud://notes%EF%BC%8Freadme.md": "iCloud://Notes/README.md", "Settings://附件／Work": "Settings://附件/Work",
+            "Local://Work／甲.md#节": "Local://Work/甲.md#节", "iCloud://notes%EF%BC%8Freadme.md": "iCloud://Notes/README.md",
+            "Settings://附件／Local:Work": "Settings://附件/Local:Work", "Settings://附件／local:work": "Settings://附件/Local:Work",
         ]
-        let right: Set = ["Local://真有／斜杠.md", "iCloud://Notes/README.md", "Local://Work/", "Settings://附件", "iCloud://没有的/a.md", "Settings://没有的", "iCloud://", "https://a.com"]
+        let right: Set = ["Local://真有／斜杠.md", "iCloud://Notes/README.md", "Local://Work/", "Settings://附件", "Settings://附件/Work", "iCloud://没有的/a.md", "Settings://没有的", "iCloud://", "https://a.com"]
         let found = LinkDestination.corrections(of: Set(cases.keys).union(right), files: files, folders: folders, settings: settings)
         XCTAssertEqual(found, cases)
         for link in found.values {

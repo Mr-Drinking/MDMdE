@@ -16,14 +16,17 @@ public enum WorkspaceScope: String, CaseIterable, Identifiable, Hashable, Sendab
 
     public var id: Self { self }
 
-    /// 路径写全时的开头（作者定）。写法照网址，只写一段的`iCloud/…`会和同名的文件夹分不清。
-    public var prefix: String {
+    /// 写全路径里的协议名（`Local`、`iCloud`、`External`），「设置 › 附件」的路径段也用它开头（`Local:斟酌笔记`、`Local:`）。
+    public var scheme: String {
         switch self {
-        case .local: "Local://"
-        case .iCloud: "iCloud://"
-        case .external: "External://"
+        case .local: "Local"
+        case .iCloud: "iCloud"
+        case .external: "External"
         }
     }
+
+    /// 路径写全时的开头（作者定）。写法照网址，只写一段的`iCloud/…`会和同名的文件夹分不清。
+    public var prefix: String { "\(scheme)://" }
 
     /// 文件面板里这一节的标题（作者定，2026-12-14）：本地工作区、iCloud工作区、我的iPhone（iPad 上为我的iPad，和「文件」App 一致）。
     /// `localDeviceName` 是 `iPhone` 或 `iPad`（App 的 `WorkspaceStore.localDeviceName`）。

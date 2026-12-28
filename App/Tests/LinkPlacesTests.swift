@@ -288,12 +288,20 @@ final class LinkPlacesTests: XCTestCase {
         XCTAssertNil(bare.window.revealTarget)
     }
 
-    /// 设置的各级一样按选项、按菜单里指定的打开。没有这一级的、大小写不对的留在原处，说一声。
+    /// 设置的各级一样按选项、按菜单里指定的打开。没有这一级的、漏写前缀的、大小写不对的留在原处，说一声。
     func testLinksToSettings() async throws {
         let app = try await makeApp(), window = app.window
-        let folder = try XCTUnwrap(app.store.workspace(at: "日记"))
+        let diary = try XCTUnwrap(app.store.workspace(at: "日记"))
+        let localNotes = try XCTUnwrap(app.store.workspace(at: "笔记"))
+        let cloudNotes = try XCTUnwrap(app.store.workspace(at: "iCloud://笔记"))
+        let external = try XCTUnwrap(app.store.workspace(at: try XCTUnwrap(app.store.externalNames.path(of: "External://资料"))))
         for (link, place) in [
-            ("Settings://", SettingsPlace.main), ("Settings://%E9%99%84%E4%BB%B6", .attachments), ("Settings://附件/日记/", .assetFolder(.folder(folder.id))),
+            ("Settings://", SettingsPlace.main), ("Settings://%E9%99%84%E4%BB%B6", .attachments),
+            ("Settings://附件/Local:", .assetFolder(.localRoot)),
+            ("Settings://附件/Local:日记/", .assetFolder(.folder(diary.id))),
+            ("Settings://附件/Local:笔记", .assetFolder(.folder(localNotes.id))),
+            ("Settings://附件/iCloud:笔记", .assetFolder(.folder(cloudNotes.id))),
+            ("Settings://附件/External:资料", .assetFolder(.folder(external.id))),
             ("Settings://关于斟酌/法律信息/GPL-3.0", .legalText(.gpl)),
         ] {
             let count = window.tabs.count
@@ -305,21 +313,24 @@ final class LinkPlacesTests: XCTestCase {
         }
         await tap("Settings://%E6%B2%A1%E6%9C%89%E7%9A%84", in: app)
         XCTAssertEqual(alert(in: app), ["找不到设置", "链接“Settings://没有的”指向的设置不存在或已改名。", "好"])
-        await tap("Settings://附件/没有的", in: app)
-        XCTAssertEqual(alert(in: app), ["找不到设置", "链接“Settings://附件/没有的”指向的设置不在这台设备上，或已改名。", "好"])
-        // 附件页上两节里各有一个「笔记」，要写明是哪一个
-        await tap("Settings://附件/笔记", in: app)
-        XCTAssertEqual(alert(in: app), [
-            "找不到设置", "“附件”里有2个同名的文件夹，链接“Settings://附件/笔记”应写明是“笔记（本地工作区）”或“笔记（iCloud工作区）”。", "好",
-        ])
-        await tap("Settings://关于斟酌/法律信息/gpl-3.0", in: app)
-        let request = try XCTUnwrap(window.pendingMissingLocalLink)
-        XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“Settings://关于斟酌/法律信息/gpl-3.0”应为“Settings://关于斟酌/法律信息/GPL-3.0”。", "打开", "好"])
-        XCTAssertEqual(window.currentDocument, "笔记/稿.md")
-        window.ask(.missingLink(request))
-        window.confirmMissingLink(request)
-        XCTAssertEqual(window.currentPage.settingsPlace, .legalText(.gpl))
-        window.closeTab(window.selectedID)
+        for link in ["Settings://附件/没有的", "Settings://附件/笔记", "Settings://附件/日记"] {
+            await tap(link, in: app)
+            XCTAssertEqual(alert(in: app), ["找不到设置", "链接“\(link)”指向的设置不在这台设备上，或已改名。", "好"], link)
+        }
+        for (wrong, right, target) in [
+            ("Settings://关于斟酌/法律信息/gpl-3.0", "Settings://关于斟酌/法律信息/GPL-3.0", SettingsPlace.legalText(.gpl)),
+            ("Settings://附件/local:日记", "Settings://附件/Local:日记", .assetFolder(.folder(diary.id))),
+            ("Settings://附件/local:", "Settings://附件/Local:", .assetFolder(.localRoot)),
+        ] {
+            await tap(wrong, in: app)
+            let request = try XCTUnwrap(window.pendingMissingLocalLink, wrong)
+            XCTAssertEqual(alert(in: app), ["链接写法有误", "链接“\(wrong)”应为“\(right)”。", "打开", "好"], wrong)
+            XCTAssertEqual(window.currentDocument, "笔记/稿.md", wrong)
+            window.ask(.missingLink(request))
+            window.confirmMissingLink(request)
+            XCTAssertEqual(window.currentPage.settingsPlace, target, wrong)
+            window.closeTab(window.selectedID)
+        }
         // 没有指定的照选项：就在这一页里换过去，「<」回得来
         window.openPlacement = .replaceCurrent
         window.openMarkdownLink("Settings://外观", fromDocument: "笔记/稿.md")

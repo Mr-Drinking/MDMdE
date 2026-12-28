@@ -49,11 +49,13 @@ final class CopyPathTests: SwipeTestCase {
         win.copyPath(of: root)
         XCTAssertEqual(UIPasteboard.general.string, root.address)
         try await paste(into: "[库](|)", expecting: "[库](\(root.address)/|)", "文件夹")
-        // 设置的总是写全的
-        let place = SettingsPlace.appearance
-        win.copyPath(of: place)
-        XCTAssertEqual(UIPasteboard.general.string, win.settingsMap.path(to: place))
-        try await paste(into: "[设置](|)", expecting: "[设置](\(LinkAddress.encoded(win.settingsMap.path(to: place)))|)", "设置")
+        // 设置的总是写全的，附件根文件夹里的冒号保留原样
+        let rootFolder = try XCTUnwrap(win.store.workspace(at: root))
+        for place in [SettingsPlace.appearance, .assetFolder(.folder(rootFolder.id))] {
+            win.copyPath(of: place)
+            XCTAssertEqual(UIPasteboard.general.string, win.settingsMap.path(to: place))
+            try await paste(into: "[设置](|)", expecting: "[设置](\(LinkAddress.encoded(win.settingsMap.path(to: place)))|)", "设置")
+        }
         // 别处来的字，长得一样也照原样
         UIPasteboard.general.string = full
         try await paste(into: "[甲](|)", expecting: "[甲](\(full)|)", "别处来的字")

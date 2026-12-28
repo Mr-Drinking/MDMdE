@@ -524,10 +524,11 @@ private struct AssetFolderRow: View {
     var body: some View {
         let place = SettingsPlace.assetFolder(folder.target)
         let setting = model.store.assetFolderSetting(for: folder.target) ?? .standard
+        let section = folder.scope.sectionTitle(localDeviceName: model.store.localDeviceName)
         SettingsLink(place: place, value: "\(setting.placement.displayTitle) · \(setting.folderName)") {
             Label { Text(folder.name) } icon: { icon.foregroundStyle(Color.accentColor) }
         }
-        .accessibilityLabel("\(folder.name)，\(folder.section)，\(setting.placement.displayTitle)，\(setting.folderName)")
+        .accessibilityLabel("\(folder.name)，\(section)，\(setting.placement.displayTitle)，\(setting.folderName)")
     }
 
     @ViewBuilder

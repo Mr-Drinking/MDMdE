@@ -61,8 +61,8 @@ final class FolderNamesShownTests: SwipeTestCase {
         check("地址栏", win.currentAddressDisplayText, "Sub/里.md")
         check("标签页第二行", win.subtitle(of: win.currentTab), "External://Docs/Sub")
         check("往上走", win.upLevelsForCurrentDocument().map(\.title).joined(separator: "|"), "Sub|Docs")
-        check("附件设置", win.title(of: .assetFolder(.folder(try XCTUnwrap(m.store.workspace(at: m.root)).id))), "Docs")
-        check("设置的路径", win.settingsMap.path(to: .assetFolder(.folder(try XCTUnwrap(m.store.workspace(at: m.root)).id))), "Settings://附件/Docs")
+        check("附件设置", win.title(of: .assetFolder(.folder(try XCTUnwrap(m.store.workspace(at: m.root)).id))), "External:Docs")
+        check("设置的路径", win.settingsMap.path(to: .assetFolder(.folder(try XCTUnwrap(m.store.workspace(at: m.root)).id))), "Settings://附件/External:Docs")
 
         XCTAssertEqual(win.searchFiles("docs/readme"), [m.root.appending("README.md")], "搜索按名字找")
 

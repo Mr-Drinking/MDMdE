@@ -178,7 +178,6 @@ extension LinkCheck.BrokenLink {
         case .wrongCase(let actual): return "大小写不一致，应为“\(ShownPath.correctedPart(of: path ?? actual, as: actual))”"
         case .misspelled(let correct): return "链接写法有误，应为“\(LinkAddress.readable(correct))”"
         case .noSetting: return "设置里没有“\(name)”"
-        case .ambiguousSetting(let titles): return "有\(titles.count)个同名的文件夹，应写成\(titles.map { "“\($0)”" }.joined(separator: "或"))"
         case .fullAddressInMedia: return "图片、音频和视频只能用所在根文件夹里的，应写相对路径"
         case .noAnchor(let id):
             return path == documentPath ? "此文件里没有标题“\(id)”" : "“\(name)”里没有标题“\(id)”"

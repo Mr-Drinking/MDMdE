@@ -207,23 +207,32 @@ final class LinkCheckTests: XCTestCase {
     /// 设置的各级也查。根文件夹还没列齐时，「附件」里找不到的不知道有没有，别处的照常。
     func testLinksToSettingsAreChecked() async {
         let links = [
-            link("Settings://"), link("Settings://附件/日记#x"), link("Settings://%E5%A4%96%E8%A7%82/"),
+            link("Settings://"), link("Settings://附件/Local:日记#x"), link("Settings://附件/Local:"), link("Settings://%E5%A4%96%E8%A7%82/"),
+            link("Settings://附件/local:日记"), link("Settings://附件/local:"),
             link("Settings://附件/没有的"), link("Settings://没有的"), link("Settings://关于斟酌/法律信息/gpl-3.0"),
         ]
-        let folders = [SettingsMap.Folder(target: .folder(UUID()), name: "日记", section: "本地工作区")]
+        let folders: [SettingsMap.Folder] = [
+            .init(target: .localRoot, scope: .local, name: "根目录"),
+            .init(target: .folder(UUID()), scope: .local, name: "日记"),
+        ]
         for isListed in [true, false] {
             let result = await check(links, files: ["库/文/稿.md"], settings: SettingsMap(folders: folders, areFoldersListed: isListed))
             var expected: [String: Reason] = [
+                "Settings://附件/local:日记": .misspelled(correct: "Settings://附件/Local:日记"),
+                "Settings://附件/local:": .misspelled(correct: "Settings://附件/Local:"),
                 "Settings://没有的": .noSetting, "Settings://关于斟酌/法律信息/gpl-3.0": .misspelled(correct: "Settings://关于斟酌/法律信息/GPL-3.0"),
             ]
             if isListed { expected["Settings://附件/没有的"] = .noSetting }
             XCTAssertEqual(result.broken, expected)
             XCTAssertEqual(result.unchecked, isListed ? 0 : 1)
         }
-        // 写的时候只有一个，后来 iCloud 里也有了同名的
-        let both = folders + [SettingsMap.Folder(target: .folder(UUID()), name: "日记", section: "iCloud工作区")]
-        let result = await check([link("Settings://附件/日记")], files: ["库/文/稿.md"], settings: SettingsMap(folders: both))
-        XCTAssertEqual(result.broken, ["Settings://附件/日记": .ambiguousSetting(["日记（本地工作区）", "日记（iCloud工作区）"])])
+        // 漏写前缀一律按找不到处理，即使有同名文件夹
+        let both = folders + [SettingsMap.Folder(target: .folder(UUID()), scope: .iCloud, name: "日记")]
+        let result = await check(
+            [link("Settings://附件/日记"), link("Settings://附件/Local:日记"), link("Settings://附件/iCloud:日记")],
+            files: ["库/文/稿.md"], settings: SettingsMap(folders: both)
+        )
+        XCTAssertEqual(result.broken, ["Settings://附件/日记": .noSetting])
     }
 
     /// 开头写错的，后面的名字也写错了大小写：说的是全改对的样子，照着改完就不断了。

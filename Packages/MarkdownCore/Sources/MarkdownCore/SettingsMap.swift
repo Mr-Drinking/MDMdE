@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 设置各级的名字和路径（`Settings://附件/斟酌笔记`）：写出来、照着找回去、按名字搜。规矩和文稿的路径一样，只是开头一定要写。
+// 设置各级的名字和路径（`Settings://附件/Local:斟酌笔记`）：写出来、照着找回去、按名字搜。规矩和文稿的路径一样，只是开头一定要写。
 
 import Foundation
 
@@ -44,25 +44,24 @@ extension SettingsPlace.LegalText {
 
 /// 每一级下面有哪些。根文件夹随时会增减、改名，要用时现拼一份，不留着。
 public struct SettingsMap: Sendable {
-    /// 「附件」里列着的一个根文件夹。
+    /// 「附件」里列着的一个根文件夹或根目录。
     public struct Folder: Sendable {
         public let target: AssetFolderTarget
+        /// 在哪一处（本地、iCloud、外部）。写进路径、独立成页时用它开头（`Local:斟酌笔记`、`Local:`）
+        public let scope: WorkspaceScope
         /// 在那一节里叫什么。页面上按节分开列，只写它
         public let name: String
-        /// 在文件面板的哪一节里，页面上是小标题
-        public let section: String
 
-        public init(target: AssetFolderTarget, name: String, section: String) {
+        public init(target: AssetFolderTarget, scope: WorkspaceScope, name: String) {
             self.target = target
+            self.scope = scope
             self.name = name
-            self.section = section
         }
     }
 
     public static let prefix = "Settings://"
 
-    /// `name` 是页面上列着的，几个可以一样；`title` 分得开。
-    private let folders: [(target: AssetFolderTarget, name: String, title: String)]
+    private let folders: [(target: AssetFolderTarget, title: String)]
     private let components: [(id: String, title: String)]
     private let areFoldersListed: Bool
 
@@ -71,12 +70,14 @@ public struct SettingsMap: Sendable {
     ///   - components: 第三方组件，标识是 `ThirdPartyNotices.Component.id`。同名不同版本的，名字写成标识（`d3-array@2.12.1`）。
     public init(folders: [Folder] = [], areFoldersListed: Bool = true, components: [(id: String, name: String)] = []) {
         self.areFoldersListed = areFoldersListed
-        // 自己成一页、写进路径时前面没有小标题，光看名字就要分得开：根目录写上是哪一节的；文件夹和别的重名（本地、iCloud 常各有一个
-        // 「斟酌笔记」），后面添上它在哪一节。路径不分大小写，这里也不分
-        let names = folders.map { $0.target.isRoot ? $0.section + $0.name : $0.name }
-        let nameCounts = Dictionary(names.map { ($0.lowercased(), 1) }, uniquingKeysWith: +)
-        self.folders = zip(folders, names).map { folder, name in
-            (folder.target, name, folder.target.isRoot || nameCounts[name.lowercased()] == 1 ? name : "\(name)（\(folder.section)）")
+        // 自己成一页、写进路径时前面没有小标题，统一用所在处加冒号作单段前缀（`Local:斟酌笔记`、`iCloud:斟酌笔记`、`External:资料`）；
+        // 根目录散文件末尾带冒号、不接名字（`Local:`、`iCloud:`），不与普通文件夹撞名，每一截 `/` 都对应完整页面。
+        self.folders = folders.map { folder in
+            assert(folder.target != .localRoot || folder.scope == .local)
+            assert(folder.target != .iCloudRoot || folder.scope == .iCloud)
+            assert(folder.target.isRoot || !folder.name.isEmpty)
+            let title = folder.target.isRoot ? "\(folder.scope.scheme):" : "\(folder.scope.scheme):\(folder.name)"
+            return (folder.target, title)
         }
         let componentCounts = Dictionary(components.map { ($0.name, 1) }, uniquingKeysWith: +)
         self.components = components.map { ($0.id, componentCounts[$0.name] == 1 ? $0.name : $0.id) }
@@ -121,8 +122,6 @@ public struct SettingsMap: Sendable {
         case exact(SettingsPlace)
         /// 只差大小写，真名是这一级。
         case caseMismatch(SettingsPlace)
-        /// 「附件」里有几个文件夹都叫这个名字，不知道说的是哪一个。
-        case ambiguous([SettingsPlace])
         case missing
         /// 根文件夹还没列齐，说不出有没有。
         case unknown
@@ -132,12 +131,26 @@ public struct SettingsMap: Sendable {
     public func match(_ path: String) -> Match {
         let path = path.trimmingCharacters(in: Self.padding)
         if let place = place(at: path, []) { return .exact(place) }
+        // 同处有两个只差大小写的文件夹时，只把前缀写错大小写的（`local:notes`）优先对回文件夹名一字不差的那一个
+        if let normalized = canonicalizingAttachmentScope(in: path), let place = place(at: normalized, []) { return .caseMismatch(place) }
         if let place = place(at: path, .caseInsensitive) { return .caseMismatch(place) }
         let attachments = title(of: .attachments) + "/"
         guard path.removing(prefix: attachments) != nil else { return .missing }
-        // 起先只有一个的时候这样写没错，后来别处也有了同名的。别的只差大小写的，说的还是这一个
-        let namesakes = folders.filter { attachments + $0.name == path }.map { SettingsPlace.assetFolder($0.target) }
-        return namesakes.count > 1 ? .ambiguous(namesakes) : namesakes.first.map(Match.caseMismatch) ?? (areFoldersListed ? .missing : .unknown)
+        return areFoldersListed ? .missing : .unknown
+    }
+
+    /// 把 `附件/` 后面写错大小写的前缀（`local:`、`icloud:`、`external:`）改回标准大小写，文件夹名不动。
+    private func canonicalizingAttachmentScope(in path: String) -> String? {
+        let attachments = title(of: .attachments) + "/"
+        guard let rest = path.removing(prefix: attachments) else { return nil }
+        for scope in WorkspaceScope.allCases {
+            let prefix = "\(scope.scheme):"
+            let length = prefix.unicodeScalars.count, head = String(rest.unicodeScalars.prefix(length))
+            if head != prefix, head.compare(prefix, options: .caseInsensitive) == .orderedSame {
+                return attachments + prefix + String(rest.unicodeScalars.dropFirst(length))
+            }
+        }
+        return nil
     }
 
     /// 前后多写的，不算

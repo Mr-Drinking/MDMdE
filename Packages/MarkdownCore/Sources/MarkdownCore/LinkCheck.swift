@@ -36,8 +36,6 @@ public enum LinkCheck {
             case noAnchor(String)
             /// 设置里没有这一级。
             case noSetting
-            /// 「附件」里有几个文件夹都叫这个名字，后面是各自该怎么写。
-            case ambiguousSetting([String])
             /// 图片、音视频写了斟酌自己的地址：预览只读得到所在根文件夹里的，这样写显示不出。
             case fullAddressInMedia
             /// 斟酌自己的地址写得不对，后面是该怎么写（照抄就是一个好链接）：开头写错了，设置各级的名字只差大小写。
@@ -106,7 +104,6 @@ public enum LinkCheck {
                 switch settings.match(path) {
                 case .exact: break
                 case .caseMismatch(let place): add(link, .setting(path), .misspelled(correct: LinkAddress.encoded(settings.path(to: place))))
-                case .ambiguous(let places): add(link, .setting(path), .ambiguousSetting(places.map(settings.title(of:))))
                 case .missing: add(link, .setting(path), .noSetting)
                 case .unknown: report.unchecked += 1
                 }

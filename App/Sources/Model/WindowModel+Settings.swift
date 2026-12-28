@@ -90,7 +90,7 @@ extension WindowModel {
     /// 文件夹已经不在了的，轮到它显示时会退回上一级（`dropSettings`）。没轮到的列在标签条、「最近关闭」里，先照上一级写。
     func remaining(_ place: SettingsPlace) -> SettingsPlace { title(of: place).isEmpty ? place.parent ?? place : place }
 
-    /// 地址栏平时的写法：「附件/斟酌笔记」，第一级写「设置」。点开、拷贝的是写全的（`SettingsMap.path(to:)`）。
+    /// 地址栏平时的写法：「附件/Local:斟酌笔记」，第一级写「设置」。点开、拷贝的是写全的（`SettingsMap.path(to:)`）。
     func settingsAddress(of place: SettingsPlace) -> String {
         place == .main ? title(of: place) : place.trail.dropFirst().map { title(of: $0) }.joined(separator: "/")
     }
@@ -100,7 +100,7 @@ extension WorkspaceStore {
     /// 「附件」里这一节列着的根文件夹，分节和文件面板一样（作者定）。根目录下散着文稿的先列根目录。
     func settingsFolders(in section: WorkspaceScope) -> [SettingsMap.Folder] {
         func folder(_ target: AssetFolderTarget, _ name: String) -> SettingsMap.Folder {
-            SettingsMap.Folder(target: target, name: name, section: section.sectionTitle(localDeviceName: localDeviceName))
+            SettingsMap.Folder(target: target, scope: section, name: name)
         }
         let root: AssetFolderTarget? = switch section {
         case .local: .localRoot

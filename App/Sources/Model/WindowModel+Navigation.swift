@@ -442,9 +442,6 @@ extension WindowModel {
             switch map.match(path) {
             case .exact(let place): openSettings(at: place, inNewTab: inNewTab)
             case .caseMismatch(let place): correct(to: LinkAddress.encoded(map.path(to: place)))
-            case .ambiguous(let places):
-                let titles = places.map { "“\(map.title(of: $0))”" }.joined(separator: "或")
-                showError(title: "找不到设置", message: "“附件”里有\(places.count)个同名的文件夹，链接“\(LinkAddress.decoded(link))”应写明是\(titles)。")
             case .missing:
                 // 「附件」里列着根文件夹，各台设备上不一样
                 let isFolder = WorkspacePath.components(of: path).first.map(String.init) == map.title(of: .attachments)

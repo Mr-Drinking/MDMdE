@@ -66,12 +66,10 @@ final class WorkspaceListTests: XCTestCase {
             try XCTUnwrap(sortedLocal.firstIndex(of: "2章")), try XCTUnwrap(sortedLocal.firstIndex(of: "10章")),
             "同一处的文件夹按名字排，数字按大小"
         )
+        XCTAssertEqual(store.workspaces.filter(\.isBuiltIn).map(\.path), [WorkspaceStore.defaultWorkspacePath], "iCloud里的「斟酌笔记」不是默认工作区")
         XCTAssertEqual(
-            store.workspaces.map(\.origin),
-            [.builtIn]
-                + Array(repeating: .appDocumentsFolder, count: localNames.count)
-                + Array(repeating: .iCloudDocumentsFolder, count: cloudNames.count)
-                + [.externalBookmark, .externalBookmark]
+            store.workspaces.filter(\.isManagedRootFolder).map(\.path), expectedRoots.dropFirst().dropLast(2),
+            "能改名、删除的是本地和iCloud里的，默认工作区和外部文件夹不行"
         )
         XCTAssertEqual(
             store.workspaces.map(\.path.scope),
@@ -95,7 +93,6 @@ final class WorkspaceListTests: XCTestCase {
         let relaunched = makeStore(env)
         XCTAssertEqual(relaunched.workspaces.map(\.path), expectedRoots)
         XCTAssertEqual(relaunched.externalFolderNames, ["资料", "资料 2"])
-        XCTAssertEqual(relaunched.workspaces.map(\.origin), store.workspaces.map(\.origin))
         assertListMatchesIndex(relaunched)
     }
 

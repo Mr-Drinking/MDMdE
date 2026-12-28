@@ -278,7 +278,7 @@ extension WorkspaceStore {
                     await rescan(touching: touched)
                     throw error
                 }
-                managedRootFolderDidRename(ws, from: srcURL.lastPathComponent, to: newName)
+                managedRootFolderDidRename(from: path, to: newPath)
                 await rescan(touching: touched)
                 return newPath
             }
@@ -348,8 +348,7 @@ extension WorkspaceStore {
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
                 FileOperation.current?.beginItem()
-                let rootWorkspace = workspace(at: path)
-                let isManagedRoot = rootWorkspace?.isManagedRootFolder == true
+                let isManagedRoot = workspace(at: path)?.isManagedRootFolder == true
                 guard !isRootWorkspace(path) || isManagedRoot else { continue }
                 do {
                     guard let url = diskURL(for: path), let target = targets[path], target.matches(url)
@@ -371,9 +370,7 @@ extension WorkspaceStore {
                     if !result.deletedPaths.isEmpty { await rescan(touching: touched) }
                     throw PartialFileOperationError(completed: result, underlying: error)
                 }
-                if let rootWorkspace, let target = targets[path] {
-                    managedRootFolderWasDeleted(rootWorkspace, folderName: target.url.lastPathComponent)
-                }
+                if isManagedRoot { managedRootFolderWasDeleted(path) }
                 result.deletedPaths.append(path)
             }
             if !result.deletedPaths.isEmpty {

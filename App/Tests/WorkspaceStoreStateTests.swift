@@ -99,6 +99,42 @@ final class WorkspaceStoreStateTests: XCTestCase {
         }
     }
 
+    /// 附件设置存盘的键不能改：改了，升级以后设过的就读不出了。照存盘的写法写进去，看各处读到的是不是自己那一份。
+    func testSavedAssetSettingsAreStillFoundUnderTheirKeys() async throws {
+        let env = try makeEnvironment()
+        let fm = FileManager.default, defaultName = WorkspaceStore.defaultWorkspaceName
+        for folder in [env.documents, env.iCloudDocuments] {
+            for name in ["项目", defaultName] {
+                try fm.createDirectory(at: folder.appending(path: name, directoryHint: .isDirectory), withIntermediateDirectories: true)
+            }
+        }
+        let outside = env.root.appending(path: "外面/项目", directoryHint: .isDirectory)
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        let external = try await makeStore(env).mountExternalFolder(url: outside)
+
+        let roots: [(key: String, root: WorkspacePath)] = [
+            ("root:local", WorkspacePath(.local)), ("root:iCloud", WorkspacePath(.iCloud)),
+            ("folder:项目", "项目"), ("icloud-folder:项目", "iCloud://项目"),
+            ("id:00000000-0000-4000-8000-000000000001", WorkspaceStore.defaultWorkspacePath),
+            ("icloud-folder:\(defaultName)", WorkspaceStore.iCloudDefaultWorkspacePath),
+            ("id:\(external.id.uuidString)", external.path),
+        ]
+        let saved = Dictionary(uniqueKeysWithValues: roots.enumerated().map { number, item in
+            (item.key, AssetFolderSetting(placement: .topmost, folderName: "图片\(number)"))
+        })
+        let defaultsKey = "mdmde_assetFolderSettings_v1"
+        env.defaults.set(try JSONEncoder().encode(saved), forKey: defaultsKey)
+
+        let store = makeStore(env)
+        for (key, root) in roots {
+            XCTAssertEqual(store.assetFolderSetting(forDocument: root.appending("稿.md")), saved[key], key)
+        }
+        // 再存一次，写回去的还是这几个键
+        store.setAssetFolderSetting(.standard, for: .localRoot)
+        let written = try JSONDecoder().decode([String: AssetFolderSetting].self, from: XCTUnwrap(env.defaults.data(forKey: defaultsKey)))
+        XCTAssertEqual(written, saved.merging(["root:local": .standard]) { $1 })
+    }
+
     func testDeletingRootFolderForgetsItsIDAndAssetSetting() async throws {
         let env = try makeEnvironment()
         // 移不进「最近删除」：先走「没删成」，再走永久删除

@@ -148,7 +148,7 @@ final class WorkspaceStoreTests: XCTestCase {
         let createdFolder = try await store.createFolder(at: .appDocumentsRoot, named: folderName)
         XCTAssertEqual(createdFolder, WorkspacePath(.local, [folderName]))
         XCTAssertTrue(FileManager.default.fileExists(atPath: expectedFolderURL.path))
-        XCTAssertEqual(store.workspace(at: createdFolder)?.origin, .appDocumentsFolder)
+        XCTAssertEqual(store.workspace(at: createdFolder)?.isManagedRootFolder, true)
 
         let createdDoc = try await store.createDocument(at: .appDocumentsRoot, named: fileStem)
         XCTAssertEqual(createdDoc, "\(fileStem).md")

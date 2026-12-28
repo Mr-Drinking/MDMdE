@@ -111,15 +111,13 @@ final class WorkspaceStore {
     /// 还没报给上层的：移除了哪几行，哪几行并到了哪一行（`announceIndex`）。
     @ObservationIgnored private var removedExternalRows: [UUID] = []
     @ObservationIgnored private var mergedExternalRows: [UUID: UUID] = [:]
-    @ObservationIgnored private var appDocumentsIDByName: [String: UUID] = [:]
-    @ObservationIgnored private var iCloudDocumentsIDByName: [String: UUID] = [:]
+    /// 文稿目录、iCloud 容器里的根文件夹各是哪个 ID。没有存下来，每次启动都是新的。
+    @ObservationIgnored private var rootFolderIDs: [WorkspacePath: UUID] = [:]
     /// 各根文件夹与根目录散文件的附件设置，键见 `assetSettingsKey(for:)`。
     private var assetFolderSettings: [String: AssetFolderSetting] = [:]
 
     private static let assetFolderSettingsKey = "mdmde_assetFolderSettings_v1"
     private static let seededKey = "mdmde_didSeedDefaultWorkspace_v1"
-    private static let localRootAssetKey = "root:local"
-    private static let iCloudRootAssetKey = "root:iCloud"
     private static let builtInWorkspaceID = UUID(uuidString: "00000000-0000-4000-8000-000000000001")!
     nonisolated static let defaultWorkspaceName = "斟酌笔记"
     nonisolated static let defaultWorkspacePath = WorkspacePath(.local, [defaultWorkspaceName])
@@ -516,8 +514,8 @@ final class WorkspaceStore {
     // MARK: - 工作区列表
     // 列表只在 `composeIndex` 里合成：文稿目录和 iCloud 容器里的顶级文件夹、挂载的外部文件夹，出自扫好的各份，不读磁盘。
     //
-    // 文稿目录和容器里的文件夹没有存下来的 ID，按磁盘上的文件夹名记在 `appDocumentsIDByName`、`iCloudDocumentsIDByName` 里，
-    // 第一次合成时分配，这次运行期间保持不变；改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
+    // 文稿目录和容器里的文件夹没有存下来的 ID，记在 `rootFolderIDs` 里，第一次合成时分配，这次运行期间保持不变；
+    // 改名、删除以后跟着改，见「附件位置与根文件夹的身份」一节。
 
     /// 从各份合成列表和索引，一起换上。
     private func composeIndex() {
@@ -550,9 +548,9 @@ final class WorkspaceStore {
             index.folders.insert(path)
             if let scan { index.merge(scan.index) }
             list.append(WorkspaceRecord(
-                id: row.id, path: path, displayName: row.name, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                id: row.id, path: path, displayName: row.name, rootURL: scan?.roots.first?.url,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
-                isGitRepository: scan?.roots.first?.hasGit ?? false,
+                hasGit: scan?.roots.first?.hasGit ?? false,
                 externalStage: .folder(
                     isScanned: scan != nil, isReachable: scan?.roots.isEmpty == false, isFullyListed: scan?.unlisted.isEmpty != false
                 )
@@ -580,24 +578,9 @@ final class WorkspaceStore {
 
     /// 文稿目录、iCloud 容器里的一个顶级文件夹在列表里的那一行。
     private func managedRecord(_ root: ScannedPart.Root) -> WorkspaceRecord {
-        let folderName = root.url.lastPathComponent
-        func stableID(_ ids: inout [String: UUID]) -> UUID {
-            let id = ids[folderName] ?? UUID()
-            ids[folderName] = id
-            return id
-        }
-        if root.path.isInICloud {
-            return WorkspaceRecord(
-                id: stableID(&iCloudDocumentsIDByName), path: root.path, displayName: root.path.name, rootURL: root.url,
-                origin: .iCloudDocumentsFolder, bookmarkNeedsReauth: false, hasGitInsideICloudWarning: root.hasGit
-            )
-        }
-        let isBuiltIn = folderName == Self.defaultWorkspaceName
-        return WorkspaceRecord(
-            id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), path: root.path, displayName: root.path.name,
-            rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
-            isGitRepository: root.hasGit
-        )
+        let id = root.path == Self.defaultWorkspacePath ? Self.builtInWorkspaceID : rootFolderIDs[root.path] ?? UUID()
+        rootFolderIDs[root.path] = id
+        return WorkspaceRecord(id: id, path: root.path, displayName: root.path.name, rootURL: root.url, hasGit: root.hasGit)
     }
 
     // MARK: - 外部文件夹的挂载与卸载
@@ -672,7 +655,7 @@ final class WorkspaceStore {
             scans.request(.external(row))
         }
         removedExternalRows += rows
-        if assetFolderSettings.removeValue(forKey: assetSettingsKey(for: ws)) != nil {
+        if assetFolderSettings.removeValue(forKey: Self.assetSettingsKey(for: path)) != nil {
             persistAssetFolderSettings()
         }
         composeIndex()
@@ -682,114 +665,73 @@ final class WorkspaceStore {
 
     // MARK: - 附件位置与根文件夹的身份（每个根文件夹各自设置，MarkdownCore.AssetFolderRules）
 
-    /// 文档目录与 iCloud 容器里的文件夹每次启动都拿到新的 ID，按各自前缀加文件夹名记；别的根文件夹按 ID 记。
-    private func assetSettingsKey(for workspace: WorkspaceRecord) -> String {
-        Self.assetSettingsKey(origin: workspace.origin, folderName: workspace.rootURL?.lastPathComponent, id: workspace.id)
+    /// 附件设置存在哪个键下。存盘的写法只在这里，不能改：改了，设过的就读不出了。
+    ///
+    /// `root` 是一个根文件夹；是那一节自己的，说的是根目录下散着的文稿。文稿目录、iCloud 容器里的按名字记，ID 每次启动都是新的；
+    /// 外部文件夹按 ID，换了名字也认得；默认工作区用固定的那一个。
+    private static func assetSettingsKey(for root: WorkspacePath) -> String {
+        switch root.scope {
+        case .local where root.names.isEmpty: "root:local"
+        case .iCloud where root.names.isEmpty: "root:iCloud"
+        case .local where root == defaultWorkspacePath: "id:" + builtInWorkspaceID.uuidString
+        case .local: "folder:" + root.name
+        case .iCloud: "icloud-folder:" + root.name
+        case .external: "id:" + (root.names.first ?? "")
+        }
     }
 
-    /// 同上，给手里没有现成记录的根文件夹用：改名以后的新名字、刚删掉的那一个。键的拼法只在这里。
-    private static func assetSettingsKey(origin: WorkspaceOrigin, folderName: String?, id: UUID) -> String {
-        switch origin {
-        case .appDocumentsFolder:
-            if let folderName { return "folder:" + folderName }
-        case .iCloudDocumentsFolder:
-            if let folderName { return "icloud-folder:" + folderName }
-        case .builtIn, .externalBookmark:
-            break
-        }
-        return "id:" + id.uuidString
-    }
-
-    /// 文稿目录或 iCloud 容器里的根文件夹在磁盘上改了名（`oldName`、`newName` 是磁盘上的文件夹名）：
-    /// 它的 ID 和附件设置跟到新名字上。调用方已经改好磁盘，随后重新扫描。
-    func managedRootFolderDidRename(_ workspace: WorkspaceRecord, from oldName: String, to newName: String) {
-        let newKey: String
-        if workspace.isAppDocumentsFolder {
-            if let existingID = appDocumentsIDByName.removeValue(forKey: oldName) {
-                appDocumentsIDByName[newName] = existingID
-            }
-            // 改成「斟酌笔记」以后它就是内置的默认工作区，设置的键跟着换成内置的那一个，防止自定义附件目录丢失
-            newKey = newName == Self.defaultWorkspaceName
-                ? Self.assetSettingsKey(origin: .builtIn, folderName: newName, id: Self.builtInWorkspaceID)
-                : Self.assetSettingsKey(origin: .appDocumentsFolder, folderName: newName, id: workspace.id)
-        } else if workspace.isICloud {
-            if let existingID = iCloudDocumentsIDByName.removeValue(forKey: oldName) {
-                iCloudDocumentsIDByName[newName] = existingID
-            }
-            newKey = Self.assetSettingsKey(origin: .iCloudDocumentsFolder, folderName: newName, id: workspace.id)
-        } else {
-            return
-        }
-        let oldKey = Self.assetSettingsKey(origin: workspace.origin, folderName: oldName, id: workspace.id)
-        if let setting = assetFolderSettings.removeValue(forKey: oldKey) {
-            assetFolderSettings[newKey] = setting
+    /// 文稿目录或 iCloud 容器里的根文件夹在磁盘上改了名：它的 ID 和附件设置跟到新名字上，改成「斟酌笔记」、成了默认工作区的也一样。
+    /// 调用方已经改好磁盘，随后重新扫描。
+    func managedRootFolderDidRename(from old: WorkspacePath, to new: WorkspacePath) {
+        rootFolderIDs[new] = rootFolderIDs.removeValue(forKey: old)
+        if let setting = assetFolderSettings.removeValue(forKey: Self.assetSettingsKey(for: old)) {
+            assetFolderSettings[Self.assetSettingsKey(for: new)] = setting
             persistAssetFolderSettings()
         }
     }
 
-    /// 文稿目录或 iCloud 容器里的根文件夹删掉了（`folderName` 是磁盘上的文件夹名）：忘掉它的 ID 和附件设置，
-    /// 以后再建的同名文件夹是新的。别的根文件夹不归这里管（外部文件夹卸载时清设置，见 `unmountExternalWorkspace`）。
-    func managedRootFolderWasDeleted(_ workspace: WorkspaceRecord, folderName: String) {
-        if workspace.isAppDocumentsFolder {
-            appDocumentsIDByName.removeValue(forKey: folderName)
-        } else if workspace.isICloud {
-            iCloudDocumentsIDByName.removeValue(forKey: folderName)
-        } else {
-            return
-        }
-        let key = Self.assetSettingsKey(origin: workspace.origin, folderName: folderName, id: workspace.id)
-        if assetFolderSettings.removeValue(forKey: key) != nil {
+    /// 文稿目录或 iCloud 容器里的根文件夹删掉了：忘掉它的 ID 和附件设置，以后再建的同名文件夹是新的。
+    /// 外部文件夹移除时清设置，见 `unmountExternalWorkspace`。
+    func managedRootFolderWasDeleted(_ folder: WorkspacePath) {
+        rootFolderIDs[folder] = nil
+        if assetFolderSettings.removeValue(forKey: Self.assetSettingsKey(for: folder)) != nil {
             persistAssetFolderSettings()
         }
     }
 
-    func assetFolderSetting(for workspace: WorkspaceRecord) -> AssetFolderSetting {
-        assetFolderSettings[assetSettingsKey(for: workspace)] ?? .standard
+    /// 一个根文件夹的附件设置；给那一节自己，是根目录下散着的文稿的。
+    func assetFolderSetting(at root: WorkspacePath) -> AssetFolderSetting {
+        assetFolderSettings[Self.assetSettingsKey(for: root)] ?? .standard
     }
 
-    func setAssetFolderSetting(_ setting: AssetFolderSetting, for workspace: WorkspaceRecord) {
-        assetFolderSettings[assetSettingsKey(for: workspace)] = setting
+    func setAssetFolderSetting(_ setting: AssetFolderSetting, at root: WorkspacePath) {
+        assetFolderSettings[Self.assetSettingsKey(for: root)] = setting
         persistAssetFolderSettings()
+    }
+
+    /// 设置里这一行说的是哪里；根文件夹已经不在了为 nil。
+    private func path(of target: AssetFolderTarget) -> WorkspacePath? {
+        switch target {
+        case .folder(let id): workspaces.first { $0.id == id }?.path
+        case .localRoot: WorkspacePath(.local)
+        case .iCloudRoot: isICloudContainerAvailable ? WorkspacePath(.iCloud) : nil
+        }
     }
 
     /// 设置里这一行现在的附件位置；根文件夹已经不在了为 nil。
     func assetFolderSetting(for target: AssetFolderTarget) -> AssetFolderSetting? {
-        switch target {
-        case .folder(let id): workspaces.first { $0.id == id }.map { assetFolderSetting(for: $0) }
-        case .localRoot: rootLooseAssetFolderSetting(isICloud: false)
-        case .iCloudRoot: isICloudContainerAvailable ? rootLooseAssetFolderSetting(isICloud: true) : nil
-        }
+        path(of: target).map(assetFolderSetting(at:))
     }
 
     /// 根文件夹已经不在了的不存。
     func setAssetFolderSetting(_ setting: AssetFolderSetting, for target: AssetFolderTarget) {
-        guard assetFolderSetting(for: target) != nil else { return }
-        switch target {
-        case .folder(let id):
-            if let workspace = workspaces.first(where: { $0.id == id }) { setAssetFolderSetting(setting, for: workspace) }
-        case .localRoot: setRootLooseAssetFolderSetting(setting, isICloud: false)
-        case .iCloudRoot: setRootLooseAssetFolderSetting(setting, isICloud: true)
-        }
-    }
-
-    /// 本地、iCloud 根目录下散着的文稿的附件设置。
-    func rootLooseAssetFolderSetting(isICloud: Bool) -> AssetFolderSetting {
-        assetFolderSettings[isICloud ? Self.iCloudRootAssetKey : Self.localRootAssetKey] ?? .standard
-    }
-
-    func setRootLooseAssetFolderSetting(_ setting: AssetFolderSetting, isICloud: Bool) {
-        let key = isICloud ? Self.iCloudRootAssetKey : Self.localRootAssetKey
-        assetFolderSettings[key] = setting
-        persistAssetFolderSettings()
+        if let root = path(of: target) { setAssetFolderSetting(setting, at: root) }
     }
 
     /// 文稿所在根文件夹或根目录的附件设置。
     func assetFolderSetting(forDocument path: WorkspacePath) -> AssetFolderSetting? {
-        if path.parent == nil {
-            return rootLooseAssetFolderSetting(isICloud: path.isInICloud)
-        }
-        guard let workspace = workspace(at: path.root) else { return nil }
-        return assetFolderSetting(for: workspace)
+        if path.parent == nil { return assetFolderSetting(at: path.container) }
+        return isRootWorkspace(path.root) ? assetFolderSetting(at: path.root) : nil
     }
 
     private func loadAssetFolderSettings() {

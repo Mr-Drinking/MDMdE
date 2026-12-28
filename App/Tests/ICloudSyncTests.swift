@@ -128,7 +128,7 @@ final class ICloudSyncTests: XCTestCase {
         // App 内部目录（含本地 Git 仓库）统一归属「本地工作区」，Git 仅靠 isGitRepository（图标）区分
         XCTAssertEqual(localDiary.path.scope, .local)
         XCTAssertFalse(localDiary.isGitRepository)
-        XCTAssertEqual(localDiary.origin, .appDocumentsFolder)
+        XCTAssertTrue(localDiary.isManagedRootFolder)
         XCTAssertEqual(localDiary.displayName, "日记")
         XCTAssertEqual(localGit.path.scope, .local)
         XCTAssertTrue(localGit.isGitRepository)
@@ -137,7 +137,7 @@ final class ICloudSyncTests: XCTestCase {
         // 根目录散文稿直接扁平列在对应分区下方
         XCTAssertEqual(iCloudDiary.path.scope, .iCloud)
         XCTAssertTrue(iCloudDiary.isICloud)
-        XCTAssertEqual(iCloudDiary.origin, .iCloudDocumentsFolder)
+        XCTAssertTrue(iCloudDiary.isManagedRootFolder)
         XCTAssertEqual(iCloudDiary.displayName, "日记")
         XCTAssertEqual(iCloudProject.path.scope, .iCloud)
         XCTAssertEqual(iCloudProject.displayName, "项目")
@@ -277,7 +277,7 @@ final class ICloudSyncTests: XCTestCase {
         let createdFolder = try await store.createFolder(at: .iCloudDocumentsRoot, named: WorkspaceStore.defaultWorkspaceName)
         XCTAssertEqual(createdFolder, WorkspaceStore.iCloudDefaultWorkspacePath)
         XCTAssertEqual(store.workspace(at: createdFolder)?.displayName, WorkspaceStore.defaultWorkspaceName)
-        XCTAssertEqual(store.workspace(at: createdFolder)?.origin, .iCloudDocumentsFolder)
+        XCTAssertEqual(store.workspace(at: createdFolder)?.isManagedRootFolder, true, "iCloud里的「斟酌笔记」是普通文件夹，能改名、删除")
 
         // 在 iCloud 根目录直接新建散文稿（扁平挂载，不包裹虚拟根目录）
         let createdDoc = try await store.createDocument(at: .iCloudDocumentsRoot, named: "灵感")

@@ -78,36 +78,30 @@ nonisolated enum BuiltInWorkspaceAlreadyManagedError: LocalizedError, Equatable 
     }
 }
 
-nonisolated enum WorkspaceOrigin: Equatable, Hashable, Sendable {
-    case builtIn
-    case appDocumentsFolder
-    case iCloudDocumentsFolder
-    case externalBookmark
-}
-
 nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable {
     let id: UUID
-    /// 这个根文件夹在哪。里面的路径都从它往下接。
+    /// 这个根文件夹在哪。里面的路径都从它往下接；在哪一处、是不是默认工作区，也都看它。
     var path: WorkspacePath
     /// 在列表里的名字。
     let displayName: String
     var rootURL: URL?
-    let origin: WorkspaceOrigin
-    var bookmarkNeedsReauth: Bool
-    /// 该工作区是本地或外部本机 Git 仓库（目录内存在 `.git` 且不在 iCloud 内；文件树里用橙色齿轮实心文件夹图标区分）。
-    var isGitRepository: Bool = false
-    /// 该工作区位于 iCloud 且目录内存在 `.git`（iCloud 与 Git 互斥，需提示风险并禁用 Git 入口）。
-    var hasGitInsideICloudWarning: Bool = false
+    var bookmarkNeedsReauth = false
+    /// 里面有 `.git`。
+    var hasGit = false
     /// 这个外部文件夹齐不齐，和列表一起换上，经 `WorkspaceStore.stage(of:)` 问。刚打开 App、还没扫到的是「等着」：
     /// 先照挂载表列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
     var externalStage: DataStage = .complete
 
     var isICloud: Bool { path.isInICloud }
-    var isBuiltIn: Bool { origin == .builtIn }
-    var isExternalBookmark: Bool { origin == .externalBookmark }
-    var isAppDocumentsFolder: Bool { origin == .appDocumentsFolder }
-    /// 本机或专属 iCloud 容器里的顶级文件夹（均可重命名与删除）。
-    var isManagedRootFolder: Bool { origin == .appDocumentsFolder || origin == .iCloudDocumentsFolder }
+    var isExternalBookmark: Bool { path.isExternal }
+    /// 默认工作区「斟酌笔记」。iCloud 里也叫这个名字的是普通文件夹。
+    var isBuiltIn: Bool { path == WorkspaceStore.defaultWorkspacePath }
+    /// 本机或专属 iCloud 容器里的顶级文件夹（均可重命名与删除），默认工作区不算。
+    var isManagedRootFolder: Bool { !isExternalBookmark && !isBuiltIn }
+    /// 本地或外部的 Git 仓库，文件树里用橙色齿轮实心文件夹图标区分。
+    var isGitRepository: Bool { hasGit && !isICloud }
+    /// iCloud 与 Git 互斥：里面有 `.git` 的要提示风险，不给 Git 入口。
+    var hasGitInsideICloudWarning: Bool { hasGit && isICloud }
 }
 
 /// 列表和索引刚换上时，外部文件夹里移除了哪些、哪些并到了别处（没有了的 → 列着的，可能是自己文稿目录里的）。

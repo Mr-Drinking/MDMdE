@@ -196,6 +196,10 @@ extension WorkspaceStore {
     /// 列表里各个外部文件夹叫什么，按先后。是哪一个看编号、路径。
     var externalFolderNames: [String] { workspaces.filter(\.isExternalBookmark).map(\.displayName) }
 
+    /// 列表里这一行的附件设置。
+    func assetFolderSetting(for record: WorkspaceRecord) -> AssetFolderSetting { assetFolderSetting(at: record.path) }
+    func setAssetFolderSetting(_ setting: AssetFolderSetting, for record: WorkspaceRecord) { setAssetFolderSetting(setting, at: record.path) }
+
     /// 从现在起报给上层的：移除了哪些，哪些并到了哪里。只给没有接共享层的用。
     func recordExternalFolderChanges() -> ExternalFolderChangeLog {
         let log = ExternalFolderChangeLog()

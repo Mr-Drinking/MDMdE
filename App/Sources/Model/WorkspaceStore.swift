@@ -54,7 +54,7 @@ final class WorkspaceStore {
     /// 列着的外部文件夹各叫什么，和列表一起换上。给人看的、写进链接的都查它（`shown(_:)`）。
     private(set) var externalNames = ExternalFolderNames([:])
     /// 直接位于本地 `Documents/` 或专属 `iCloud/Documents/` 根目录下的平铺散文件（不包假文件夹，作者定 2026-12-14）。
-    private(set) var rootLooseFilesBySection: [WorkspaceSection: [WorkspacePath]] = [:]
+    private(set) var rootLooseFilesBySection: [WorkspaceScope: [WorkspacePath]] = [:]
     private(set) var urlByLogicalPath: [WorkspacePath: URL] = [:]
     /// iCloud 文件的同步状态：磁盘扫到的（含 `.名字.icloud` 占位）、实时元数据报的、正在进行的下载，和文件夹的汇总。
     /// 汇总由它自己跟着重算。只在扫完 iCloud 那一份和「iCloud 容器状态与按需下载」一节里改，别处只读。
@@ -550,7 +550,7 @@ final class WorkspaceStore {
             index.folders.insert(path)
             if let scan { index.merge(scan.index) }
             list.append(WorkspaceRecord(
-                id: row.id, path: path, displayName: row.name, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                id: row.id, path: path, displayName: row.name, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
                 isGitRepository: scan?.roots.first?.hasGit ?? false,
                 externalStage: .folder(
@@ -568,7 +568,7 @@ final class WorkspaceStore {
         files = index.files
         childPaths = index.childPaths
         urlByLogicalPath = index.urls
-        rootLooseFilesBySection = [.workspace: localPart.looseFiles, .iCloud: iCloudPart?.looseFiles ?? []].filter { !$0.value.isEmpty }
+        rootLooseFilesBySection = [.local: localPart.looseFiles, .iCloud: iCloudPart?.looseFiles ?? []].filter { !$0.value.isEmpty }
         guard !isICloudFrozen else { return }
         if iCloudState == .disabledByUser {
             lastNonEmptyICloudTree = nil
@@ -588,14 +588,14 @@ final class WorkspaceStore {
         }
         if root.path.isInICloud {
             return WorkspaceRecord(
-                id: stableID(&iCloudDocumentsIDByName), path: root.path, displayName: root.path.name, section: .iCloud, rootURL: root.url,
+                id: stableID(&iCloudDocumentsIDByName), path: root.path, displayName: root.path.name, rootURL: root.url,
                 origin: .iCloudDocumentsFolder, bookmarkNeedsReauth: false, hasGitInsideICloudWarning: root.hasGit
             )
         }
         let isBuiltIn = folderName == Self.defaultWorkspaceName
         return WorkspaceRecord(
             id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), path: root.path, displayName: root.path.name,
-            section: .workspace, rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
+            rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
             isGitRepository: root.hasGit
         )
     }
@@ -624,7 +624,7 @@ final class WorkspaceStore {
             }) {
                 return matched
             }
-            if let firstLocal = workspaces.first(where: { $0.section == .workspace }) {
+            if let firstLocal = workspaces.first(where: { $0.path.scope == .local }) {
                 return firstLocal
             }
             throw BuiltInWorkspaceAlreadyManagedError.localDocumentsRoot
@@ -634,11 +634,11 @@ final class WorkspaceStore {
         {
             await rescan(touching: [.iCloud])
             if let matched = workspaces.first(where: {
-                $0.isICloudContainerWorkspace && $0.rootURL.map { Self.isSameOrDescendant(canonical, of: $0) } == true
+                $0.isICloud && $0.rootURL.map { Self.isSameOrDescendant(canonical, of: $0) } == true
             }) {
                 return matched
             }
-            if let firstICloud = workspaces.first(where: { $0.isICloudContainerWorkspace }) {
+            if let firstICloud = workspaces.first(where: \.isICloud) {
                 return firstICloud
             }
             // 空容器本身不挂载为外部书签
@@ -712,7 +712,7 @@ final class WorkspaceStore {
             newKey = newName == Self.defaultWorkspaceName
                 ? Self.assetSettingsKey(origin: .builtIn, folderName: newName, id: Self.builtInWorkspaceID)
                 : Self.assetSettingsKey(origin: .appDocumentsFolder, folderName: newName, id: workspace.id)
-        } else if workspace.isICloudDocumentsFolder {
+        } else if workspace.isICloud {
             if let existingID = iCloudDocumentsIDByName.removeValue(forKey: oldName) {
                 iCloudDocumentsIDByName[newName] = existingID
             }
@@ -732,7 +732,7 @@ final class WorkspaceStore {
     func managedRootFolderWasDeleted(_ workspace: WorkspaceRecord, folderName: String) {
         if workspace.isAppDocumentsFolder {
             appDocumentsIDByName.removeValue(forKey: folderName)
-        } else if workspace.isICloudDocumentsFolder {
+        } else if workspace.isICloud {
             iCloudDocumentsIDByName.removeValue(forKey: folderName)
         } else {
             return

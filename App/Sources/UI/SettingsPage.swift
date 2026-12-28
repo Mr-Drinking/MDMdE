@@ -500,7 +500,7 @@ private struct AttachmentSettings: View {
 
     var body: some View {
         @Bindable var model = model
-        let sections = WorkspaceSection.allCases.filter { !model.store.settingsFolders(in: $0).isEmpty }
+        let sections = WorkspaceScope.allCases.filter { !model.store.settingsFolders(in: $0).isEmpty }
 
         Section {
             Picker("图片格式", selection: $model.imagePasteFormat) {

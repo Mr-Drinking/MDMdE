@@ -2,45 +2,11 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-// 工作区存储用到的值类型：分区、工作区记录、文件操作的结果和报给用户的错误（从 WorkspaceStore.swift 拆出，修复重构计划 3D）。
+// 工作区存储用到的值类型：工作区记录、文件操作的结果和报给用户的错误（从 WorkspaceStore.swift 拆出，修复重构计划 3D）。
 
 import Foundation
 import Synchronization
 import MarkdownCore
-
-nonisolated enum WorkspaceSection: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
-    /// App 内部本机工作区（`Documents/` 下的文件夹与根目录散文件，含其中的本地 Git 仓库，路径写 `Local://`）。
-    case workspace
-    /// 专属 iCloud 云盘容器工作区（`iCloud云盘 › 斟酌`，路径写 `iCloud://`）。
-    case iCloud
-    /// 工作区外的本机文件夹（`打开文件夹…` 挂载的本机文件夹/外部 Git 仓库，路径写 `External://`）。
-    case external
-
-    var id: Self { self }
-
-    /// 文件面板里这一节的标题：本地工作区、iCloud工作区、我的iPhone（iPad 上为我的iPad）。拼法在
-    /// `MarkdownCore.WorkspaceScope.sectionTitle`，挂整个「我的iPhone」时那一行的名字也用它。
-    func sectionTitle(localDeviceName: String) -> String {
-        scope.sectionTitle(localDeviceName: localDeviceName)
-    }
-
-    /// 这一节里的路径在哪一处。
-    var scope: WorkspaceScope {
-        switch self {
-        case .workspace: .local
-        case .iCloud: .iCloud
-        case .external: .external
-        }
-    }
-
-    init(_ scope: WorkspaceScope) {
-        self = switch scope {
-        case .local: .workspace
-        case .iCloud: .iCloud
-        case .external: .external
-        }
-    }
-}
 
 nonisolated enum ExternalICloudNotAllowedError: LocalizedError, Equatable {
     case folder
@@ -125,7 +91,6 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     var path: WorkspacePath
     /// 在列表里的名字。
     let displayName: String
-    var section: WorkspaceSection
     var rootURL: URL?
     let origin: WorkspaceOrigin
     var bookmarkNeedsReauth: Bool
@@ -137,12 +102,10 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     /// 先照挂载表列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
     var externalStage: DataStage = .complete
 
-    var isICloud: Bool { section == .iCloud }
+    var isICloud: Bool { path.isInICloud }
     var isBuiltIn: Bool { origin == .builtIn }
     var isExternalBookmark: Bool { origin == .externalBookmark }
     var isAppDocumentsFolder: Bool { origin == .appDocumentsFolder }
-    var isICloudDocumentsFolder: Bool { origin == .iCloudDocumentsFolder }
-    var isICloudContainerWorkspace: Bool { origin == .iCloudDocumentsFolder }
     /// 本机或专属 iCloud 容器里的顶级文件夹（均可重命名与删除）。
     var isManagedRootFolder: Bool { origin == .appDocumentsFolder || origin == .iCloudDocumentsFolder }
 }

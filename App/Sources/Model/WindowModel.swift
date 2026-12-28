@@ -532,11 +532,11 @@ final class WindowModel {
             if store.hasICloudDefaultWorkspace {
                 return WorkspaceStore.iCloudDefaultWorkspacePath
             }
-            if let firstICloud = store.workspaces.first(where: \.isICloudContainerWorkspace) {
+            if let firstICloud = store.workspaces.first(where: \.isICloud) {
                 return firstICloud.path
             }
         }
-        return store.workspaces.first(where: { $0.section == .workspace })?.path
+        return store.workspaces.first(where: { $0.path.scope == .local })?.path
             ?? store.workspaces.first?.path
             ?? WorkspaceStore.defaultWorkspacePath
     }
@@ -623,11 +623,11 @@ final class WindowModel {
 
     // MARK: 文件夹与收藏
 
-    func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {
+    func isLocationSectionExpanded(_ section: WorkspaceScope) -> Bool {
         shared.isLocationSectionExpanded(section)
     }
 
-    func setLocationSectionExpanded(_ section: WorkspaceSection, _ isExpanded: Bool) {
+    func setLocationSectionExpanded(_ section: WorkspaceScope, _ isExpanded: Bool) {
         shared.setLocationSectionExpanded(section, isExpanded)
     }
 
@@ -679,7 +679,7 @@ final class WindowModel {
     func revealInFileTree(_ path: WorkspacePath, usesSidebar: Bool) {
         let root = path.root
         if store.workspace(at: root) != nil || store.isRootLooseFile(path) {
-            setLocationSectionExpanded(WorkspaceSection(path.scope), true)
+            setLocationSectionExpanded(path.scope, true)
         }
         var next = expanded
         if store.isFolder(root) { next.insert(root) }
@@ -691,7 +691,7 @@ final class WindowModel {
     }
 
     /// 展开这一节，滚到它的第一行：本来就展开着的，不滚过去看不出点了有反应。
-    func revealSection(_ section: WorkspaceSection) {
+    func revealSection(_ section: WorkspaceScope) {
         setLocationSectionExpanded(section, true)
         revealTarget = store.displayedWorkspaces(in: section).first?.path ?? store.displayedRootLooseFiles(in: section).first
         showFileTree(usesSidebar: usesSidebarLayout)

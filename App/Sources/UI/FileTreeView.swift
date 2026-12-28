@@ -61,7 +61,7 @@ struct FileTreePanel: View {
                     model.fileTreeHighlight = newPath
                 }
             )) {
-                ForEach(WorkspaceSection.allCases) { section in
+                ForEach(WorkspaceScope.allCases) { section in
                     let isFrozenICloudSection = (section == .iCloud && model.shared.isICloudFrozen)
                     let groupWorkspaces = model.store.displayedWorkspaces(in: section)
                     let looseFiles = model.store.displayedRootLooseFiles(in: section)
@@ -93,7 +93,7 @@ struct FileTreePanel: View {
                                         Label("新建文稿", systemImage: "square.and.pencil")
                                     }
                                     .selectionDisabled(true)
-                                } else if section == .workspace {
+                                } else if section == .local {
                                     Button {
                                         model.requestCreateInLocalWorkspaceRoot(.folder)
                                     } label: {
@@ -219,7 +219,7 @@ struct FileTreePanel: View {
     }
 
     private func separatorOffsets(
-        in section: WorkspaceSection,
+        in section: WorkspaceScope,
         workspaces: [WorkspaceRecord],
         looseFiles: [WorkspacePath]
     ) -> [WorkspacePath: Int] {
@@ -261,7 +261,7 @@ struct FileTreePanel: View {
     }
 
     /// 三个分区标题：本地工作区、iCloud工作区、我的iPhone / 我的iPad（作者定，2026-12-14）。
-    private func sectionTitle(_ section: WorkspaceSection) -> String {
+    private func sectionTitle(_ section: WorkspaceScope) -> String {
         section.sectionTitle(localDeviceName: model.store.localDeviceName)
     }
 

@@ -804,12 +804,12 @@ final class WindowModelTests: XCTestCase {
         let outside = env.documents.deletingLastPathComponent().appending(path: "外面/资料", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
         _ = try await store.mountExternalFolder(url: outside)
-        func names() -> [[String]] { WorkspaceSection.allCases.map { win.store.settingsFolders(in: $0).map(\.name) } }
+        func names() -> [[String]] { WorkspaceScope.allCases.map { win.store.settingsFolders(in: $0).map(\.name) } }
         XCTAssertEqual(names(), [[folder.name], [folder.name], ["资料"]])
 
         for destination in [CreateItemDestination.appDocumentsRoot, .iCloudDocumentsRoot] { _ = try await store.createDocument(at: destination, named: "散稿") }
         XCTAssertEqual(names(), [["根目录", folder.name], ["根目录", folder.name], ["资料"]])
-        let listed = WorkspaceSection.allCases.flatMap(win.store.settingsFolders)
+        let listed = WorkspaceScope.allCases.flatMap(win.store.settingsFolders)
         XCTAssertEqual(
             listed.map(\.section), ["本地工作区", "本地工作区", "iCloud工作区", "iCloud工作区", "我的\(store.localDeviceName)"]
         )
@@ -1313,7 +1313,7 @@ final class WindowModelTests: XCTestCase {
         let toLocal = try await app.store.createFolder(in: folder, named: "归档")
         app.win.openFile(doc)
         try await waitUntil { app.win.currentDocument == doc }
-        app.win.setLocationSectionExpanded(.workspace, false)
+        app.win.setLocationSectionExpanded(.local, false)
         app.win.setLocationSectionExpanded(.iCloud, false)
 
         app.win.moveToICloudRoot(paths: [doc])
@@ -1321,7 +1321,7 @@ final class WindowModelTests: XCTestCase {
         try await waitUntil { app.win.currentDocument == docInICloud }
         XCTAssertTrue(app.store.isFile(docInICloud))
         XCTAssertTrue(app.win.isLocationSectionExpanded(.iCloud))
-        XCTAssertFalse(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertFalse(app.win.isLocationSectionExpanded(.local))
         XCTAssertEqual(app.win.revealTarget, docInICloud)
 
         app.win.moveToICloudRoot(paths: [toICloud])
@@ -1333,7 +1333,7 @@ final class WindowModelTests: XCTestCase {
         app.win.setLocationSectionExpanded(.iCloud, false)
         app.win.moveToLocalRoot(paths: [docInICloud])
         try await waitUntil { app.win.currentDocument == "甲.md" }
-        XCTAssertTrue(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertTrue(app.win.isLocationSectionExpanded(.local))
         XCTAssertFalse(app.win.isLocationSectionExpanded(.iCloud))
         XCTAssertEqual(app.win.revealTarget, "甲.md")
 
@@ -1351,7 +1351,7 @@ final class WindowModelTests: XCTestCase {
         let docB = try await app.store.createDocument(in: folder, named: "乙")
         app.win.openFile(docA)
         try await waitUntil { app.win.currentDocument == docA }
-        app.win.setLocationSectionExpanded(.workspace, false)
+        app.win.setLocationSectionExpanded(.local, false)
         app.win.setLocationSectionExpanded(.iCloud, false)
         // 乙在磁盘上没了、文件列表还记着（还没重新扫描）：挪到它时出错，这时甲已经挪过去了
         try FileManager.default.removeItem(at: XCTUnwrap(app.store.url(for: docB)))
@@ -1362,7 +1362,7 @@ final class WindowModelTests: XCTestCase {
         XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
         XCTAssertEqual(app.win.currentDocument, docInICloud)
         XCTAssertTrue(app.win.isLocationSectionExpanded(.iCloud))
-        XCTAssertFalse(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertFalse(app.win.isLocationSectionExpanded(.local))
         XCTAssertEqual(app.win.revealTarget, docInICloud)
 
         // 挪回本机根目录，同样挪了一半
@@ -1374,7 +1374,7 @@ final class WindowModelTests: XCTestCase {
         try await waitUntil { app.win.pendingErrorAlert != nil }
         XCTAssertEqual(app.win.pendingErrorAlert?.title, "移动失败")
         XCTAssertEqual(app.win.currentDocument, "甲.md")
-        XCTAssertTrue(app.win.isLocationSectionExpanded(.workspace))
+        XCTAssertTrue(app.win.isLocationSectionExpanded(.local))
         XCTAssertFalse(app.win.isLocationSectionExpanded(.iCloud))
         XCTAssertEqual(app.win.revealTarget, "甲.md")
     }

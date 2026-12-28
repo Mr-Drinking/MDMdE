@@ -155,7 +155,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: expectedFileURL.path))
         XCTAssertTrue(store.isFile(createdDoc))
         XCTAssertTrue(store.isRootLooseFile(createdDoc))
-        XCTAssertTrue(store.rootLooseFiles(in: .workspace).contains(createdDoc))
+        XCTAssertTrue(store.rootLooseFiles(in: .local).contains(createdDoc))
 
         for invalid in ["Inbox", ".hidden", "a/b"] {
             do {

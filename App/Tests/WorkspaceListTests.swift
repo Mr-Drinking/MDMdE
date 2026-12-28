@@ -74,8 +74,8 @@ final class WorkspaceListTests: XCTestCase {
                 + [.externalBookmark, .externalBookmark]
         )
         XCTAssertEqual(
-            store.workspaces.map(\.section),
-            Array(repeating: .workspace, count: 1 + localNames.count)
+            store.workspaces.map(\.path.scope),
+            Array(repeating: .local, count: 1 + localNames.count)
                 + Array(repeating: .iCloud, count: cloudNames.count)
                 + Array(repeating: .external, count: 2)
         )
@@ -87,7 +87,7 @@ final class WorkspaceListTests: XCTestCase {
         XCTAssertFalse(store.workspaces.contains(where: \.bookmarkNeedsReauth))
 
         // 散文件不算工作区，平铺在各自分区的根目录下
-        XCTAssertEqual(store.rootLooseFiles(in: .workspace), ["散文件.md"])
+        XCTAssertEqual(store.rootLooseFiles(in: .local), ["散文件.md"])
         XCTAssertEqual(store.rootLooseFiles(in: .iCloud), [WorkspacePath(.iCloud, ["云散.md"])])
         assertListMatchesIndex(store)
 

@@ -33,7 +33,7 @@ final class ExternalFolderMountTests: XCTestCase {
         XCTAssertEqual(mounted.path, WorkspacePath(externalFolder: mounted.id))
         XCTAssertEqual(mounted.displayName, "资料")
         XCTAssertEqual(mounted.origin, .externalBookmark)
-        XCTAssertEqual(mounted.section, .external)
+        XCTAssertEqual(mounted.path.scope, .external)
         XCTAssertFalse(mounted.bookmarkNeedsReauth)
         XCTAssertTrue(mounted.isGitRepository)
         XCTAssertTrue(try XCTUnwrap(mounted.rootURL).isSameFile(as: folder))
@@ -687,7 +687,7 @@ final class ExternalFolderMountTests: XCTestCase {
             let root = try makeFolder(in: env, "AppGroup/File Provider Storage", files: ["稿.md"])
             let namesake = try makeFolder(in: env, "外面/我的\(device)", files: ["别的.md"])
             var store: WorkspaceStore? = makeStore(env, localDeviceName: device)
-            let title = WorkspaceSection.external.sectionTitle(localDeviceName: device)
+            let title = WorkspaceScope.external.sectionTitle(localDeviceName: device)
             XCTAssertEqual(title, "我的\(device)")
 
             let mounted = try await XCTUnwrap(store).mountExternalFolder(url: root)

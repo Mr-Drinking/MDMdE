@@ -142,7 +142,7 @@ extension WindowModel {
             ) { ready in
                 let path = ready.path
                 if let parent = path.parent { setExpanded(parent, true) }
-                setLocationSectionExpanded(WorkspaceSection(path.scope), true)
+                setLocationSectionExpanded(path.scope, true)
                 @MainActor func explain() {
                     if case .inPlace = ready { return }
                     let folder = store.shown(path).parentAddress
@@ -184,7 +184,7 @@ extension WindowModel {
                 if let replacingWorkspaceID { shared.keepRecords(ofFolder: replacingWorkspaceID) }
                 let ws = try await store.mountExternalFolder(url: url, replacingWorkspaceID: replacingWorkspaceID)
                 setExpanded(ws.path, true)
-                setLocationSectionExpanded(ws.section, true)
+                setLocationSectionExpanded(ws.path.scope, true)
                 revealTarget = ws.path
                 if revealAfterMount && !isFileSheetExpanded {
                     revealImportedWorkspaceID += 1
@@ -361,13 +361,13 @@ extension WindowModel {
             case .folder(let folder):
                 setExpanded(folder, true)
             case .builtIn(let name):
-                setLocationSectionExpanded(.workspace, true)
+                setLocationSectionExpanded(.local, true)
                 setExpanded(WorkspacePath(.local, [name]), true)
             case .iCloudBuiltIn(let name):
                 setLocationSectionExpanded(.iCloud, true)
                 setExpanded(WorkspacePath(.iCloud, [name]), true)
             case .appDocumentsRoot:
-                setLocationSectionExpanded(.workspace, true)
+                setLocationSectionExpanded(.local, true)
             case .iCloudDocumentsRoot:
                 setLocationSectionExpanded(.iCloud, true)
             }
@@ -393,7 +393,7 @@ extension WindowModel {
             }
             let created = try await store.createDocument(at: destination, named: customName, cloudPermit: capturedPermit)
             if store.workspace(at: created.root) != nil || store.isRootLooseFile(created) {
-                setLocationSectionExpanded(WorkspaceSection(created.scope), true)
+                setLocationSectionExpanded(created.scope, true)
             }
             if let parent = created.parent { setExpanded(parent, true) }
             openFile(created, display: editingDisplay)
@@ -425,7 +425,7 @@ extension WindowModel {
                 }
             }
             let created = try await store.createFolder(at: destination, named: customName, cloudPermit: capturedPermit)
-            if store.workspace(at: created.root) != nil { setLocationSectionExpanded(WorkspaceSection(created.scope), true) }
+            if store.workspace(at: created.root) != nil { setLocationSectionExpanded(created.scope, true) }
             if let parent = created.parent { setExpanded(parent, true) }
             setExpanded(created, true)
             revealTarget = created
@@ -501,7 +501,7 @@ extension WindowModel {
                 try await prepareForTransfer(item.path, expectedURL: url)
                 let created = try await store.importItems(from: [url], into: target)
                 if let first = created.first {
-                    setLocationSectionExpanded(isICloud ? .iCloud : .workspace, true)
+                    setLocationSectionExpanded(isICloud ? .iCloud : .local, true)
                     revealTarget = first
                 }
             }
@@ -661,9 +661,9 @@ extension WindowModel {
                 let result = try await sessions.withClosedDocuments(at: paths) {
                     try await store.moveToLocalDocumentsRoot(paths: paths, cloudPermit: cloudPermit)
                 }
-                applyMovedToRoot(result, in: .workspace)
+                applyMovedToRoot(result, in: .local)
             } catch let error as PartialFileOperationError<MoveResult> {
-                applyMovedToRoot(error.completed, in: .workspace)
+                applyMovedToRoot(error.completed, in: .local)
                 throw error
             }
         }
@@ -671,7 +671,7 @@ extension WindowModel {
 
     /// 挪到 iCloud 或本机根目录以后（挪了一半出错时是挪过去的那些）：标签页、收藏改到新路径，展开目标那一个分区，
     /// 滚到挪过去的第一项，它是根文件夹就把它展开。两个方向只差展开哪个分区（修复重构计划 3E-5）。
-    private func applyMovedToRoot(_ result: MoveResult, in section: WorkspaceSection) {
+    private func applyMovedToRoot(_ result: MoveResult, in section: WorkspaceScope) {
         shared.publishInternalRewrites(result.mapping)
         if !result.mapping.isEmpty {
             setLocationSectionExpanded(section, true)

@@ -96,8 +96,8 @@ final class LinkPlacesTests: XCTestCase {
         }
         // 放着根文件夹的那一层，展开那一节
         for (link, source, section) in [
-            ("../", "笔记/稿.md", .workspace), ("Local://", "iCloud://笔记/云.md", .workspace), ("iCloud://", "笔记/稿.md", .iCloud), ("External://", "笔记/稿.md", .external),
-        ] as [(String, WorkspacePath, WorkspaceSection)] {
+            ("../", "笔记/稿.md", .local), ("Local://", "iCloud://笔记/云.md", .local), ("iCloud://", "笔记/稿.md", .iCloud), ("External://", "笔记/稿.md", .external),
+        ] as [(String, WorkspacePath, WorkspaceScope)] {
             for isExpanded in [false, true] {
                 app.window.setLocationSectionExpanded(section, isExpanded)
                 app.window.fileTreeDetent = WindowModel.collapsedFileSheetDetent
@@ -106,7 +106,7 @@ final class LinkPlacesTests: XCTestCase {
                 XCTAssertTrue(app.window.isLocationSectionExpanded(section), link)
                 XCTAssertEqual(app.window.fileTreeDetent, .medium, link)
                 // 列表长的时候要滚到那里才看得见，本来就展开着的也一样
-                XCTAssertEqual(app.window.revealTarget.map(\.scope), section.scope, link)
+                XCTAssertEqual(app.window.revealTarget.map(\.scope), section, link)
                 XCTAssertTrue(app.window.dialogs.all.isEmpty, link)
             }
         }

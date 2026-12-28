@@ -8,10 +8,13 @@
 import Foundation
 
 /// 文稿存在哪一处：App 自己的本机工作区、专属 iCloud 容器、用「打开文件夹…」挂进来的本机文件夹，都含里面的 Git 仓库。
-public enum WorkspaceScope: String, CaseIterable, Hashable, Sendable {
+/// 文件面板、设置里的「附件」照它分节。
+public enum WorkspaceScope: String, CaseIterable, Identifiable, Hashable, Sendable {
     case local
     case iCloud
     case external
+
+    public var id: Self { self }
 
     /// 路径写全时的开头（作者定）。写法照网址，只写一段的`iCloud/…`会和同名的文件夹分不清。
     public var prefix: String {

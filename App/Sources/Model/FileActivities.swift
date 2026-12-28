@@ -20,7 +20,7 @@ final class FileActivity: Identifiable {
     enum Row: Equatable {
         case item(WorkspacePath)
         /// 根目录没有自己的行，转在分区标题上。
-        case section(WorkspaceSection)
+        case section(WorkspaceScope)
     }
 
     let kind: Kind
@@ -80,13 +80,13 @@ final class FileActivities {
 extension CreateItemDestination {
     /// 往这里放东西的时候，转圈的那一行。
     var activityRow: FileActivity.Row {
-        container.names.isEmpty ? .section(WorkspaceSection(container.scope)) : .item(container)
+        container.names.isEmpty ? .section(container.scope) : .item(container)
     }
 }
 
 extension WorkspaceStore {
     /// 按完整路径新建时转圈的那一行：路径上已经有的最里面的那个文件夹，一个都没有就是分区标题。
     func nearestFolderRow(of fullPath: WorkspacePath) -> FileActivity.Row {
-        fullPath.ancestors.first(where: isFolder).map { .item($0) } ?? .section(WorkspaceSection(fullPath.scope))
+        fullPath.ancestors.first(where: isFolder).map { .item($0) } ?? .section(fullPath.scope)
     }
 }

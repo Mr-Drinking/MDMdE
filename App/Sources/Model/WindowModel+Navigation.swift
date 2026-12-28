@@ -454,7 +454,7 @@ extension WindowModel {
                 )
             case .unknown: showToast(store.stage(of: .iCloud) == .waiting ? "正在连接iCloud，请稍候…" : "iCloud不可用，无法打开链接")
             }
-        case .section(let scope): openSection(scope)
+        case .section(let section): openSection(section)
         case .path(let written, _): openPathLink(link, to: written, from: sourcePath, inNewTab: inNewTab)
         case .unreachable:
             let shown = LinkAddress.decoded(link)
@@ -480,8 +480,7 @@ extension WindowModel {
     }
 
     /// 指着放根文件夹的那一层：在文件列表里展开那一节。列表里现在没有这一节的，说清楚怎么了。
-    private func openSection(_ scope: WorkspaceScope) {
-        let section = WorkspaceSection(scope)
+    private func openSection(_ section: WorkspaceScope) {
         if store.listsSection(section) { return revealSection(section) }
         guard section == .iCloud else {
             return showError(title: "找不到文件夹", message: "这台设备上没有打开外部文件夹。请先轻点“打开文件夹…”选择一个。")

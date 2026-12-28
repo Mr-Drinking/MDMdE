@@ -98,12 +98,12 @@ extension WindowModel {
 
 extension WorkspaceStore {
     /// 「附件」里这一节列着的根文件夹，分节和文件面板一样（作者定）。根目录下散着文稿的先列根目录。
-    func settingsFolders(in section: WorkspaceSection) -> [SettingsMap.Folder] {
+    func settingsFolders(in section: WorkspaceScope) -> [SettingsMap.Folder] {
         func folder(_ target: AssetFolderTarget, _ name: String) -> SettingsMap.Folder {
             SettingsMap.Folder(target: target, name: name, section: section.sectionTitle(localDeviceName: localDeviceName))
         }
         let root: AssetFolderTarget? = switch section {
-        case .workspace: .localRoot
+        case .local: .localRoot
         case .iCloud: isICloudContainerAvailable ? .iCloudRoot : nil
         case .external: nil
         }
@@ -116,7 +116,7 @@ extension WorkspaceStore {
         // 外部文件夹没扫到也列着，只有 iCloud 的要等。从没用过 iCloud 云盘的设备答 `unavailable`，不会再有
         let cloud = stage(of: .iCloud)
         return SettingsMap(
-            folders: WorkspaceSection.allCases.flatMap(settingsFolders), areFoldersListed: cloud.isConclusive || cloud == .unavailable && !isICloudFrozen,
+            folders: WorkspaceScope.allCases.flatMap(settingsFolders), areFoldersListed: cloud.isConclusive || cloud == .unavailable && !isICloudFrozen,
             components: LegalResources.thirdPartyNotices?.components.map { ($0.id, $0.name) } ?? []
         )
     }

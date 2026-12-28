@@ -279,7 +279,7 @@ struct MovePickerSheet: View {
                 }
 
                 if !externalFolders.isEmpty {
-                    Section(WorkspaceSection.external.sectionTitle(localDeviceName: model.store.localDeviceName)) {
+                    Section(WorkspaceScope.external.sectionTitle(localDeviceName: model.store.localDeviceName)) {
                         ForEach(externalFolders, id: \.self) { folder in
                             folderRow(folder)
                         }

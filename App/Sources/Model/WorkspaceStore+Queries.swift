@@ -160,12 +160,12 @@ extension WorkspaceStore {
         return workspace(at: path.root).map { .external($0.id) }
     }
 
-    func workspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {
-        workspaces.filter { $0.section == section }
+    func workspaces(in section: WorkspaceScope) -> [WorkspaceRecord] {
+        workspaces.filter { $0.path.scope == section }
     }
 
-    /// 某分区根目录下的直接平铺散文件（仅 `.workspace` 与 `.iCloud` 可能有值）。
-    func rootLooseFiles(in section: WorkspaceSection) -> [WorkspacePath] {
+    /// 某分区根目录下的直接平铺散文件（外部文件夹没有）。
+    func rootLooseFiles(in section: WorkspaceScope) -> [WorkspacePath] {
         rootLooseFilesBySection[section] ?? []
     }
 
@@ -197,20 +197,20 @@ extension WorkspaceStore {
     }
 
     /// 文件列表里现在有没有这一节：本机的总有；iCloud 的连上了、冻结着才有；外部的要打开着文件夹。
-    func listsSection(_ section: WorkspaceSection) -> Bool {
-        section == .workspace || section == .iCloud && (isICloudContainerAvailable || isICloudFrozen)
+    func listsSection(_ section: WorkspaceScope) -> Bool {
+        section == .local || section == .iCloud && (isICloudContainerAvailable || isICloudFrozen)
             || !displayedWorkspaces(in: section).isEmpty || !displayedRootLooseFiles(in: section).isEmpty
     }
 
     /// 供文件树展示用：iCloud 冻结时返回灰显快照，正常时返回实时索引（实时索引仍不含任何冻结项）。
-    func displayedWorkspaces(in section: WorkspaceSection) -> [WorkspaceRecord] {
+    func displayedWorkspaces(in section: WorkspaceScope) -> [WorkspaceRecord] {
         if section == .iCloud, isICloudFrozen {
             return frozenICloudTree?.workspaces ?? []
         }
         return workspaces(in: section)
     }
 
-    func displayedRootLooseFiles(in section: WorkspaceSection) -> [WorkspacePath] {
+    func displayedRootLooseFiles(in section: WorkspaceScope) -> [WorkspacePath] {
         if section == .iCloud, isICloudFrozen {
             return frozenICloudTree?.rootLooseFiles ?? []
         }

@@ -149,8 +149,9 @@ final class SharedAppStore {
         didSet { defaults.set(expanded.map(\.stored), forKey: Self.expandedKey) }
     }
 
-    var collapsedSections: Set<String> {
-        didSet { defaults.set(Array(collapsedSections), forKey: Self.collapsedSectionsKey) }
+    /// 文件面板里收起的几节。
+    private var collapsedSections: Set<WorkspaceScope> {
+        didSet { defaults.set(collapsedSections.map(\.rawValue), forKey: Self.collapsedSectionsKey) }
     }
 
     /// 个人收藏的条目（R1）：在哪（不在 iCloud 里的是它的路径，专属 iCloud 容器里的是规范路径）、是不是文件夹、收藏时间，iCloud 条目另记账号（R1b）。
@@ -301,7 +302,7 @@ final class SharedAppStore {
     @ObservationIgnored private var notificationObservers: [NSObjectProtocol] = []
 
     private static let expandedKey = "mdmde_expandedFolders_v2"
-    private static let collapsedSectionsKey = "mdmde_collapsedSections_v1"
+    private static let collapsedSectionsKey = "mdmde_collapsedSections_v2"
     private static let recentKey = "mdmde_recentDocuments_v2"
     /// 收藏条目（R1）。
     private static let favoriteEntriesKey = "mdmde_favoriteEntries_v2"
@@ -389,7 +390,7 @@ final class SharedAppStore {
         expanded = defaults.stringArray(forKey: Self.expandedKey).map { Set($0.compactMap(WorkspacePath.init(stored:))) }
             ?? [WorkspaceStore.defaultWorkspacePath]
 
-        collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
+        collapsedSections = Set((defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? []).compactMap(WorkspaceScope.init))
 
         previewMode = Self.saved(Self.previewModeKey, in: defaults, or: .auto)
         navBehavior = Self.saved(Self.navBehaviorKey, in: defaults, or: .parentPath)
@@ -947,7 +948,7 @@ final class SharedAppStore {
             guard store.isCurrentICloudImportGeneration(closingGeneration) else { return nil }
         }
 
-        let iCloudRoots = store.workspaces.filter(\.isICloudContainerWorkspace).map(\.path)
+        let iCloudRoots = store.workspaces.filter(\.isICloud).map(\.path)
             + store.rootLooseFiles(in: .iCloud)
             + (store.frozenICloudTree?.workspaces.map(\.path) ?? [])
             + (store.frozenICloudTree?.rootLooseFiles ?? [])
@@ -1395,7 +1396,7 @@ final class SharedAppStore {
         await store.rescan(part)
         if let known {
             for ws in store.workspaces where !known.contains(ws.id) && store.indexPart(of: ws.path) == part {
-                setLocationSectionExpanded(ws.section, true)
+                setLocationSectionExpanded(ws.path.scope, true)
             }
         }
         if part == .iCloud { sessions.retryRecoveredCloudSessions() }
@@ -1428,13 +1429,10 @@ final class SharedAppStore {
         }
     }
 
-    func isLocationSectionExpanded(_ section: WorkspaceSection) -> Bool {
-        !collapsedSections.contains("loc:\(section.rawValue)")
-    }
+    func isLocationSectionExpanded(_ section: WorkspaceScope) -> Bool { !collapsedSections.contains(section) }
 
-    func setLocationSectionExpanded(_ section: WorkspaceSection, _ isExpanded: Bool) {
-        let key = "loc:\(section.rawValue)"
-        if isExpanded { collapsedSections.remove(key) } else { collapsedSections.insert(key) }
+    func setLocationSectionExpanded(_ section: WorkspaceScope, _ isExpanded: Bool) {
+        if isExpanded { collapsedSections.remove(section) } else { collapsedSections.insert(section) }
     }
 
     func setExpanded(_ folder: WorkspacePath, _ isExpanded: Bool) {

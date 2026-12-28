@@ -64,11 +64,11 @@ extension WorkspaceStore {
     }
 
     private func suggestedName(base: String, ext: String, at destination: CreateItemDestination) -> String {
-        func looseNames(in section: WorkspaceSection) -> [String] {
+        func looseNames(in section: WorkspaceScope) -> [String] {
             Self.reservedRootFolderNames + workspaces(in: section).map(diskName) + rootLooseFiles(in: section).map(\.name)
         }
         let taken = switch destination {
-        case .appDocumentsRoot: looseNames(in: .workspace)
+        case .appDocumentsRoot: looseNames(in: .local)
         case .iCloudDocumentsRoot: looseNames(in: .iCloud)
         case .builtIn, .iCloudBuiltIn, .folder: children(of: destination.container).map(\.name)
         }

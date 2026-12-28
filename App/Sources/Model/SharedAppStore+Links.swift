@@ -115,7 +115,7 @@ extension SharedAppStore {
         switch place.request {
         case .folder:
             guard let folder = LinkCompletion.folder(at: place, in: document, names: store.externalNames) else { return .ready([]) }
-            let section = WorkspaceSection(folder.scope)
+            let section = folder.scope
             // 没有名字的是放着根文件夹的那一层，列的是各个根文件夹和散文件
             let isTop = folder.names.isEmpty
             guard isTop || store.isFolder(folder) else { return .ready([]) }

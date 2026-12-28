@@ -206,7 +206,7 @@ final class FileActivityTests: XCTestCase {
         env.window.duplicate(path: "甲夹/稿.md")
         env.window.createDocument(at: .appDocumentsRoot, named: "散稿")
         try await waitUntil { other.fileActivities(on: "甲夹/稿.md").first?.canCancel == true && env.window.shared.fileActivities.slow.count == 2 }
-        XCTAssertTrue(env.window.shared.fileActivities.slow.contains { $0.kind == .create && $0.rows == [.section(.workspace)] })
+        XCTAssertTrue(env.window.shared.fileActivities.slow.contains { $0.kind == .create && $0.rows == [.section(.local)] })
         XCTAssertTrue(other.fileActivities(on: "甲夹").isEmpty, "只转它自己那一行")
         for activity in env.window.shared.fileActivities.slow { other.shared.fileActivities.cancel(activity) }
         XCTAssertTrue(env.window.fileActivities(on: "甲夹/稿.md").isEmpty)

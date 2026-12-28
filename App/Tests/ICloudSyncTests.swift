@@ -126,20 +126,20 @@ final class ICloudSyncTests: XCTestCase {
         let iCloudProject = try XCTUnwrap(store.workspace(at: "iCloud://项目"))
 
         // App 内部目录（含本地 Git 仓库）统一归属「本地工作区」，Git 仅靠 isGitRepository（图标）区分
-        XCTAssertEqual(localDiary.section, .workspace)
+        XCTAssertEqual(localDiary.path.scope, .local)
         XCTAssertFalse(localDiary.isGitRepository)
         XCTAssertEqual(localDiary.origin, .appDocumentsFolder)
         XCTAssertEqual(localDiary.displayName, "日记")
-        XCTAssertEqual(localGit.section, .workspace)
+        XCTAssertEqual(localGit.path.scope, .local)
         XCTAssertTrue(localGit.isGitRepository)
 
         // iCloud 容器里的归属「iCloud工作区」，和本机的互不相干，展示名不再追加「 2」；
         // 根目录散文稿直接扁平列在对应分区下方
-        XCTAssertEqual(iCloudDiary.section, .iCloud)
+        XCTAssertEqual(iCloudDiary.path.scope, .iCloud)
         XCTAssertTrue(iCloudDiary.isICloud)
         XCTAssertEqual(iCloudDiary.origin, .iCloudDocumentsFolder)
         XCTAssertEqual(iCloudDiary.displayName, "日记")
-        XCTAssertEqual(iCloudProject.section, .iCloud)
+        XCTAssertEqual(iCloudProject.path.scope, .iCloud)
         XCTAssertEqual(iCloudProject.displayName, "项目")
         XCTAssertEqual(store.rootLooseFiles(in: .iCloud), ["iCloud://草稿.md"])
         XCTAssertTrue(store.isRootLooseFile("iCloud://草稿.md"))
@@ -149,7 +149,7 @@ final class ICloudSyncTests: XCTestCase {
         try fm.createDirectory(at: externalRepo.appending(path: ".git", directoryHint: .isDirectory), withIntermediateDirectories: true)
         try Data("# External\n".utf8).write(to: externalRepo.appending(path: "GUIDE.md"))
         let mountedExternal = try await store.mountExternalFolder(url: externalRepo)
-        XCTAssertEqual(mountedExternal.section, .external)
+        XCTAssertEqual(mountedExternal.path.scope, .external)
         XCTAssertTrue(mountedExternal.path.isExternal)
         XCTAssertTrue(mountedExternal.isGitRepository)
 
@@ -269,7 +269,7 @@ final class ICloudSyncTests: XCTestCase {
 
         // iCloud 与 Git 互斥：包含 .git 的 iCloud 文件夹仍归入 iCloud工作区 并挂警示标记
         let repoWS = try XCTUnwrap(store.workspace(at: "iCloud://误放仓库"))
-        XCTAssertEqual(repoWS.section, .iCloud)
+        XCTAssertEqual(repoWS.path.scope, .iCloud)
         XCTAssertFalse(repoWS.isGitRepository)
         XCTAssertTrue(repoWS.hasGitInsideICloudWarning)
 

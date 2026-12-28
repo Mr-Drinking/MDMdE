@@ -512,7 +512,7 @@ final class LinkCheckTests: XCTestCase {
 
     /// 每种断链怎么说。
     func testReasonsReadWell() {
-        func words(_ target: LinkCheck.BrokenLink.Target, _ reason: Reason, in document: WorkspacePath = "库/稿.md") -> String {
+        func words(_ target: LinkCheck.BrokenLink.Target, _ reason: Reason, in document: ShownPath = "库/稿.md") -> String {
             LinkCheck.BrokenLink(link: .init(href: "", kind: .link, line: 0, start: 0, length: 0), source: "", target: target, reason: reason)
                 .explanation(in: document)
         }

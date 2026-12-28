@@ -67,7 +67,7 @@ struct LinksSheet: View {
             case .done(let report):
                 if report.broken.isEmpty { note("没有断链") }
                 ForEach(Array(report.broken.enumerated()), id: \.offset) { _, item in
-                    row(item.source, item.explanation(in: path), line: item.link.line) {
+                    row(item.source, item.explanation(in: model.store.shown(path)), line: item.link.line) {
                         if tabID == nil { model.openLink(item, inDocument: path) } else { model.jumpToLink(item, inDocument: path) }
                     }
                 }
@@ -90,7 +90,7 @@ struct LinksSheet: View {
             ForEach(Array(links.enumerated()), id: \.offset) { _, item in
                 let name = item.path.name
                 // 有几篇同名时写全路径，分得清是哪一篇
-                row(item.excerpt, names[name]?.count == 1 ? name : item.path.address, line: item.link.line) {
+                row(item.excerpt, names[name]?.count == 1 ? name : model.store.shown(item.path).address, line: item.link.line) {
                     model.openFile(item.path, atOneBasedLine: item.link.line + 1)
                 }
             }
@@ -164,9 +164,9 @@ struct LinksSheet: View {
 
 extension LinkCheck.BrokenLink {
     /// 面板上写的原因。`documentPath`：写着这个链接的文稿。
-    func explanation(in documentPath: WorkspacePath) -> String {
+    func explanation(in documentPath: ShownPath) -> String {
         // 指着设置的没有路径
-        let path: WorkspacePath?, name: String
+        let path: ShownPath?, name: String
         switch target {
         case .path(let target): (path, name) = (target, target.name)
         case .setting(let setting): (path, name) = (nil, setting)
@@ -174,8 +174,8 @@ extension LinkCheck.BrokenLink {
         switch reason {
         case .noFile:
             // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`
-            return path?.isInICloud == true ? "找不到“\(name)”，可能尚未从iCloud同步" : "找不到“\(name)”"
-        case .wrongCase(let actual): return "大小写不一致，应为“\(WorkspacePath.correctedPart(of: path ?? actual, as: actual))”"
+            return path?.scope == .iCloud ? "找不到“\(name)”，可能尚未从iCloud同步" : "找不到“\(name)”"
+        case .wrongCase(let actual): return "大小写不一致，应为“\(ShownPath.correctedPart(of: path ?? actual, as: actual))”"
         case .misspelled(let correct): return "链接写法有误，应为“\(LinkAddress.readable(correct))”"
         case .noSetting: return "设置里没有“\(name)”"
         case .ambiguousSetting(let titles): return "有\(titles.count)个同名的文件夹，应写成\(titles.map { "“\($0)”" }.joined(separator: "或"))"

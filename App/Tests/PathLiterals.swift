@@ -4,19 +4,35 @@
 
 import MarkdownCore
 
-/// 测试里直接用文字写路径：`"iCloud://笔记/甲.md"`、`"External://资料/甲.md"`，没写开头的是本机的（`"笔记/甲.md"`）。
-/// 只有测试里能这样写，产品代码里文字和路径传混了编译不过。
+// 测试里直接用文字写路径：`"iCloud://笔记/甲.md"`、`"External://资料/甲.md"`，没写开头的是本机的（`"笔记/甲.md"`）。
+// 只有测试里能这样写，产品代码里文字和路径传混了编译不过。
+
 extension WorkspacePath: @retroactive ExpressibleByStringLiteral, @retroactive ExpressibleByStringInterpolation {
     public init(stringLiteral value: String) { self.init(test: value) }
     public init(stringInterpolation: PathInterpolation) { self.init(test: stringInterpolation.text) }
 
-    private init(test text: String) {
+    init(test text: String) {
+        let shown = ShownPath(test: text)
+        self.init(shown.scope, shown.names)
+    }
+
+    /// 写给人看的样子，写断言、报错用。
+    var address: String { shown.address }
+    var inner: String { shown.inner }
+    var shown: ShownPath { ShownPath(scope, names) }
+}
+
+extension ShownPath: @retroactive ExpressibleByStringLiteral, @retroactive ExpressibleByStringInterpolation {
+    public init(stringLiteral value: String) { self.init(test: value) }
+    public init(stringInterpolation: PathInterpolation) { self.init(test: stringInterpolation.text) }
+
+    init(test text: String) {
         // 少了斜杠的多半是写漏了，不当成名字
         let isMistyped = ["Local:", "iCloud:", "External:"].contains { text.utf8.starts(with: $0.utf8) && !text.utf8.starts(with: ($0 + "//").utf8) }
-        guard !isMistyped, let path = WorkspacePath(address: text) ?? WorkspacePath(address: WorkspaceScope.local.prefix + text) else {
+        guard !isMistyped, let path = WorkspacePath(stored: text) ?? WorkspacePath(stored: WorkspaceScope.local.prefix + text) else {
             fatalError("测试里的路径写得不对：\(text)")
         }
-        self = path
+        self.init(path.scope, path.names)
     }
 }
 

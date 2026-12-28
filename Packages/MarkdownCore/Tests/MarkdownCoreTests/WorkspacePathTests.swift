@@ -20,22 +20,22 @@ final class WorkspacePathTests: XCTestCase {
                 (0..<Int.random(in: 1...3, using: &random)).map { _ in pieces.randomElement(using: &random)! }.joined()
             }
             let path = WorkspacePath(WorkspaceScope.allCases.randomElement(using: &random)!, names)
-            let back = try XCTUnwrap(WorkspacePath(address: path.address), path.address)
+            let back = try XCTUnwrap(WorkspacePath(stored: path.stored), path.stored)
             XCTAssertEqual(back, path)
-            XCTAssertEqual(back.names.map { Array($0.utf8) }, names.map { Array($0.utf8) }, path.address)
+            XCTAssertEqual(back.names.map { Array($0.utf8) }, names.map { Array($0.utf8) }, path.stored)
             XCTAssertTrue(back.isSpelledLike(path))
             let decoded = try JSONDecoder().decode([WorkspacePath: WorkspacePath].self, from: JSONEncoder().encode([path: path]))
             XCTAssertEqual(decoded, [path: path])
         }
     }
 
-    /// 存成 JSON 就是写全的地址，当字典的键也是。
+    /// 存成 JSON 就是写全的，当字典的键也是。外部文件夹存的是编号，不是名字。
     func testSavedForm() throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         XCTAssertEqual(
             String(decoding: try encoder.encode(["iCloud://笔记/甲.md": ["草稿.md", "External://资料"]] as [WorkspacePath: [WorkspacePath]]), as: UTF8.self),
-            #"{"iCloud://笔记/甲.md":["Local://草稿.md","External://资料"]}"#
+            #"{"iCloud://笔记/甲.md":["Local://草稿.md","External://\#(TestFolderID.of("资料"))"]}"#
         )
     }
 
@@ -45,10 +45,10 @@ final class WorkspacePathTests: XCTestCase {
             "", "笔记/甲.md", "/笔记/甲.md", "iCloud:笔记/甲.md", "External:资料/甲.md", "icloud://笔记/甲.md", "Settings://附件", " Local://甲.md",
             "Local:///甲.md", "Local://甲//乙.md", "Local://甲/", "iCloud：//甲.md",
         ] {
-            XCTAssertNil(WorkspacePath(address: text), text)
+            XCTAssertNil(WorkspacePath(stored: text), text)
             XCTAssertThrowsError(try JSONDecoder().decode([WorkspacePath].self, from: JSONEncoder().encode([text])), text)
         }
-        XCTAssertEqual(WorkspacePath(address: "iCloud://"), WorkspacePath(.iCloud))
+        XCTAssertEqual(WorkspacePath(stored: "iCloud://"), WorkspacePath(.iCloud))
     }
 
     func testGoingUp() {
@@ -71,7 +71,7 @@ final class WorkspacePathTests: XCTestCase {
             for other in WorkspaceScope.allCases where other != scope {
                 let scheme = other.prefix.replacingOccurrences(of: "/", with: "")
                 for head in [scheme, scheme.lowercased(), ""] {
-                    let lookalike = WorkspacePath(scope, [head + "笔记"]), real = WorkspacePath(other, ["笔记"])
+                    let lookalike = WorkspacePath(ShownPath(scope, [head + "笔记"])), real = WorkspacePath(ShownPath(other, ["笔记"]))
                     let document = lookalike.appending("甲.md"), realDocument = real.appending("甲.md")
                     XCTAssertNotEqual(document, realDocument)
                     XCTAssertNotEqual(document.folded, realDocument.folded)
@@ -79,7 +79,7 @@ final class WorkspacePathTests: XCTestCase {
                     XCTAssertFalse(document.isSameOrDescendant(of: real) || realDocument.isSameOrDescendant(of: lookalike))
                     XCTAssertNotEqual(document.location, realDocument.location)
                     XCTAssertNil(document.rewritten(using: [real: "Local://别处"]))
-                    XCTAssertEqual(WorkspacePath(address: document.address), document)
+                    XCTAssertEqual(WorkspacePath(stored: document.stored), document)
                     // 写成链接、从地址栏打开，也还是它
                     XCTAssertEqual(WorkspacePath.resolveLink(LinkAddress.encoded(document.address), from: "库/稿.md"), document)
                     let index: Set<WorkspacePath> = [document, realDocument]

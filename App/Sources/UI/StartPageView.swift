@@ -200,7 +200,7 @@ struct DocumentRow: View {
     var body: some View {
         Button(action: action) {
             PageListLabel(
-                title: path.name, folder: path.parentAddress,
+                title: model.store.shown(path).name, folder: model.store.shown(path).parentAddress,
                 symbol: isFolder ? "folder.fill" : "doc.text", isFolder: isFolder, showsStar: showsStar, isDimmed: isDimmed, excerpt: excerpt
             )
         }

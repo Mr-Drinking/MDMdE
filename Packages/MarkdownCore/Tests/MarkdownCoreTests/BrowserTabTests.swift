@@ -307,11 +307,11 @@ final class BrowserTabTests: XCTestCase {
 
     func testRewriteAppliesToEveryPathWhenTransformAlwaysAnswers() {
         var tab = makeTab()
-        tab.rewriteDocumentPaths { WorkspacePath(.external, $0.names) }
+        tab.rewriteDocumentPaths { WorkspacePath(.iCloud, $0.names) }
         XCTAssertEqual(tab.historyEntries.compactMap(\.page.documentPath), [
-            "External://笔记/旧/甲.md", "External://笔记/别的.md", "External://笔记/旧/乙.md",
+            "iCloud://笔记/旧/甲.md", "iCloud://笔记/别的.md", "iCloud://笔记/旧/乙.md",
         ])
-        XCTAssertEqual(tab.pathForwardStack, ["External://笔记/旧/丙.md", "External://笔记/旧", "External://笔记/别的.md"])
+        XCTAssertEqual(tab.pathForwardStack, ["iCloud://笔记/旧/丙.md", "iCloud://笔记/旧", "iCloud://笔记/别的.md"])
         XCTAssertEqual(tab.historyEntries.first, .startPage, "起始页不是文稿，不问")
     }
 

@@ -634,7 +634,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(missing.suggestedPath)
         XCTAssertEqual(dialog.title(in: model), "找不到文件夹")
         XCTAssertEqual(dialog.message(in: model), "链接“没有/”指向的文件夹不存在或已被移动。")
-        XCTAssertEqual(dialog.buttons.map(\.title), ["好"])
+        XCTAssertEqual(dialog.buttons(in: model).map(\.title), ["好"])
         XCTAssertEqual(model.tabs.map(\.documentPath), [index])
         model.pendingMissingLocalLink = nil
         model.openMarkdownLink("../Docs", fromDocument: index, inNewTab: false)

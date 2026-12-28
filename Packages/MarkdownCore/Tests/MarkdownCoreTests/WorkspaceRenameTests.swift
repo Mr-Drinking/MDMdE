@@ -502,7 +502,7 @@ final class WorkspaceRenameTests: XCTestCase {
         XCTAssertFalse(isSaved)
         XCTAssertEqual(w.files.writeLog, [])
         for name in ["稿", "净", "坏"] {
-            let fresh = try w.obtain(WorkspacePath(.external, ["资料", "\(name).md"]))
+            let fresh = try w.obtain("External://资料/\(name).md")
             await fresh.waitForOpening()
             XCTAssertEqual(fresh.currentText, "二的\(name)\n")
             fresh.applyExternalBatchReplacement("二的新\(name)\n")
@@ -727,7 +727,7 @@ final class WorkspaceRenameTests: XCTestCase {
                     var name = base, suffix = 2
                     while used.contains(name) { name = "\(base) \(suffix)"; suffix += 1 }
                     used.insert(name)
-                    folders[index].next = WorkspacePath(.external, [name])
+                    folders[index].next = "External://\(name)"
                     result[folders[index].next] = folders[index].listed
                 }
                 return result

@@ -3,7 +3,7 @@
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
 // 工作区里的位置：在哪一处，和从那里往下一级一级的名字（ADR-007「打开与工作区」）。
-// 链接、地址栏里写的文字怎么认成它，在 WorkspaceLogic.swift。
+// 写给人看是什么样、怎么从名字换回来，在 ShownPath.swift；链接、地址栏里写的文字怎么认，在 WorkspaceLogic.swift。
 
 import Foundation
 
@@ -38,7 +38,8 @@ public enum WorkspaceScope: String, CaseIterable, Hashable, Sendable {
 ///
 /// 两样分开记，名字也一级一级分开存：名字里有什么字都只是名字，本机里叫 `iCloud:笔记` 的文件夹不会当成 iCloud 里的，也没有地方要去切斜杠。
 ///
-/// 写成一串文字只有一种，写全的 `address`（`iCloud://笔记/甲.md`）：给人看、拷贝、写进链接、存盘都是它，`init(address:)` 读回来。
+/// 写成文字的 `stored` 只拿来存盘，`init(stored:)` 读回来。给人看、拷贝、写进链接的先查名字表（`ExternalFolderNames.shown`），
+/// 从链接、地址栏里认的也从那里换回来。
 ///
 /// `==` 和当键用时不分 NFC、NFD，同 Swift 的文字比较。磁盘上只换了写法的要分出来用 `isSpelledLike`，大小写也不分的用 `folded`。
 public struct WorkspacePath: Hashable, Sendable {
@@ -64,10 +65,13 @@ public struct WorkspacePath: Hashable, Sendable {
 
     // MARK: 往上、往下
 
-    /// 最后一级的名字。那一节自己没有名字，是空的。
-    public var name: String { names.last ?? "" }
+    /// 最后一级的名字。那一节自己没有名字，是空的。外部文件夹自己的名字不在路径上，要查名字表（`ExternalFolderNames.shown`）。
+    public var name: String {
+        assert(!isExternal || names.count != 1, "外部文件夹自己的名字要查名字表")
+        return names.last ?? ""
+    }
     /// 名字的扩展名，不带点。
-    public var pathExtension: String { (name as NSString).pathExtension }
+    public var pathExtension: String { ((names.last ?? "") as NSString).pathExtension }
 
     /// 所在的文件夹。根文件夹、散文件直接放在那一节里，为 nil。
     public var parent: WorkspacePath? { names.count > 1 ? container : nil }
@@ -85,8 +89,6 @@ public struct WorkspacePath: Hashable, Sendable {
 
     public func appending(_ name: String) -> WorkspacePath { appending(contentsOf: CollectionOfOne(name)) }
     public func appending(contentsOf more: some Sequence<String>) -> WorkspacePath { WorkspacePath(scope, names + more) }
-    /// 最后一级的名字后面接上 `suffix`：链接里省了的 `.md`。
-    func appendingToName(_ suffix: String) -> WorkspacePath { container.appending(name + suffix) }
 
     // MARK: 比较
 
@@ -96,15 +98,20 @@ public struct WorkspacePath: Hashable, Sendable {
     public func isDescendant(of folder: WorkspacePath) -> Bool { names.count > folder.names.count && isSameOrDescendant(of: folder) }
 
     /// 写法一个字节都不差。
-    public func isSpelledLike(_ other: WorkspacePath) -> Bool { address.utf8.elementsEqual(other.address.utf8) }
+    public func isSpelledLike(_ other: WorkspacePath) -> Bool { stored.utf8.elementsEqual(other.stored.utf8) }
 
     /// 大小写也不分时，拿来比、当键用的。在哪一处照样分。
     public struct Folded: Hashable, Sendable {
-        let scope: WorkspaceScope
-        let names: String
+        private let scope: WorkspaceScope
+        private let names: String
+
+        init(scope: WorkspaceScope, names: [String]) {
+            self.scope = scope
+            self.names = PathIdentity.canonicalKey(for: names.joined(separator: "/"))
+        }
     }
 
-    public var folded: Folded { Folded(scope: scope, names: PathIdentity.canonicalKey(for: inner)) }
+    public var folded: Folded { Folded(scope: scope, names: names) }
 
     // MARK: 跟着改名、移动
 
@@ -124,29 +131,17 @@ public struct WorkspacePath: Hashable, Sendable {
 
     // MARK: 写成文字
 
-    /// 不写在哪一处的（`笔记/甲.md`）：按路径模糊搜索、换算成云端的路径用。光看它分不出在哪一处，不拿来存、不拿来认。
-    public var inner: String { names.joined(separator: "/") }
     /// 从根文件夹里面写起（`写作/大纲.md`）。根文件夹、散文件的是空的。
     public var pathInRoot: String { names.dropFirst().joined(separator: "/") }
 
-    /// 写全的（`Local://斟酌笔记/a.md`、`iCloud://草稿.md`、`External://外部文件夹/a.md`）。写进链接要先编码（`LinkAddress`）。
-    public var address: String { scope.prefix + inner }
-    /// 放着它的那一层写全的。根文件夹、散文件的只有开头（`Local://`）。
-    public var parentAddress: String { container.address }
+    /// 存盘的写法：开头是哪一处，后面各级名字（`Local://斟酌笔记/a.md`）。只拿来存，不给人看。
+    public var stored: String { scope.prefix + names.joined(separator: "/") }
 
-    /// 「拷贝路径」拷出来的文字。
-    public func copyable(_ style: CopyPathStyle) -> String {
-        switch style {
-        case .long: address
-        case .short: parent == nil ? name : pathInRoot
-        }
-    }
-
-    /// 存下来的 `address` 读回来。开头要一字不差，各级名字都要有；读得回来的，再写出去一个字节都不变，备份的校验和靠这一条。
+    /// 存下来的读回来。开头要一字不差，各级名字都要有；读得回来的，再写出去一个字节都不变，备份的校验和靠这一条。
     /// 用户打的、文稿里写的用 `AddressInput` 认。
-    public init?(address: String) {
+    public init?(stored: String) {
         for scope in WorkspaceScope.allCases {
-            guard let inner = address.removing(prefix: scope.prefix) else { continue }
+            guard let inner = stored.removing(prefix: scope.prefix) else { continue }
             let names = inner.isEmpty ? [] : Self.components(of: inner, omittingEmpty: false).map(String.init)
             guard !names.contains("") else { return nil }
             self.init(scope, names)
@@ -159,7 +154,7 @@ public struct WorkspacePath: Hashable, Sendable {
 extension WorkspacePath: Codable, CodingKeyRepresentable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.singleValueContainer(), text = try container.decode(String.self)
-        guard let path = WorkspacePath(address: text) else {
+        guard let path = WorkspacePath(stored: text) else {
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "不是写全的路径")
         }
         self = path
@@ -167,7 +162,7 @@ extension WorkspacePath: Codable, CodingKeyRepresentable {
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.singleValueContainer()
-        try container.encode(address)
+        try container.encode(stored)
     }
 
     private struct Key: CodingKey {
@@ -178,15 +173,15 @@ extension WorkspacePath: Codable, CodingKeyRepresentable {
     }
 
     /// 拿路径当键的字典，存成 JSON 对象。
-    public var codingKey: any CodingKey { Key(stringValue: address) }
-    public init?(codingKey: some CodingKey) { self.init(address: codingKey.stringValue) }
+    public var codingKey: any CodingKey { Key(stringValue: stored) }
+    public init?(codingKey: some CodingKey) { self.init(stored: codingKey.stringValue) }
 }
 
 extension WorkspacePath: CustomDebugStringConvertible {
-    public var debugDescription: String { address }
+    public var debugDescription: String { stored }
 }
 
-/// 只为先后固定。列给人看的用 `sortedForListing()`。
+/// 只为先后固定。列给人看的用 `sortedForListing(_:)`。
 extension WorkspacePath: Comparable {
     public static func < (lhs: WorkspacePath, rhs: WorkspacePath) -> Bool {
         lhs.scope == rhs.scope ? lhs.names.lexicographicallyPrecedes(rhs.names) : lhs.scope.listingOrder < rhs.scope.listingOrder
@@ -195,7 +190,7 @@ extension WorkspacePath: Comparable {
 
 extension WorkspaceScope {
     /// 在文件面板里是第几节。
-    fileprivate var listingOrder: Int {
+    var listingOrder: Int {
         switch self {
         case .local: 0
         case .iCloud: 1
@@ -204,36 +199,11 @@ extension WorkspaceScope {
     }
 }
 
-extension WorkspacePath {
-    /// 列给人看时的先后：几处混在一起的，先后同文件面板的各节，本机在前；再比名字，数字按大小，同「文件」App。
-    /// 要比很多次的先取好，不在每次比较时再拼。
-    struct ListingOrder {
-        private let section: Int
-        private let text: String
-
-        init(_ path: WorkspacePath) { (section, text) = (path.scope.listingOrder, path.inner) }
-
-        func isBefore(_ other: Self) -> Bool {
-            section == other.section ? text.localizedStandardCompare(other.text) == .orderedAscending : section < other.section
-        }
-    }
-
-    /// 列给人看时排在 `other` 前面。
-    func isListed(before other: WorkspacePath) -> Bool { ListingOrder(self).isBefore(ListingOrder(other)) }
-}
-
-extension Sequence<WorkspacePath> {
-    /// 按列给人看的先后排。
-    public func sortedForListing() -> [WorkspacePath] {
-        map { (path: $0, order: WorkspacePath.ListingOrder($0)) }.sorted { $0.order.isBefore($1.order) }.map(\.path)
-    }
-}
-
 extension DefaultStringInterpolation {
     /// 直接放进 `"\(…)"` 会印出整个结构，编译器不报错。这里给一个警告，仓库里不许有警告。
-    @available(*, deprecated, message: "路径不能直接放进文字里：给人看名字用 name，写全的用 address")
-    public mutating func appendInterpolation(_ path: WorkspacePath) { appendInterpolation(path.address) }
+    @available(*, deprecated, message: "路径不能直接放进文字里：给人看的先查名字表（ExternalFolderNames.shown），存盘用 stored")
+    public mutating func appendInterpolation(_ path: WorkspacePath) { appendInterpolation(path.stored) }
 
-    @available(*, deprecated, message: "路径不能直接放进文字里：给人看名字用 name，写全的用 address")
-    public mutating func appendInterpolation(_ path: WorkspacePath?) { appendInterpolation(path?.address ?? "") }
+    @available(*, deprecated, message: "路径不能直接放进文字里：给人看的先查名字表（ExternalFolderNames.shown），存盘用 stored")
+    public mutating func appendInterpolation(_ path: WorkspacePath?) { appendInterpolation(path?.stored ?? "") }
 }

@@ -347,8 +347,10 @@ final class MemoryFileSystem: SessionFileSystem {
 extension MemoryFileSystem: SessionWorkspace {
     private static let folders: [WorkspaceScope: String] = [.local: "/local/", .iCloud: "/cloud/", .external: "/external/"]
 
+    var externalNames: ExternalFolderNames { ExternalFolderNames([:]) }
+
     func candidateFileAddress(for path: WorkspacePath) -> URL? {
-        Self.folders[path.scope].map { URL(fileURLWithPath: $0 + path.inner) }
+        Self.folders[path.scope].map { URL(fileURLWithPath: $0 + path.shown.inner) }
     }
 
     func url(for path: WorkspacePath) -> URL? {
@@ -360,6 +362,6 @@ extension MemoryFileSystem: SessionWorkspace {
 
     func existingLogicalPath(forFileURL url: URL, incoming: Bool) -> WorkspacePath? {
         guard fileExists(at: url), let (scope, folder) = Self.folders.first(where: { url.path.hasPrefix($0.value) }) else { return nil }
-        return WorkspacePath(scope, WorkspacePath.components(of: String(url.path.dropFirst(folder.count))).map(String.init))
+        return WorkspacePath(test: scope.prefix + url.path.dropFirst(folder.count))
     }
 }

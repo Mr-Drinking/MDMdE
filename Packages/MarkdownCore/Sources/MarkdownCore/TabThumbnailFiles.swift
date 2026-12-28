@@ -63,7 +63,7 @@ public struct TabThumbnailFiles: Sendable {
 
     /// 路径可能很长，也不该从文件名里看出来，用摘要。文稿页只算路径，预览标签页前面多写是哪一种。
     private static func name(tab: UUID, page: TabPage, isDark: Bool) -> String {
-        let path = page.documentPath?.address ?? ""
+        let path = page.documentPath?.stored ?? ""
         let content = switch page {
         case .startPage, .document: path
         case .settings: "settings\n"

@@ -108,7 +108,7 @@ extension WindowModel {
 
     func upLevelsForCurrentDocument() -> [UpLevel] {
         guard let doc = currentDocument else { return [] }
-        return doc.ancestors.map { UpLevel(title: $0.name, folder: $0) }
+        return doc.ancestors.map { UpLevel(title: store.shown($0).name, folder: $0) }
     }
 
     func backHistoryEntries() -> [(index: Int, page: TabPage)] {
@@ -249,7 +249,7 @@ extension WindowModel {
         }
         // 所在的外部文件夹还没扫到（刚打开 App）：先到这一页等着，扫到了接着打开
         guard store.isFile(path) || store.opensAfterFirstScan(path) else {
-            if !explainsUnknown(path) { showToast(Self.missingMessage(for: path)) }
+            if !explainsUnknown(path) { showToast(missingMessage(for: path)) }
             return
         }
         // iCloud 正在重新连接，没下载的这时下不来，打开了只会停在出错页
@@ -335,7 +335,7 @@ extension WindowModel {
     /// 确实没有的返回 false，由调用方接着做。
     func explainsUnknown(_ path: WorkspacePath) -> Bool {
         guard !store.isFile(path), !store.opensAfterFirstScan(path) else { return false }
-        let name = path.name
+        let name = store.shown(path).name
         let isInICloud = path.isInICloud
         switch store.stage(ofPath: path) {
         case .complete, .absent: return false
@@ -346,8 +346,8 @@ extension WindowModel {
         return true
     }
 
-    static func missingMessage(for path: WorkspacePath) -> String {
-        let name = path.name
+    func missingMessage(for path: WorkspacePath) -> String {
+        let name = store.shown(path).name
         return path.isInICloud
             ? "找不到“\(name)”，可能尚未从iCloud同步，或已被删除"
             : "找不到“\(name)”，可能已被移动或删除"
@@ -410,7 +410,7 @@ extension WindowModel {
 
     /// 打开着的一页里点了链接。换了 Apple 账号以后留下的旧页，指到 iCloud 里的不能照路径去找：那里现在是新账号的，会打开、新建成别的文稿。
     func openMarkdownLink(_ rawLink: String, in page: DocumentSession, inNewTab: Bool?) {
-        if page.isFromAnotherAccount, LinkDestination(href: rawLink, in: page.logicalPath).isInICloud {
+        if page.isFromAnotherAccount, LinkDestination(href: rawLink, in: store.shown(page.logicalPath)).isInICloud {
             return showError(
                 title: "无法打开链接",
                 message: "这篇文稿来自另一个Apple账号，链接“\(LinkAddress.decoded(rawLink))”指向那个账号的iCloud云盘。"
@@ -428,12 +428,15 @@ extension WindowModel {
         func correct(to correction: String) {
             ask(.missingLink(PendingMissingLink(rawLink: link, suggestedPath: nil, correction: correction, openInNewTab: inNewTab)))
         }
-        switch LinkDestination(href: link, in: sourcePath) {
+        switch LinkDestination(href: link, in: store.shown(sourcePath)) {
         case .here: break // 本篇里的只在预览里跳，网页自己滚
         case .external: openExternalLink(link)
         case .misspelled(let correction):
             // 名字的大小写也不对的，一起说对，不让人改两次
-            correct(to: LinkDestination.corrections(of: [correction], files: store.files, folders: store.folders, settings: settingsMap)[correction] ?? correction)
+            let corrections = LinkDestination.corrections(
+                of: [correction], files: store.files, folders: store.folders, names: store.externalNames, settings: settingsMap
+            )
+            correct(to: corrections[correction] ?? correction)
         case .settings(let path):
             let map = settingsMap
             switch map.match(path) {
@@ -452,11 +455,11 @@ extension WindowModel {
             case .unknown: showToast(store.stage(of: .iCloud) == .waiting ? "正在连接iCloud，请稍候…" : "iCloud不可用，无法打开链接")
             }
         case .section(let scope): openSection(scope)
-        case .path(let path, _): openPathLink(link, to: path, from: sourcePath, inNewTab: inNewTab)
+        case .path(let written, _): openPathLink(link, to: written, from: sourcePath, inNewTab: inNewTab)
         case .unreachable:
             let shown = LinkAddress.decoded(link)
             let reason = if sourcePath.isExternal, shown.contains("..") {
-                "指向“\(sourcePath.root.name)”文件夹外面，无法访问"
+                "指向“\(store.shown(sourcePath.root).name)”文件夹外面，无法访问"
             } else {
                 "指向的位置无法访问"
             }
@@ -490,9 +493,9 @@ extension WindowModel {
         }
     }
 
-    /// 指着斟酌里的一个文件、文件夹 `path`。
+    /// 指着斟酌里的一个文件、文件夹，`written` 是链接里写的。
     /// - Parameter isOnDisk: 索引里没有、到磁盘上看过的，有没有；还没看过为 nil。
-    private func openPathLink(_ link: String, to path: WorkspacePath, from sourcePath: WorkspacePath, inNewTab: Bool?, isOnDisk: Bool? = nil) {
+    private func openPathLink(_ link: String, to written: ShownPath, from sourcePath: WorkspacePath, inNewTab: Bool?, isOnDisk: Bool? = nil) {
         func open(_ path: WorkspacePath) {
             // 打开现有文稿由会话池按冻结状态把关，不需要云端许可。编辑着、看着预览、并排着，打开的也一样
             openFile(path, display: currentDisplay, inNewTab: inNewTab) { [weak self] tabID in
@@ -500,7 +503,7 @@ extension WindowModel {
             }
         }
         var request: PendingMissingLink
-        switch LocalLinkMatch.resolve(link, from: sourcePath, files: store.files, folders: store.folders) {
+        switch LocalLinkMatch.resolve(link, from: sourcePath, files: store.files, folders: store.folders, names: store.externalNames) {
         case .exact(let matched):
             return open(matched)
         case .folder(let folder):
@@ -508,21 +511,21 @@ extension WindowModel {
             return revealInFileTree(folder, usesSidebar: usesSidebarLayout)
         case .caseMismatch(let actualPath):
             request = PendingMissingLink(
-                rawLink: link, source: sourcePath, target: path, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: inNewTab
+                rawLink: link, source: sourcePath, target: written, suggestedPath: nil, caseMismatchPath: actualPath, openInNewTab: inNewTab
             )
         case .missing(let suggested):
             // 写着的那一处没齐、用不了、这台设备上没有，不能说文稿不存在，也不能建议在那里新建
-            if explainsUnlisted(path, isFolder: WorkspacePath.isFolderLink(link), open: open) { return }
+            guard let path = listedPath(closestTo: written, isFolder: WorkspacePath.isFolderLink(link), open: open) else { return }
             // 索引齐着也不一定没有：在“文件”App 里刚放进来的还没扫到，隐藏的扫描不收。看过磁盘再说，和断链检查一样
             guard let isOnDisk else {
-                return lookOnDisk(for: path, linkedAs: link) { [weak self] isThere in
-                    self?.openPathLink(link, to: path, from: sourcePath, inNewTab: inNewTab, isOnDisk: isThere)
+                return lookOnDisk(for: written, in: store.indexPart(of: path), linkedAs: link) { [weak self] isThere in
+                    self?.openPathLink(link, to: written, from: sourcePath, inNewTab: inNewTab, isOnDisk: isThere)
                 }
             }
             guard !isOnDisk else {
                 return showError(title: "无法打开链接", message: "链接“\(LinkAddress.decoded(link))”指向的项目存在，但斟酌不显示隐藏的文件和文件包里的内容。")
             }
-            request = PendingMissingLink(rawLink: link, source: sourcePath, target: path, suggestedPath: suggested, openInNewTab: inNewTab)
+            request = PendingMissingLink(rawLink: link, source: sourcePath, target: written, suggestedPath: suggested, openInNewTab: inNewTab)
         }
         // 询问里的按钮要在iCloud里新建或改开文稿：弹出时签发许可，换号以后按钮不改用新账号的位置。
         if request.targetsICloud {
@@ -536,35 +539,41 @@ extension WindowModel {
         ask(.missingLink(request))
     }
 
-    /// 链接指着的 `path` 磁盘上有没有。有的先把那一份重扫一遍，索引里就查得到了。
-    private func lookOnDisk(for path: WorkspacePath, linkedAs link: String, then proceed: @escaping (_ isThere: Bool) -> Void) {
-        let tabID = selectedID, names = Set(LocalLinkMatch.names(writtenAs: path, in: link))
+    /// 链接写的 `written` 磁盘上有没有。有的先把那一份重扫一遍，索引里就查得到了。
+    private func lookOnDisk(
+        for written: ShownPath, in part: IndexPart, linkedAs link: String, then proceed: @escaping (_ isThere: Bool) -> Void
+    ) {
+        let tabID = selectedID, paths = Set(LocalLinkMatch.names(writtenAs: written, in: link).compactMap(store.externalNames.path(closestTo:)))
         linkLookup = Task { [weak self, store] in
-            let isThere = await store.presenceOnDisk(of: names, atMost: .seconds(2)).values.contains(.present)
-            if isThere { await store.rescan(touching: [store.indexPart(of: path)]) }
+            let isThere = await store.presenceOnDisk(of: paths, atMost: .seconds(2)).values.contains(.present)
+            if isThere { await store.rescan(touching: [part]) }
             // 等的时候切到别的标签页去了，就不再跳过去、弹出来
             if !Task.isCancelled, self?.selectedID == tabID { proceed(isThere) }
         }
     }
 
-    /// 链接指着的在索引里查不到，又不能说没有：说清楚怎么了，返回 true。那一处齐着、确实没有的返回 false。
-    private func explainsUnlisted(_ path: WorkspacePath, isFolder: Bool, open: (WorkspacePath) -> Void) -> Bool {
-        // 外部文件夹的名字只差大小写的，看真的那一个
-        let path = store.withListedRoot(path)
-        let isInICloud = path.isInICloud, folder = path.root.name
+    /// 链接写的在索引里查不到时，它说的是哪条路径：外部文件夹的名字只差大小写的，看真的那一个。
+    /// 那一处齐着、确实没有的才交回；不能说没有的，说清楚怎么了，返回 nil。
+    private func listedPath(closestTo written: ShownPath, isFolder: Bool, open: (WorkspacePath) -> Void) -> WorkspacePath? {
+        guard let path = store.externalNames.path(closestTo: written) else {
+            let folder = written.names[0]
+            if store.isMountingExternalFolder(named: folder) {
+                showToast("正在读取“\(folder)”，请稍候…")
+            } else {
+                showError(title: "找不到文件夹", message: "这台设备上没有打开“\(folder)”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。")
+            }
+            return nil
+        }
         switch store.stage(ofPath: path) {
-        case .complete: return false
-        case .absent where isInICloud:
+        case .complete: return path
+        case .absent:
             showFileOperationError(title: isFolder ? "无法打开文件夹" : "无法打开文稿", isFolder ? ICloudDriveDisabledError.folder : .file)
         // 不先开一页等着：扫完也许没有这一篇，也许只差大小写，到那时再点说得清楚
-        case .waiting where !isInICloud, .absent where store.isMountingExternalFolder(named: folder):
-            showToast("正在读取“\(folder)”，请稍候…")
-        case .absent:
-            showError(title: "找不到文件夹", message: "这台设备上没有打开“\(folder)”文件夹。请先轻点“打开文件夹…”选择它，再打开这个链接。")
+        case .waiting where !path.isInICloud: showToast("正在读取“\(store.shown(path.root).name)”，请稍候…")
         // 和从别处打开一样：等重新授权的请用户重新选，其余说一声
         case .waiting, .incomplete, .unavailable: open(path)
         }
-        return true
+        return nil
     }
 
     /// 链接带着 `#标题` 时，等那一篇载入完再跳到那里。没有这个标题就说一声，停在上次看的地方。

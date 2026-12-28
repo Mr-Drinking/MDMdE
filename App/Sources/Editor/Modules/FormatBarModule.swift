@@ -25,8 +25,8 @@ extension Notification.Name {
 final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationControllerDelegate {
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
-    /// 正在写的是哪一篇。
-    private let documentPath: () -> WorkspacePath?
+    /// 正在写的是哪一篇，写给人看的：拷的路径也是，粘进图片地址里要换成相对的。
+    private let shownPath: () -> ShownPath?
     private let onDidProgrammaticEdit: () -> Void
     private let isHardwareKeyboardConnected: () -> Bool
 
@@ -50,14 +50,14 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         textView: EditorTextView,
         structure: DocumentStructureModule,
         preferences: EditorPreferences,
-        documentPath: @escaping () -> WorkspacePath?,
+        shownPath: @escaping () -> ShownPath?,
         isHardwareKeyboardConnected: @escaping () -> Bool = { GCKeyboard.coalesced != nil },
         onDidProgrammaticEdit: @escaping () -> Void
     ) {
         self.textView = textView
         self.structure = structure
         self.theme = preferences.theme
-        self.documentPath = documentPath
+        self.shownPath = shownPath
         self.isHardwareKeyboardConnected = isHardwareKeyboardConnected
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
         super.init()
@@ -465,7 +465,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         guard isFormattingAllowed, textView.selectedRanges.count == 1, !board.hasImages else { return false }
         // 网址在哪儿都照原样写，没有选中字就不用读
         guard let address = CopiedPath.address ?? (selection.length > 0 ? board.string.flatMap(FormatToggle.webAddress) : nil),
-              let document = documentPath(),
+              let document = shownPath(),
               let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: structure.index, of: document)
         else { return false }
         applyDocumentEdit(edit)

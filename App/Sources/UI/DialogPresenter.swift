@@ -137,7 +137,7 @@ private final class PresentedDialog: NSObject {
                 field.autocorrectionType = .no
             }
         }
-        for button in dialog.buttons {
+        for button in dialog.buttons(in: model) {
             alert.addAction(UIAlertAction(title: button.title, style: button.style) { [weak model, weak alert] _ in
                 if let model { button.action(model, alert?.textFields?.first?.text ?? "") }
             })

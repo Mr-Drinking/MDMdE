@@ -453,7 +453,7 @@ extension WorkspaceStore {
                     srcURL = resolved
                 } catch {
                     throw await stopBatch(
-                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: destFolder.appending(path.name),
+                        after: error, mapping: mapping, replacedPaths: replacedPaths, target: destFolder.appending(shown(path).name),
                         touched: touched, names: names
                     )
                 }

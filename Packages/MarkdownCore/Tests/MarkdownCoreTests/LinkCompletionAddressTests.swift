@@ -67,11 +67,11 @@ final class LinkCompletionAddressTests: XCTestCase {
             for (document, path, places) in [
                 ("库/文/稿.md", WorkspacePath(.local, ["库", "文", name]), links + media), ("库/稿.md", WorkspacePath(.local, ["库", name, name]), media),
                 ("库/文/稿.md", WorkspacePath(.local, ["日记", name, name]), links),
-                ("库/稿.md", WorkspacePath(.iCloud, [name, name]), links), ("iCloud://库/稿.md", WorkspacePath(.external, [name, name]), links),
+                ("库/稿.md", WorkspacePath(.iCloud, [name, name]), links), ("iCloud://库/稿.md", WorkspacePath(ShownPath(.external, [name, name])), links),
             ] as [(WorkspacePath, WorkspacePath, [String])] {
                 let address = LinkAddress.encoded(path.address)
                 func edit(_ text: String, _ selection: NSRange) throws -> String {
-                    let edit = try XCTUnwrap(FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text), of: document), text)
+                    let edit = try XCTUnwrap(FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text), of: document.shown), text)
                     return (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
                 }
                 var texts = try places.map { marked in
@@ -98,7 +98,7 @@ final class LinkCompletionAddressTests: XCTestCase {
             let target = WorkspacePath(.iCloud, [name, name]), address = LinkAddress.encoded(target.address)
             for text in ["见[甲](\(address))。", "[甲](<\(address)>)", "<\(address)>", "[标签]: \(address)\n\n见[标签]。", #"<a href="\#(address)">甲</a>"#] {
                 let result = await analyzer.analysis(of: text), links = try XCTUnwrap(result).links
-                XCTAssertEqual(links.map { LinkDestination(href: $0.href, in: "库/稿.md") }, [.path(target, fragment: nil)], text)
+                XCTAssertEqual(links.map { LinkDestination(href: $0.href, in: "库/稿.md") }, [.path(target.shown, fragment: nil)], text)
                 XCTAssertEqual(links.map { ($0.length > 0) }, [true], text)
                 XCTAssertEqual(Backlinks.links(to: target, in: try XCTUnwrap(result), at: "库/稿.md", text: text, files: [target], folders: []).count, 1, text)
             }

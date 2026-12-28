@@ -84,7 +84,7 @@ final class ExternalFolderNamingTests: XCTestCase {
     func testAddressOfTheRootNamedLikeTheDeviceRoundTrips() {
         for device in ["iPhone", "iPad"] {
             let rootName = WorkspaceScope.external.sectionTitle(localDeviceName: device)
-            let root = WorkspacePath(.external, [rootName])
+            let root: WorkspacePath = "External://\(rootName)"
             let doc = root.appending("a.md")
             let nested = root.appending(rootName).appending("a.md")
             // 「资料」排在前面，也有一篇 a.md

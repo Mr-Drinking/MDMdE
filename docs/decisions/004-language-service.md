@@ -17,7 +17,7 @@
 
 ## 指到哪里
 
-点链接、断链检查、反向链接、补全都照`MarkdownCore.LinkDestination`认，路径只在`WorkspacePath.resolveLink`一处解。
+点链接、断链检查、反向链接、补全都照`MarkdownCore.LinkDestination`认，路径只在`ShownPath.resolveLink`一处解，要找文件再用名字表换成`WorkspacePath`（[路径的显示与输入](007-workspace/open-and-workspaces.md#路径的显示与输入)）。
 
 - 相对地址从文稿所在的文件夹算起，`/`开头的从所在的根文件夹算起。本地、iCloud里`../`走得出根文件夹，到同一处别的根文件夹和根目录下的散文件：它们在磁盘上本来就挨着，别的编辑器也这样认。外部文件夹各在各的地方，走不出自己。
 - **写全的地址**（`Local://`、`iCloud://`、`External://`、`Settings://`，作者定，写法见[路径的显示与输入](007-workspace/open-and-workspaces.md#路径的显示与输入)）从哪一篇都指得到，后面照样能带`#标题`。正文里光写一串不成链接，要写成`[文字](地址)`或`<地址>`；空格、`#`这类写成百分号编码，补全和「拷贝路径」写进去的已经编好。

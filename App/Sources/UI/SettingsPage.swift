@@ -435,7 +435,7 @@ extension CopyPathStyle {
     }
 
     fileprivate var example: String {
-        WorkspaceStore.defaultWorkspacePath.appending("写作").appending("大纲.md").copyable(self)
+        ShownPath(.local, [WorkspaceStore.defaultWorkspaceName, "写作", "大纲.md"]).copyable(self)
     }
 }
 

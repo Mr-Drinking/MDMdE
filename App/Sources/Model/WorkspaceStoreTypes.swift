@@ -123,6 +123,8 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     let id: UUID
     /// 这个根文件夹在哪。里面的路径都从它往下接。
     var path: WorkspacePath
+    /// 在列表里的名字。
+    let displayName: String
     var section: WorkspaceSection
     var rootURL: URL?
     let origin: WorkspaceOrigin
@@ -135,8 +137,6 @@ nonisolated struct WorkspaceRecord: Identifiable, Equatable, Hashable, Sendable 
     /// 先照上次的名字列着，没有地址。本机和 iCloud 里的文件夹不单独记，跟着各自的那一份。
     var externalStage: DataStage = .complete
 
-    /// 在列表里的名字。
-    var displayName: String { path.name }
     var isICloud: Bool { section == .iCloud }
     var isBuiltIn: Bool { origin == .builtIn }
     var isExternalBookmark: Bool { origin == .externalBookmark }

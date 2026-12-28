@@ -232,7 +232,7 @@ public enum FileChangeCoalescer {
         ignoringDeleted: (WorkspacePath) -> Bool = { _ in false }
     ) -> DiffResult {
         // 路径比较时把 NFC 和 NFD 当成相等，必须按 UTF-8 字节差集才能识别纯 NFD/NFC 改写。
-        func bytes(_ path: WorkspacePath) -> Data { Data(path.address.utf8) }
+        func bytes(_ path: WorkspacePath) -> Data { Data(path.stored.utf8) }
         func rawSubtract(_ lhs: Set<WorkspacePath>, _ rhs: Set<WorkspacePath>) -> [WorkspacePath] {
             let rhsBytes = Set(rhs.map(bytes))
             return lhs.filter { !rhsBytes.contains(bytes($0)) }

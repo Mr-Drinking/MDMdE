@@ -28,6 +28,7 @@ public enum DocumentSweep {
 
     /// 按路径的先后，一次次交出目前找到的全部；都看完了，或者找够 `limit` 个就结束。不再要了（任务取消），在读的一起取消。
     /// - Parameters:
+    ///   - names: 外部文件夹各叫什么，先后照它们的名字。
     ///   - isFirst: 哪些先看，找到的也排在前面，它们之间照路径的先后。前面的都开始读了，才轮到剩下的。
     ///   - size: 一个算 `limit` 里的几个。算 0 个的有多少交多少。
     ///   - time: 最多看这么久，到时限就交出已经找到的、马上结束，不等在读、在看的那几篇。不给就等到都看完。
@@ -36,13 +37,13 @@ public enum DocumentSweep {
     ///   - read: 读一篇的正文，读不出为空，取消了要马上返回。
     ///   - look: 从一篇的正文里找要的东西。读不出的，正文是空的。
     public static func results<Item: Sendable>(
-        in sources: [Source], startingWith isFirst: @escaping @Sendable (_ path: WorkspacePath) -> Bool = { _ in false },
+        in sources: [Source], names: ExternalFolderNames, startingWith isFirst: @escaping @Sendable (_ path: WorkspacePath) -> Bool = { _ in false },
         limit: Int = .max, counting size: @escaping @Sendable (Item) -> Int = { _ in 1 }, within time: Duration? = nil, patience: Duration? = nil,
         reading read: @escaping @Sendable (WorkspacePath) async -> String?,
         looking look: @escaping @Sendable (_ path: WorkspacePath, _ text: String?) async -> [Item]
     ) -> AsyncStream<[Item]> {
         AsyncStream { continuation in
-            let task = Task { await run(sources, isFirst, limit, size, time, patience, read, look, continuation) }
+            let task = Task { await run(sources, names, isFirst, limit, size, time, patience, read, look, continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
@@ -70,12 +71,12 @@ public enum DocumentSweep {
     }
 
     private static func run<Item: Sendable>(
-        _ sources: [Source], _ isFirst: @Sendable (WorkspacePath) -> Bool, _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?, _ patience: Duration?,
+        _ sources: [Source], _ names: ExternalFolderNames, _ isFirst: @Sendable (WorkspacePath) -> Bool, _ limit: Int, _ size: @Sendable (Item) -> Int, _ time: Duration?, _ patience: Duration?,
         _ read: @escaping @Sendable (WorkspacePath) async -> String?,
         _ look: @escaping @Sendable (WorkspacePath, String?) async -> [Item], _ results: AsyncStream<[Item]>.Continuation
     ) async {
         var timeAwake = AwakeTime(at: .now)
-        let ordered = sources.map { (source: $0, isFirst: isFirst($0.path), order: WorkspacePath.ListingOrder($0.path)) }.sorted {
+        let ordered = sources.map { (source: $0, isFirst: isFirst($0.path), order: ShownPath.ListingOrder(names.shown($0.path))) }.sorted {
             $0.isFirst == $1.isFirst ? $0.order.isBefore($1.order) : $0.isFirst
         }.map(\.source)
         let (events, feed) = AsyncStream<Event<Item>>.makeStream()

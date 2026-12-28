@@ -71,7 +71,7 @@ extension SharedAppStore {
     private func linkReport(on text: String, at path: WorkspacePath) async -> LinkCheck.Report? {
         guard let analysis = await linkAnalyzer.analysis(of: text) else { return nil }
         return await LinkCheck.report(
-            on: analysis, of: text, at: path, files: store.files, folders: store.folders, settings: store.settingsMap,
+            on: analysis, of: text, at: path, files: store.files, folders: store.folders, names: store.externalNames, settings: store.settingsMap,
             presence: { [store, linkCheckLimit] paths in await store.presenceOnDisk(of: paths, atMost: linkCheckLimit) },
             analyses: { [weak self] paths in await self?.linkAnalyses(of: paths) ?? [:] }
         )
@@ -83,7 +83,7 @@ extension SharedAppStore {
             let state = store.fileAvailability(for: path)
             return !state.canRequestDownload && state.syncStatus != .downloading
         })
-        let results = DocumentSweep.results(in: texts.sources, within: linkCheckLimit, reading: texts.read) { [linkAnalyzer] path, text in
+        let results = DocumentSweep.results(in: texts.sources, names: store.externalNames, within: linkCheckLimit, reading: texts.read) { [linkAnalyzer] path, text in
             guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: WorkspacePath, analysis: LinkAnalysis)]() }
             return [(path, analysis)]
         }
@@ -101,7 +101,7 @@ extension SharedAppStore {
         let names = store.folderNames()
         let texts = documentTexts(of: Backlinks.candidates(for: target, in: files))
         let reports = Backlinks.reports(
-            for: target, in: texts.sources, files: files, folders: store.folders, patience: linkCheckLimit, reading: texts.read
+            for: target, in: texts.sources, files: files, folders: store.folders, names: store.externalNames, patience: linkCheckLimit, reading: texts.read
         ) { [linkAnalyzer] text in await linkAnalyzer.analysis(of: text) }
         for await report in reports {
             guard !Task.isCancelled else { return }
@@ -121,26 +121,27 @@ extension SharedAppStore {
         guard document.isMarkdown, session.isLoaded, !session.isDetached, !session.isFrozen else { return .ready([]) }
         switch place.request {
         case .folder:
-            guard let folder = LinkCompletion.folder(at: place, in: document) else { return .ready([]) }
+            guard let folder = LinkCompletion.folder(at: place, in: document, names: store.externalNames) else { return .ready([]) }
             let section = WorkspaceSection(folder.scope)
             // 没有名字的是放着根文件夹的那一层，列的是各个根文件夹和散文件
             let isTop = folder.names.isEmpty
             guard isTop || store.isFolder(folder) else { return .ready([]) }
             let children = isTop ? store.workspaces(in: section).map(\.path) + store.rootLooseFiles(in: section) : store.children(of: folder)
             return .ready(LinkCompletion.items(
-                for: children, folders: store.folders, looseFiles: store.rootLooseFiles(in: section),
+                for: children, folders: store.folders, names: store.externalNames, looseFiles: store.rootLooseFiles(in: section),
                 sectionTitle: section.sectionTitle(localDeviceName: store.localDeviceName), at: place, in: document
             ))
         case .headings(let written):
             var path: WorkspacePath? = document
             if !written.isEmpty {
-                path = if case .exact(let file) = LocalLinkMatch.resolve(written, from: document, files: store.files, folders: store.folders) { file } else { nil }
+                let match = LocalLinkMatch.resolve(written, from: document, files: store.files, folders: store.folders, names: store.externalNames)
+                path = if case .exact(let file) = match { file } else { nil }
             }
             guard let path, path.isMarkdown else { return .ready([]) }
             return .arriving(headingItems(in: [[path]], within: linkCheckLimit, at: place, from: document))
         case .allHeadings:
             // 本篇的先列出来，别的读到一篇接一篇。没有时限：列表开着就接着读，收起就停
-            let others = LinkCompletion.nearbyDocuments(of: document, in: store.files)
+            let others = LinkCompletion.nearbyDocuments(of: document, in: store.files, names: store.externalNames)
             return .arriving(headingItems(in: [[document], others], within: nil, at: place, from: document))
         }
     }
@@ -153,7 +154,7 @@ extension SharedAppStore {
             let task = Task {
                 for paths in groups where !Task.isCancelled {
                     let texts = documentTexts(of: paths)
-                    let results = DocumentSweep.results(in: texts.sources, within: time, reading: texts.read) { [linkAnalyzer] path, text in
+                    let results = DocumentSweep.results(in: texts.sources, names: store.externalNames, within: time, reading: texts.read) { [linkAnalyzer] path, text in
                         guard let text, let analysis = await linkAnalyzer.analysis(of: text) else { return [(path: WorkspacePath, items: [LinkCompletion.Item])]() }
                         return [(path, LinkCompletion.items(for: LinkCompletion.targets(in: text, analysis), in: path, at: place, from: document))]
                     }

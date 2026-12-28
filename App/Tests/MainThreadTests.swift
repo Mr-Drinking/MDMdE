@@ -131,7 +131,7 @@ final class MainThreadTests: XCTestCase {
     func testStuckDocumentDoesNotHideOtherSearchResults() async throws {
         let env = try makeEnvironment()
         let window = env.window
-        let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sortedForListing()
+        let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sortedForListing(env.store.externalNames)
         let release = await hold(try XCTUnwrap(env.store.url(for: paths[0])))
         window.updateTextSearchQuery("#")
         try await waitUntil { window.searchHits.map(\.path) == [paths[1]] }
@@ -168,7 +168,7 @@ final class MainThreadTests: XCTestCase {
     func testRenamingOrDeletingAHitWhileStillSearching() async throws {
         for isDeleting in [false, true] {
             let env = try makeEnvironment(), window = env.window
-            let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sortedForListing()
+            let paths = ["斟酌笔记/稿.md", "斟酌笔记/夹/里面.md"].sortedForListing(env.store.externalNames)
             let release = await hold(try XCTUnwrap(env.store.url(for: paths[0])))
             window.updateTextSearchQuery("#")
             try await waitUntil { window.searchHits.map(\.path) == [paths[1]] }

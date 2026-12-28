@@ -35,7 +35,7 @@ final class LinkCheckTests: XCTestCase {
     }
 
     func testDestinations() {
-        let cases: [(String, WorkspacePath, LinkDestination)] = [
+        let cases: [(String, ShownPath, LinkDestination)] = [
             ("https://example.com/a.md", "库/a.md", .external), ("mailto:a@b.com", "库/a.md", .external),
             ("obsidian://open", "库/a.md", .external), ("//example.com/a.md", "库/a.md", .external),
             ("", "库/a.md", .here(fragment: "")), ("#", "库/a.md", .here(fragment: "")), ("#%E9%94%9A", "库/a.md", .here(fragment: "%E9%94%9A")),
@@ -116,11 +116,11 @@ final class LinkCheckTests: XCTestCase {
             "iCloud://库", "iCloud://库/甲", "iCloud://库/没有", "External://库/甲.MD", "Local://日记/README.md",
         ] {
             for link in [name, name + "/", name + "/#节"] + (name.contains("://") ? [] : ["./" + name]) {
-                let path = WorkspacePath.resolveLink(link, from: "库/文/稿.md")!, places = [path, path.appendingToName(".md")].map { ($0, DiskPresence.absent) }
+                let path = ShownPath.resolveLink(link, from: "库/文/稿.md")!, places = [path, path.appendingToName(".md")].map { (WorkspacePath(test: $0.address), DiskPresence.absent) }
                 let result = await check([self.link(link)], files: files, folders: folders, disk: Dictionary(uniqueKeysWithValues: places))
                 let (kind, expected): (String, Reason?) = switch LocalLinkMatch.resolve(link, from: "库/文/稿.md", files: files, folders: folders) {
                 case .exact, .folder: ("打得开", nil)
-                case .caseMismatch(let actual): ("大小写", .wrongCase(actual: actual))
+                case .caseMismatch(let actual): ("大小写", .wrongCase(actual: actual.shown))
                 case .missing: ("没有", .noFile)
                 }
                 XCTAssertEqual(result.broken[link], expected, link)
@@ -172,7 +172,7 @@ final class LinkCheckTests: XCTestCase {
         XCTAssertEqual(LocalLinkMatch.names(writtenAs: "External://ziliao", in: "External://ziliao"), ["External://ziliao"])
         XCTAssertEqual(LocalLinkMatch.names(writtenAs: "External://ziliao/甲", in: "External://ziliao/甲"), ["External://ziliao/甲", "External://ziliao/甲.md"])
         XCTAssertEqual(LocalLinkMatch.names(writtenAs: "iCloud://甲", in: "iCloud://甲"), ["iCloud://甲", "iCloud://甲.md"])
-        let result = await check([link("External://ziliao")], files: ["库/文/稿.md"], folders: ["External://Ziliao"], disk: ["External://ziliao": .absent])
+        let result = await check([link("External://ziliao")], files: ["库/文/稿.md"], folders: ["External://Ziliao"], disk: ["External://Ziliao": .present])
         XCTAssertEqual(result.broken, ["External://ziliao": .wrongCase(actual: "External://Ziliao")])
     }
 
@@ -294,7 +294,7 @@ final class LinkCheckTests: XCTestCase {
     func testCaseVariantsForManyPathsAtOnce() {
         let names: Set<WorkspacePath> = ["库/README.md", "库/ReadMe.md", "库/图/A.png", "库/别的.md"]
         XCTAssertEqual(
-            LocalLinkMatch.caseVariants(of: ["库/readme.md", "库/图/a.PNG", "库/没有.md"], in: names),
+            LocalLinkMatch.caseVariants(of: ["库/readme.md", "库/图/a.PNG", "库/没有.md"], in: names, names: ExternalFolderNames([:])),
             // 有几个都对得上时，取列表里排在前面的
             ["库/readme.md": (["库/README.md", "库/ReadMe.md"] as [WorkspacePath]).sortedForListing()[0], "库/图/a.PNG": "库/图/A.png"]
         )

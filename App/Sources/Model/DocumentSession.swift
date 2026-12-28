@@ -488,7 +488,6 @@ final class DocumentSession: DocumentSessionCore {
         controller.onSaveAttachment = { [weak self] source, suggestedName, kind in
             await self?.saveAttachment(fileAt: source, suggestedName: suggestedName, kind: kind, preferredWindowID: windowID)
         }
-        controller.documentPath = { [weak self] in self?.logicalPath }
         controller.imagePasteFormat = { [weak self] in
             self?.imagePasteFormat() ?? .original
         }

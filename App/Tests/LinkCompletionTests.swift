@@ -12,6 +12,7 @@ import XCTest
 final class LinkCompletionTests: XCTestCase {
     private static let children: [WorkspacePath] = ["库/docs", "库/README.md", "库/release-notes.md", "库/读书笔记.md", "库/会议-笔记.md"]
     private static let all = ["docs", "README.md", "release-notes.md", "读书笔记.md", "会议-笔记.md"]
+    private static let noExternal = ExternalFolderNames([:])
 
     /// 屏幕上的编辑器。候选写死：文稿在「库」里，`docs` 里只有 guide.md；标题由用例一批批给。
     @MainActor
@@ -38,9 +39,9 @@ final class LinkCompletionTests: XCTestCase {
         editor.linkCompletionItems = { place in
             switch place.request {
             case .folder:
-                let folder = LinkCompletion.folder(at: place, in: "库/稿.md")
+                let folder = LinkCompletion.folder(at: place, in: "库/稿.md", names: Self.noExternal)
                 guard let children = folder == "库" ? Self.children : folder == "库/docs" ? ["库/docs/guide.md"] : nil else { return .ready([]) }
-                return .ready(LinkCompletion.items(for: children, folders: ["库/docs"], at: place, in: "库/稿.md"))
+                return .ready(LinkCompletion.items(for: children, folders: ["库/docs"], names: Self.noExternal, at: place, in: "库/稿.md"))
             case .headings, .allHeadings: return .arriving(stream)
             }
         }
@@ -190,7 +191,7 @@ final class LinkCompletionTests: XCTestCase {
         shown.view.insertText("docs/g")
         try await waitUntil { shown.titles == ["guide.md"] }
 
-        shown.editor.linkCompletionItems = { .ready(LinkCompletion.items(for: [], folders: [], at: $0, in: "库/深/稿.md")) }
+        shown.editor.linkCompletionItems = { .ready(LinkCompletion.items(for: [], folders: [], names: Self.noExternal, at: $0, in: "库/深/稿.md")) }
         shown.editor.loadDocumentText("[甲](.)", restoreCaret: 5)
         shown.view.insertText("/")
         try await waitUntil { shown.titles == [".."] }
@@ -208,7 +209,7 @@ final class LinkCompletionTests: XCTestCase {
         XCTAssertEqual(shown.view.keyCommands?.filter { $0.input == "\t" && $0.modifierFlags == .shift }.count, 1)
         try press("\t", .shift, in: shown)
         XCTAssertEqual(shown.text, "- 甲\n- 见[乙](|)")
-        shown.editor.linkCompletionItems = { .ready(LinkCompletion.items(for: [], folders: [], at: $0, in: "库/深/稿.md")) }
+        shown.editor.linkCompletionItems = { .ready(LinkCompletion.items(for: [], folders: [], names: Self.noExternal, at: $0, in: "库/深/稿.md")) }
         shown.editor.loadDocumentText("- 甲\n  - 见[乙](.)", restoreCaret: 14)
         shown.view.insertText("/")
         try await waitUntil { shown.titles == [".."] }
@@ -461,7 +462,7 @@ final class LinkCompletionTests: XCTestCase {
         defer { shown.close() }
         // 是文件还是标题，对这里都一样
         func batch(_ titles: [WorkspacePath]) throws -> [LinkCompletion.Item] {
-            LinkCompletion.items(for: titles, folders: [], at: try XCTUnwrap(LinkCompletion.place(in: "[甲](#)", caret: 5)), in: "库/稿.md")
+            LinkCompletion.items(for: titles, folders: [], names: Self.noExternal, at: try XCTUnwrap(LinkCompletion.place(in: "[甲](#)", caret: 5)), in: "库/稿.md")
         }
         shown.view.insertText("/")
         try await waitUntil { shown.titles.count == 5 }

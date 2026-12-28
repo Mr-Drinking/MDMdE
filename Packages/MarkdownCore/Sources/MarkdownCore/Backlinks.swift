@@ -37,17 +37,18 @@ public enum Backlinks {
     ///
     /// 先看同一处的：链接多半在那里，别处不回应也不耽误它们马上列出来。`patience` 见 `DocumentSweep.results`。
     public static func reports(
-        for target: WorkspacePath, in sources: [DocumentSweep.Source], files: Set<WorkspacePath>, folders: Set<WorkspacePath>, patience: Duration? = nil,
+        for target: WorkspacePath, in sources: [DocumentSweep.Source], files: Set<WorkspacePath>, folders: Set<WorkspacePath>,
+        names: ExternalFolderNames, patience: Duration? = nil,
         reading read: @escaping @Sendable (WorkspacePath) async -> String?, analyzing analyze: @escaping @Sendable (String) async -> LinkAnalysis?
     ) -> AsyncMapSequence<AsyncStream<[Report]>, Report> {
         let location = target.location
         return DocumentSweep.results(
-            in: sources, startingWith: { $0.location == location }, patience: patience, reading: read
+            in: sources, names: names, startingWith: { $0.location == location }, patience: patience, reading: read
         ) { path, text in
             guard let text else { return [Report(unread: 1)] }
             guard mightLink(text, to: target, from: path) else { return [] }
             guard let analysis = await analyze(text) else { return [Report(unread: 1)] }
-            let links = links(to: target, in: analysis, at: path, text: text, files: files, folders: folders)
+            let links = links(to: target, in: analysis, at: path, text: text, files: files, folders: folders, names: names)
             return links.isEmpty ? [] : [Report(links: links)]
         }.map { reports in Report(links: reports.flatMap(\.links), unread: reports.reduce(0) { $0 + $1.unread }) }
     }
@@ -83,12 +84,14 @@ public enum Backlinks {
 
     /// 一篇文稿里指向 `target` 的链接。`text` 是算出 `analysis` 的那份正文。
     public static func links(
-        to target: WorkspacePath, in analysis: LinkAnalysis, at path: WorkspacePath, text: String, files: Set<WorkspacePath>, folders: Set<WorkspacePath>
+        to target: WorkspacePath, in analysis: LinkAnalysis, at path: WorkspacePath, text: String,
+        files: Set<WorkspacePath>, folders: Set<WorkspacePath>, names: ExternalFolderNames
     ) -> [Backlink] {
-        analysis.links.compactMap { link in
-            guard case .path(let written, _) = LinkDestination(href: link.href, in: path, isMedia: link.kind == .media) else { return nil }
-            let names = LocalLinkMatch.names(writtenAs: written, in: link.href, isMedia: link.kind == .media)
-            guard LocalLinkMatch.listed(names, writtenAs: link.href, files: files, folders: folders) == .file(target) else { return nil }
+        let document = names.shown(path)
+        return analysis.links.compactMap { link in
+            guard case .path(let place, _) = LinkDestination(href: link.href, in: document, isMedia: link.kind == .media) else { return nil }
+            let written = LocalLinkMatch.names(writtenAs: place, in: link.href, isMedia: link.kind == .media)
+            guard LocalLinkMatch.listed(written, writtenAs: link.href, files: files, folders: folders, names: names) == .file(target) else { return nil }
             return Backlink(path: path, link: link, excerpt: excerpt(of: link, in: text as NSString))
         }
     }

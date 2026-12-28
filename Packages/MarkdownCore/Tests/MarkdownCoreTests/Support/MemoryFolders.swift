@@ -16,6 +16,8 @@ final class MemoryFolders: SessionWorkspace {
 
     init(files: MemoryFileSystem) { self.files = files }
 
+    var externalNames: ExternalFolderNames { ExternalFolderNames(listing: roots.keys) }
+
     func candidateFileAddress(for path: WorkspacePath) -> URL? {
         roots[path.root].map { URL(fileURLWithPath: $0 + "/" + path.pathInRoot) }
     }

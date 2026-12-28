@@ -13,6 +13,9 @@ import MarkdownCore
 extension WorkspaceStore {
     // MARK: - 查询辅助
 
+    /// 写给人看是什么样，也是写进链接的。直接拿路径去显示，外部文件夹认不出名字。
+    func shown(_ path: WorkspacePath) -> ShownPath { externalNames.shown(path) }
+
     func url(for logicalPath: WorkspacePath) -> URL? {
         urlByLogicalPath[logicalPath]
     }
@@ -104,13 +107,6 @@ extension WorkspaceStore {
         return stage == .incomplete && !isUnlisted(path, in: part) ? .complete : stage
     }
 
-    /// 根文件夹的名字只差大小写的，换成列表里的真名，别的照原样。看那一处齐不齐时用：写错了名字，不等于没有打开那个文件夹。
-    func withListedRoot(_ path: WorkspacePath) -> WorkspacePath {
-        let root = path.root
-        guard workspace(at: root) == nil, let listed = workspaces.first(where: { $0.path.folded == root.folded }) else { return path }
-        return path.rewritten(from: root, to: listed.path) ?? path
-    }
-
     /// 查不到也可能还在：它那一份没齐。清理找不到的最近项目、标签页以前先问它，要整份齐了才清。
     func mayStillExist(_ path: WorkspacePath) -> Bool {
         listedPart(of: path).map { !stage(of: $0).isConclusive } ?? false
@@ -156,9 +152,7 @@ extension WorkspaceStore {
             return found
         }
         let valid = conclusive(among: found.keys)
-        // 外部文件夹的名字只差大小写的：照写的那样没有，真名由索引说（`LocalLinkMatch.caseVariants`）
-        let misnamed = paths.filter { $0.isExternal && withListedRoot($0) != $0 && stage(ofPath: withListedRoot($0)) == .complete }
-        return found.filter { valid.contains($0.key) }.merging(misnamed.map { ($0, .absent) }) { first, _ in first }
+        return found.filter { valid.contains($0.key) }
     }
 
     /// 等这一份有结果，最多等 `limit`。到时限、任务取消了也返回，返回这时的阶段。换了账号、重新连接的不用另外分辨：看的总是现在这一份。
@@ -250,9 +244,9 @@ extension WorkspaceStore {
         return isFolder(path)
     }
 
-    var allFilesSorted: [WorkspacePath] { files.sortedForListing() }
+    var allFilesSorted: [WorkspacePath] { files.sortedForListing(externalNames) }
 
-    var allFoldersSorted: [WorkspacePath] { folders.sortedForListing() }
+    var allFoldersSorted: [WorkspacePath] { folders.sortedForListing(externalNames) }
 
     /// 没打开的文稿，读它已经落盘的正文。只在云端、尚未下载的不读，不把 `.icloud` 占位符当成正文。读不出、不等了为 nil。
     func loadText(at path: WorkspacePath) async -> String? {
@@ -283,12 +277,12 @@ extension WorkspaceStore {
         if let ws = workspace(at: logicalPath), ws.isManagedRootFolder, let rootURL = ws.rootURL {
             return rootURL.lastPathComponent
         }
-        return logicalPath.name
+        return shown(logicalPath).name
     }
 
     /// 磁盘真实文件名（用于拷贝替换时按磁盘名准确关闭目标目录会话，避免外部去重目录 `笔记 2` 与磁盘名 `笔记` 错位）。
     func diskName(for logicalPath: WorkspacePath) -> String {
-        urlByLogicalPath[logicalPath]?.lastPathComponent ?? logicalPath.name
+        urlByLogicalPath[logicalPath]?.lastPathComponent ?? shown(logicalPath).name
     }
 
     /// 在当前索引中按不区分大小写（精确优先）查找已存在的文件或文件夹路径，供远端 iCloud 收藏解析大小写有差异的子路径。

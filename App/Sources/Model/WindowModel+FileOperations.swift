@@ -149,7 +149,7 @@ extension WindowModel {
                 setLocationSectionExpanded(WorkspaceSection(path.scope), true)
                 @MainActor func explain() {
                     if case .inPlace = ready { return }
-                    let folder = path.parentAddress
+                    let folder = store.shown(path).parentAddress
                     if case .reused = ready {
                         showToast("已打开“\(folder)”中的现有副本，原文件未修改")
                     } else {
@@ -225,7 +225,7 @@ extension WindowModel {
                 }
             }
             guard unmounted else {
-                showError(title: "无法移除工作区", message: "“\(path.name)”当前不可移除。")
+                showError(title: "无法移除工作区", message: "“\(store.shown(path).name)”当前不可移除。")
                 return
             }
             store.requestRescan()
@@ -281,7 +281,7 @@ extension WindowModel {
     func requestDownloadICloudItem(_ path: WorkspacePath) {
         let isFolder = store.isFolder(path)
         if isFolder {
-            showToast("正在从iCloud下载“\(path.name)”…")
+            showToast("正在从iCloud下载“\(store.shown(path).name)”…")
         }
         shared.willDownload(path)
         Task {

@@ -129,8 +129,8 @@ private final class World {
             var name = folder.base, suffix = 2
             while used.contains(name) { name = "\(folder.base) \(suffix)"; suffix += 1 }
             used.insert(name)
-            names[folder.id] = WorkspacePath(.external, [name])
-            list.roots[WorkspacePath(.external, [name])] = folder.listed
+            names[folder.id] = "External://\(name)"
+            list.roots["External://\(name)"] = folder.listed
         }
         for page in pages {
             let folder = folders.first { $0.id == page.folder && $0.isMounted }

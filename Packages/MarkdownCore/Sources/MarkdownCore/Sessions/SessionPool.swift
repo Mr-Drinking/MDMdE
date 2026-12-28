@@ -8,6 +8,8 @@ import Observation
 /// 池只读取工作区的路径映射。文件索引、占位符和下载仍归工作区管理。
 @MainActor
 public protocol SessionWorkspace: AnyObject {
+    /// 外部文件夹各叫什么，写报错用。
+    var externalNames: ExternalFolderNames { get }
     func url(for path: WorkspacePath) -> URL?
     func candidateFileAddress(for path: WorkspacePath) -> URL?
     func hasPhysicalEntry(at path: WorkspacePath) -> Bool
@@ -428,7 +430,7 @@ open class SessionPool<Session: DocumentSessionCore> {
     /// 也不挡这次拷贝、共享（修复重构计划 3E-6 补）。
     public func flushSaves(under folder: WorkspacePath) async throws {
         func matchingSessions() throws -> [Session] {
-            if isBusy(folder, includingAncestors: true) { throw FileOperationBlocked.busy(folder.name) }
+            if isBusy(folder, includingAncestors: true) { throw FileOperationBlocked.busy(shownName(of: folder)) }
             return try matches(folder, underPrefix: true).filter { session in
                 if session.isDetached || session.isFrozen { return session.hasUnkeptChanges }
                 if session.isPendingExternalMoveDetach { return session.hasUnkeptChanges }
@@ -465,7 +467,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                 throw FileOperationBlocked.unsaved(path: dirty.logicalPath, reason: dirty.unsavedCloseReason, sessionID: dirty.id)
             }
         }
-        throw FileOperationBlocked.busy(folder.name)
+        throw FileOperationBlocked.busy(shownName(of: folder))
     }
 
     /// 回前台、重扫后巡检所有会话。只排进各篇自己的队列，发起方不等：一篇停在协调上，不能拖住重扫、下拉刷新和iCloud状态处理。
@@ -773,7 +775,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             if let target = store?.existingLogicalPath(forFileURL: session.fileURL, incoming: false) { protected.insert(target) }
         }
         if let busy = protected.first(where: { isBusy($0, includingAncestors: true, allowingFrozenICloud: allowingFrozenICloud) }) {
-            throw FileOperationBlocked.busy(busy.name)
+            throw FileOperationBlocked.busy(shownName(of: busy))
         }
         let operation = UUID()
         fileOperations[operation] = FileOperationProtection(paths: protected, addresses: addresses, ids: affected)
@@ -786,14 +788,17 @@ open class SessionPool<Session: DocumentSessionCore> {
         try Task.checkCancellation()
         // 等的时候外部文件夹可能换了名字，同一个名字已经是别的文件夹的：不能做到它头上
         for (path, address) in requested where !Self.isSameAddress(address, store?.candidateFileAddress(for: path)) {
-            throw FileOperationBlocked.changed(path.name)
+            throw FileOperationBlocked.changed(shownName(of: path))
         }
         // 等待期间如又有文稿搬进，不能在它仍打开时执行操作。
         if let path = paths.first(where: { !matches($0, underPrefix: true).isEmpty }) {
-            throw FileOperationBlocked.busy(path.name)
+            throw FileOperationBlocked.busy(shownName(of: path))
         }
         return try await perform()
     }
+
+    /// 操作的也许是整个外部文件夹。
+    private func shownName(of path: WorkspacePath) -> String { store?.externalNames.shown(path).name ?? path.name }
 
     private static func isSameAddress(_ lhs: URL?, _ rhs: URL?) -> Bool {
         guard let lhs, let rhs else { return lhs == nil && rhs == nil }

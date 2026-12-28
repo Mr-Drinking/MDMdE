@@ -4,7 +4,7 @@
 
 import Foundation
 
-/// 把文件的路径写成链接的地址，`WorkspacePath.resolveLink` 解得回来。写链接时的补全、粘贴和拖入的附件都用它。
+/// 把文件的路径写成链接的地址，`ShownPath.resolveLink` 解得回来。写链接时的补全、粘贴和拖入的附件都用它。
 public enum LinkAddress {
     /// 会把链接拆开的、会被当成别的意思的字换成百分号编码；汉字照原样写，GitHub 和预览都认。
     ///
@@ -121,18 +121,24 @@ public enum LinkAddress {
 
     /// 写全的地址，在 `document` 里放进图片、音视频时该写成什么：它们只认所在根文件夹里的，也不能写全，换成相对的。
     /// 不在那里面的怎么写都显示不出，照原样，断链检查会说为什么。
-    static func forMedia(_ address: String, in document: WorkspacePath) -> String {
-        guard let path = WorkspacePath.resolveLink(address, from: document), let relative = relativeNames(from: document, to: path).map({ relative($0) }),
-              WorkspacePath.resolveLink(relative, from: document, isMedia: true) == path else { return address }
+    static func forMedia(_ address: String, in document: ShownPath) -> String {
+        guard let path = ShownPath.resolveLink(address, from: document), path.scope == document.scope,
+              let relative = relativeNames(from: document.container.names, to: path.names, isExternal: document.isExternal).map({ relative($0) }),
+              ShownPath.resolveLink(relative, from: document, isMedia: true) == path else { return address }
         return relative
     }
 
     /// 从这一篇走到 `target`，一级一级的：几个 `..`，再往下的各级名字。写进链接用 `relative(_:)`。
-    /// 不在同一处的、别的外部文件夹里的，相对路径指不到，为空（`WorkspacePath.resolveLink`）。
+    /// 不在同一处的、别的外部文件夹里的，相对路径指不到，为空（`ShownPath.resolveLink`）。
     static func relativeNames(from document: WorkspacePath, to target: WorkspacePath) -> [String]? {
         guard target.scope == document.scope else { return nil }
-        let folder = document.container.names, shared = zip(folder, target.names).prefix { $0 == $1 }.count
-        guard shared > 0 || !document.isExternal, target.names.count > shared else { return nil }
-        return Array(repeating: "..", count: folder.count - shared) + target.names.dropFirst(shared)
+        return relativeNames(from: document.container.names, to: target.names, isExternal: document.isExternal)
+    }
+
+    /// 从 `folder` 走到 `target`。外部文件夹走不出自己，所以里面不会有它的头一级。
+    private static func relativeNames(from folder: [String], to target: [String], isExternal: Bool) -> [String]? {
+        let shared = zip(folder, target).prefix { $0 == $1 }.count
+        guard shared > 0 || !isExternal, target.count > shared else { return nil }
+        return Array(repeating: "..", count: folder.count - shared) + target.dropFirst(shared)
     }
 }

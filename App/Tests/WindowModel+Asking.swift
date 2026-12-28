@@ -116,7 +116,7 @@ extension WindowModel {
 
     /// 按队列里第一个上面的按钮，和系统提示框按下去时做的一样。没有这个按钮返回 false。
     func press(_ title: String, input: String = "") -> Bool {
-        guard let button = dialogs.all.first?.buttons.first(where: { $0.title == title }) else { return false }
+        guard let button = dialogs.all.first?.buttons(in: self).first(where: { $0.title == title }) else { return false }
         button.action(self, input)
         return true
     }

@@ -197,8 +197,8 @@ struct CreateItemRequest: Identifiable, Equatable {
 struct PendingMissingLink: Identifiable, Equatable {
     let id = UUID()
     let rawLink: String
-    /// 写着它的文稿，和它指着的文件、文件夹。只是写法不对的（`correction`）不用记。
-    var source = WorkspacePath(.local), target = WorkspacePath(.local)
+    /// 写着它的文稿，和它指着的文件、文件夹，照链接里写的。只是写法不对的（`correction`）不用记。
+    var source = WorkspacePath(.local), target = ShownPath(.local)
     let suggestedPath: WorkspacePath?
     /// 精确路径不存在，但工作区里有仅大小写不同的现有文稿或文件夹。
     var caseMismatchPath: WorkspacePath? = nil
@@ -385,9 +385,9 @@ enum ActiveSheet: Identifiable, Equatable {
 
     var id: String {
         switch self {
-        case .outline(let path): return "outline:\(path.address)"
-        case .stats(let path): return "stats:\(path.address)"
-        case .links(let path, _): return "links:\(path.address)"
+        case .outline(let path): return "outline:\(path.stored)"
+        case .stats(let path): return "stats:\(path.stored)"
+        case .links(let path, _): return "links:\(path.stored)"
         case .movePicker(let req): return "move:\(req.id.uuidString)"
         }
     }

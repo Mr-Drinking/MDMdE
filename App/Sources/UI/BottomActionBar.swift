@@ -254,7 +254,7 @@ struct ForwardNavButton: View {
                     if !stack.isEmpty {
                         Section("刚才离开的位置") {
                             ForEach(stack, id: \.self) { path in
-                                Button(path.name, systemImage: model.store.isFolder(path) ? "folder" : "doc.text") {
+                                Button(model.store.shown(path).name, systemImage: model.store.isFolder(path) ? "folder" : "doc.text") {
                                     if model.store.isFolder(path) {
                                         model.revealInFileTree(path, usesSidebar: usesSidebar)
                                     } else {

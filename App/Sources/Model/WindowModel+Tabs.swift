@@ -146,7 +146,7 @@ extension WindowModel {
         var copy = restored
         copy.id = UUID()
         if let path = copy.documentPath, !store.isFile(path), !store.opensAfterFirstScan(path) {
-            showToast(Self.missingMessage(for: path))
+            showToast(missingMessage(for: path))
             return
         }
         copySettingsState(from: restored, to: copy.id)
@@ -500,7 +500,7 @@ extension WindowModel {
     /// 名称下面写的：文稿写所在的文件夹，设置写上一级，都不写它自己这一级（作者定）。起始页、设置的第一级没有。
     func subtitle(of tab: BrowserTab) -> String? {
         if let place = tab.currentPage.settingsPlace { return remaining(place).parent.map { settingsMap.path(to: $0) } }
-        return tab.documentPath?.parentAddress
+        return tab.documentPath.map { store.shown($0).parentAddress }
     }
 
     func kind(of page: TabPage) -> TabKind {

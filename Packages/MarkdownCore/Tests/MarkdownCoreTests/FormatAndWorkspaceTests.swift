@@ -181,7 +181,7 @@ final class FormatToggleTests: XCTestCase {
 
     /// 粘贴网址、「拷贝路径」拷的。`|` 是插入点，一对 `|` 之间是选中的字，`@` 是写进去的地址。
     func testPastingALink() {
-        func paste(_ address: String, into marked: String, of document: WorkspacePath = "库/深/稿.md") -> String {
+        func paste(_ address: String, into marked: String, of document: ShownPath = "库/深/稿.md") -> String {
             let parts = marked.components(separatedBy: "|"), text = parts.joined() as NSString, start = parts[0].utf16.count
             let selection = NSRange(location: start, length: parts.count > 2 ? parts[1].utf16.count : 0)
             guard let edit = FormatToggle.pasteLink(to: address, replacing: selection, in: ParagraphIndex(text: text as String), of: document) else {
@@ -229,7 +229,7 @@ final class FormatToggleTests: XCTestCase {
             ("External://库/深/稿.md", "External://库/图.png", "../图.png"),
             // 别的根文件夹里的怎么写都显示不出
             ("日记/稿.md", inside, inside), ("iCloud://库/稿.md", inside, inside), ("库/稿.md", "Local://图.png", "Local://图.png"), ("External://甲/稿.md", "External://乙/图.png", "External://乙/图.png"),
-        ] as [(WorkspacePath, String, String)] {
+        ] as [(ShownPath, String, String)] {
             XCTAssertEqual(paste(address, into: "![](|)", of: document), "![](\(written)|)", document.address)
         }
         // 表格里的竖线和插入点的记号撞了，单独写
@@ -498,8 +498,8 @@ final class WorkspaceLogicTests: XCTestCase {
         for (written, actual, part) in [
             ("库/readme.md", "库/README.md", "README.md"), ("库/readme", "库/README.md", "README.md"), ("库/Docs/a.md", "库/docs/a.md", "docs/a.md"),
             ("Work/甲.md", "work/甲.md", "work/甲.md"), ("iCloud://Work/甲.md", "iCloud://work/甲.md", "work/甲.md"), ("iCloud://readme.md", "iCloud://README.md", "README.md"), ("库", "库", "库"),
-        ] as [(WorkspacePath, WorkspacePath, String)] {
-            XCTAssertEqual(WorkspacePath.correctedPart(of: written, as: actual), part)
+        ] as [(ShownPath, ShownPath, String)] {
+            XCTAssertEqual(ShownPath.correctedPart(of: written, as: actual), part)
         }
     }
 

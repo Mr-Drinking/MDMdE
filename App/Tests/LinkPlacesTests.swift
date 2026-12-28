@@ -58,7 +58,7 @@ final class LinkPlacesTests: XCTestCase {
     private func alert(in app: App) -> [String]? {
         guard let dialog = app.window.dialogs.all.first else { return nil }
         defer { for dialog in app.window.dialogs.all { app.window.cancelDialog(dialog.id) } }
-        return [dialog.title(in: app.window), dialog.message(in: app.window) ?? ""] + dialog.buttons.map(\.title)
+        return [dialog.title(in: app.window), dialog.message(in: app.window) ?? ""] + dialog.buttons(in: app.window).map(\.title)
     }
 
     /// 从哪一处的文稿里点，都打开写着的那一篇，不会错开成别处同名的。

@@ -53,10 +53,10 @@ final class PathIdentityTests: XCTestCase {
         for mark in ["\u{301}", "\u{200D}", "\u{FE0F}", "\u{20E3}", "\u{338}", "\u{903}"] {
             let name = mark + "甲.md", folder = mark + "夹"
             for scope in WorkspaceScope.allCases {
-                let place = WorkspacePath(scope), root = place.appending(folder), path = root.appending(folder).appending(name)
-                XCTAssertEqual(WorkspacePath(address: path.address), path)
+                let place = WorkspacePath(scope), root = WorkspacePath(ShownPath(scope, [folder])), path = root.appending(folder).appending(name)
+                XCTAssertEqual(WorkspacePath(stored: path.stored), path)
                 XCTAssertEqual(path.name, name)
-                XCTAssertEqual(root.name, folder)
+                XCTAssertEqual(root.shown.name, folder)
                 XCTAssertEqual(path.parent, root.appending(folder))
                 XCTAssertEqual(path.root, root)
                 XCTAssertEqual(path.pathInRoot, "\(folder)/\(name)")
@@ -70,7 +70,7 @@ final class PathIdentityTests: XCTestCase {
                 XCTAssertTrue(path.isDescendant(of: root))
                 XCTAssertTrue(path.isSameOrDescendant(of: root.appending(folder)))
                 XCTAssertFalse(path.isDescendant(of: root.appending(mark)))
-                XCTAssertFalse(place.appending(folder + mark).isSameOrDescendant(of: root))
+                XCTAssertFalse(WorkspacePath(ShownPath(scope, [folder + mark])).isSameOrDescendant(of: root))
                 XCTAssertEqual(path.rewritten(from: root, to: "新"), "新/\(folder)/\(name)")
                 XCTAssertEqual(path.rewritten(using: [root.appending(folder): place.appending("新")]), place.appending("新").appending(name))
                 let shelf = place.appending("库")

@@ -49,7 +49,7 @@ extension WindowDialog {
             let subject = request.heading.isEmpty ? "此章节" : "“\(request.heading)”"
             return request.includesSubsections ? "删除\(subject)及其子章节？" : "删除\(subject)？"
         case .moveConflict(let request): return "“\(request.conflict.existingPath.name)”已存在"
-        case .removeWorkspace(let request): return "从列表中移除“\(request.path.name)”？"
+        case .removeWorkspace(let request): return "从列表中移除“\(model.store.shown(request.path).name)”？"
         case .externalURL: return "打开外部链接？"
         case .missingLink(let request):
             if request.correction != nil { return "链接写法有误" }
@@ -75,7 +75,8 @@ extension WindowDialog {
         case .conflictReload: return "这会切换为磁盘上的版本，当前未保存的更改会自动另存为“冲突副本”。"
         case .create(let request):
             return FileTreeCreateRules.promptMessage(
-                destination: request.destination, defaultName: request.defaultName, showsLongPressHint: request.showsLongPressHint
+                destination: request.destination, names: model.store.externalNames, defaultName: request.defaultName,
+                showsLongPressHint: request.showsLongPressHint
             )
         case .rename(let request): return "为“\(request.path.name)”输入新名称。"
         case .delete(let request):
@@ -102,11 +103,11 @@ extension WindowDialog {
             guard let existing = request.caseMismatchPath else {
                 let kind = WorkspacePath.isFolderLink(request.rawLink) ? "文件夹" : "文稿"
                 // 云端来齐没有，App 无从知道，口径同 `WindowModel.missingMessage(for:)`。写着本地、外部文件夹的，也许是在别的设备上写的
-                let reason = request.target.isInICloud ? "可能尚未从iCloud同步，或已被删除"
+                let reason = request.target.scope == .iCloud ? "可能尚未从iCloud同步，或已被删除"
                     : AddressInput(link: request.rawLink) != nil ? "不在这台设备上，或已被移动" : "不存在或已被移动"
                 return "链接“\(request.shownLink)”指向的\(kind)\(reason)。"
             }
-            let kind = model.store.isFolder(existing) ? "文件夹" : "文稿", shown = WorkspacePath.correctedPart(of: request.target, as: existing)
+            let kind = model.store.isFolder(existing) ? "文件夹" : "文稿", shown = ShownPath.correctedPart(of: request.target, as: model.store.shown(existing))
             // 写全的、出了根文件夹的，在 GitHub 上本来就打不开
             let isPortable = AddressInput(link: request.rawLink) == nil && request.source.root == existing.root
             return "链接“\(request.shownLink)”的大小写与\(kind)“\(shown)”不一致" + (isPortable ? "，在GitHub等区分大小写的环境中会失效。" : "。")
@@ -133,7 +134,7 @@ extension WindowDialog {
         }
     }
 
-    var buttons: [DialogButton] {
+    func buttons(in model: WindowModel) -> [DialogButton] {
         let cancel = DialogButton("取消", .cancel) { [id] model, _ in model.cancelDialog(id) }
         let done = DialogButton("好", .cancel) { [id] model, _ in model.cancelDialog(id) }
         switch self {
@@ -172,7 +173,7 @@ extension WindowDialog {
         case .missingLink(let request):
             if request.correction != nil { return [DialogButton("打开") { model, _ in model.confirmMissingLink(request) }, done] }
             if let existing = request.caseMismatchPath {
-                return [DialogButton("打开“\(existing.name)”") { model, _ in model.confirmMissingLink(request) }, done]
+                return [DialogButton("打开“\(model.store.shown(existing).name)”") { model, _ in model.confirmMissingLink(request) }, done]
             }
             return request.suggestedPath == nil ? [done] : [DialogButton("新建并打开") { model, _ in model.confirmMissingLink(request) }, done]
         case .error(let alert):

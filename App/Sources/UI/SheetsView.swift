@@ -97,7 +97,7 @@ struct DocumentStatsSheet: View {
 
                 Section("文件") {
                     LabeledContent("名称", value: documentPath.name)
-                    LabeledContent("位置", value: documentPath.parentAddress)
+                    LabeledContent("位置", value: model.store.shown(documentPath).parentAddress)
                     if let size = fileSizeText(for: fileURL) {
                         LabeledContent("大小", value: size)
                     }
@@ -321,9 +321,9 @@ struct MovePickerSheet: View {
         } label: {
             Label {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(folder.name)
+                    Text(model.store.shown(folder).name)
                         .foregroundStyle(Color.primary)
-                    Text(folder.parentAddress)
+                    Text(model.store.shown(folder).parentAddress)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

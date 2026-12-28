@@ -186,7 +186,7 @@ extension WorkspaceStore {
     ) async -> DocumentSessionCore.FrozenReloadTarget {
         guard !Task.isCancelled, isCurrentICloudImportGeneration(expectedGeneration) else { return .stale }
         guard logicalPath.isInICloud, !logicalPath.names.isEmpty else { return .confirmedMissing }
-        let candidate = iCloudDocs.appending(path: logicalPath.inner)
+        let candidate = iCloudDocs.appending(path: logicalPath.names.joined(separator: "/"))
         let fm = FileManager.default
         var isDir: ObjCBool = false
         if fm.fileExists(atPath: candidate.path, isDirectory: &isDir) {

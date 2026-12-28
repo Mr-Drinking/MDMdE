@@ -121,8 +121,8 @@ final class WindowModel {
     /// 「拷贝路径」。
     func copyPath(of path: WorkspacePath) {
         // 链接里的文件夹要用 `/` 收尾：旁边有同名的文稿时，不写就指到那一篇去了
-        let address = LinkAddress.encoded(path.address) + (store.isFolder(path) ? "/" : "")
-        CopiedPath.copy(path.copyable(copyPathStyle), address: address)
+        let shown = store.shown(path), address = LinkAddress.encoded(shown.address) + (store.isFolder(path) ? "/" : "")
+        CopiedPath.copy(shown.copyable(copyPathStyle), address: address)
     }
 
     /// 设置的总是写全的：不写开头打不开。
@@ -583,7 +583,7 @@ final class WindowModel {
 
     /// 地址栏点开以后写的，写全的路径。起始页是空的。
     var currentEditableAddress: String {
-        currentDocument?.address ?? currentPage.settingsPlace.map { settingsMap.path(to: $0) } ?? ""
+        currentDocument.map { store.shown($0).address } ?? currentPage.settingsPlace.map { settingsMap.path(to: $0) } ?? ""
     }
 
     func dismissKeyboard() {
@@ -658,7 +658,7 @@ final class WindowModel {
     /// 点起始页上的一条收藏：文件夹在文件列表里显示出来，文稿打开（等重新授权的照 `openFile` 请用户授权）；
     /// iCloud 还在连接、iCloud 用不了、找不到时轻提示，不动当前页。
     func openFavorite(_ path: WorkspacePath, usesSidebar: Bool) {
-        let name = path.name
+        let name = store.shown(path).name
         switch favoriteStatus(of: path) {
         case .available:
             if store.stage(ofPath: path) == .incomplete, !store.isFolder(path), explainsUnknown(path) { return }
@@ -672,7 +672,7 @@ final class WindowModel {
         case .iCloudUnavailable:
             showToast("iCloud不可用，无法打开“\(name)”")
         case .missing:
-            showToast(Self.missingMessage(for: path))
+            showToast(missingMessage(for: path))
         }
     }
 
@@ -922,14 +922,14 @@ extension WindowModel {
 
     /// 等待保存期间，别的窗口可能已经改名、移走文件或换了同名工作区；若文件或文件夹含仅在云端的文件则先下载到位。
     func prepareForTransfer(_ path: WorkspacePath, expectedURL: URL) async throws {
-        guard store.url(for: path) == expectedURL else {
-            throw FileOperationBlocked.changed(path.name)
-        }
+        // 名字先取好：等的这一阵，外部文件夹可能已经移除了
+        let name = store.shown(path).name
+        guard store.url(for: path) == expectedURL else { throw FileOperationBlocked.changed(name) }
         if store.isFolder(path) || store.isCloudOnlyFile(path) {
             try await store.ensureSubtreeDownloaded(under: path)
         }
         try await sessions.flushSaves(under: path)
         guard store.url(for: path) == expectedURL, FileManager.default.fileExists(atPath: expectedURL.path)
-        else { throw FileOperationBlocked.changed(path.name) }
+        else { throw FileOperationBlocked.changed(name) }
     }
 }

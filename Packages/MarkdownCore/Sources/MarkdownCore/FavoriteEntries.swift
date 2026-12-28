@@ -95,7 +95,7 @@ public enum FavoriteLocation: Hashable, Sendable {
     /// 判断是不是同一条：iCloud 的按 KVS 键（不区分大小写），本机的按路径原样。
     public var identity: String {
         switch self {
-        case .workspace(let path): "w:" + path.address
+        case .workspace(let path): "w:" + path.stored
         case .iCloud(let path): "c:" + FavoriteSyncKey.key(forCanonicalPath: path)
         }
     }

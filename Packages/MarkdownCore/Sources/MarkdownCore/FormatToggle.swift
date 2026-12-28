@@ -541,7 +541,7 @@ public enum FormatToggle {
     /// 粘贴一个网址，或者「拷贝路径」拷的路径。插入点在链接空着的地址里，或者选中了整个旧地址，写成地址；选着字的，变成 `[选中的字](地址)`。
     /// 别处、代码里、选中的跨着行，和套上去会坏掉别的的，交回 nil：照原样贴文字。`document` 不是 Markdown 的（`.json`、`.txt`）也一样。
     /// - Parameter address: 写进链接里的，已经编过码。
-    public static func pasteLink(to address: String, replacing selection: NSRange, in index: ParagraphIndex, of document: WorkspacePath) -> FormatEdit? {
+    public static func pasteLink(to address: String, replacing selection: NSRange, in index: ParagraphIndex, of document: ShownPath) -> FormatEdit? {
         let text = index.structure
         guard document.isMarkdown, selection.location >= 0, NSMaxRange(selection) <= text.units.count else { return nil }
         let line = text.lines.zeroBasedLine(atUTF16Offset: selection.location)

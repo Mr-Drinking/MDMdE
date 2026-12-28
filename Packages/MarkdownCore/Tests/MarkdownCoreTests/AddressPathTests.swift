@@ -39,9 +39,9 @@ final class AddressPathTests: XCTestCase {
         ]
         for form in forms {
             XCTAssertEqual(form.path.address, form.shown)
-            XCTAssertEqual(form.path.parentAddress, form.parent)
-            XCTAssertEqual(form.path.copyable(.long), form.shown)
-            XCTAssertEqual(form.path.copyable(.short), form.short)
+            XCTAssertEqual(form.path.shown.parentAddress, form.parent)
+            XCTAssertEqual(form.path.shown.copyable(.long), form.shown)
+            XCTAssertEqual(form.path.shown.copyable(.short), form.short)
         }
     }
 

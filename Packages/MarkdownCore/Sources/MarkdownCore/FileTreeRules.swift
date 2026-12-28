@@ -171,6 +171,7 @@ public enum FileTreeCreateRules {
     /// 询问新建名称的弹窗说明。由文件面板「＋」打开时用分号连接长按文件夹「在此处…」的提示（单行不换行）。
     public static func promptMessage(
         destination: CreateItemDestination,
+        names: ExternalFolderNames,
         defaultName: String,
         showsLongPressHint: Bool
     ) -> String {
@@ -181,8 +182,8 @@ public enum FileTreeCreateRules {
         case .iCloudBuiltIn(let name):
             locationPrefix = "在iCloud的“\(name)”中创建"
         case .folder(let folder):
-            let isICloudRoot = folder.isInICloud && folder.parent == nil && !folder.name.contains("iCloud")
-            locationPrefix = "在\(isICloudRoot ? "iCloud的" : "")“\(folder.name)”中创建"
+            let name = names.shown(folder).name, isICloudRoot = folder.isInICloud && folder.parent == nil && !name.contains("iCloud")
+            locationPrefix = "在\(isICloudRoot ? "iCloud的" : "")“\(name)”中创建"
         case .appDocumentsRoot:
             locationPrefix = "在根目录中创建"
         case .iCloudDocumentsRoot:

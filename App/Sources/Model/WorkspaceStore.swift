@@ -51,6 +51,8 @@ final class WorkspaceStore {
     private(set) var folders: Set<WorkspacePath> = []
     private(set) var files: Set<WorkspacePath> = []
     private(set) var childPaths: [WorkspacePath: [WorkspacePath]] = [:]
+    /// 列着的外部文件夹各叫什么，和列表一起换上。给人看的、写进链接的都查它（`shown(_:)`）。
+    private(set) var externalNames = ExternalFolderNames([:])
     /// 直接位于本地 `Documents/` 或专属 `iCloud/Documents/` 根目录下的平铺散文件（不包假文件夹，作者定 2026-12-14）。
     private(set) var rootLooseFilesBySection: [WorkspaceSection: [WorkspacePath]] = [:]
     private(set) var urlByLogicalPath: [WorkspacePath: URL] = [:]
@@ -414,7 +416,7 @@ final class WorkspaceStore {
             guard let request = externalMounts.openRequest(for: id) else { return nil }
             let old = externalParts[id]?.scan, system = securityScope
             // 和上次用同一个名字扫，好比较；换上的时候再跟着列表改
-            let name = old?.roots.first?.path.name ?? ExternalFolderNaming.listedName(for: request.displayName)
+            let name = old?.roots.first?.path.names.first ?? ExternalFolderNaming.listedName(for: request.displayName)
             return {
                 let opened = ExternalFolderMounts.open(request, system: system)
                 let part = opened.folder.map { Self.scanExternal($0, named: name) } ?? ScannedPart()
@@ -532,7 +534,7 @@ final class WorkspaceStore {
             guard let part = externalParts[row.id] else {
                 // 刚打开 App、还没扫到的，照上次的名字列出来；刚挂上的，扫完才列
                 if let kept = followedExternalNames[row.id] {
-                    rows.append(.init(id: row.id, displayName: row.displayName, keptName: kept.name))
+                    rows.append(.init(id: row.id, displayName: row.displayName, keptName: kept.names.first))
                 }
                 continue
             }
@@ -555,7 +557,7 @@ final class WorkspaceStore {
             index.folders.insert(path)
             if let scan { index.merge(scan.index) }
             list.append(WorkspaceRecord(
-                id: row.id, path: path, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
+                id: row.id, path: path, displayName: name, section: .external, rootURL: scan?.roots.first?.url, origin: .externalBookmark,
                 bookmarkNeedsReauth: scan.map(\.roots.isEmpty) ?? false,
                 isGitRepository: scan?.roots.first?.hasGit ?? false,
                 externalStage: .folder(
@@ -569,6 +571,7 @@ final class WorkspaceStore {
 
         indexRevision += 1
         workspaces = list
+        externalNames = ExternalFolderNames(Dictionary(names.values.map { ($0, $0) }) { first, _ in first })
         unlistedFolders = unlistedParts
         folders = index.folders
         files = index.files
@@ -594,14 +597,14 @@ final class WorkspaceStore {
         }
         if root.path.isInICloud {
             return WorkspaceRecord(
-                id: stableID(&iCloudDocumentsIDByName), path: root.path, section: .iCloud, rootURL: root.url,
+                id: stableID(&iCloudDocumentsIDByName), path: root.path, displayName: root.path.name, section: .iCloud, rootURL: root.url,
                 origin: .iCloudDocumentsFolder, bookmarkNeedsReauth: false, hasGitInsideICloudWarning: root.hasGit
             )
         }
         let isBuiltIn = folderName == Self.defaultWorkspaceName
         return WorkspaceRecord(
-            id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), path: root.path, section: .workspace,
-            rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
+            id: isBuiltIn ? Self.builtInWorkspaceID : stableID(&appDocumentsIDByName), path: root.path, displayName: root.path.name,
+            section: .workspace, rootURL: root.url, origin: isBuiltIn ? .builtIn : .appDocumentsFolder, bookmarkNeedsReauth: false,
             isGitRepository: root.hasGit
         )
     }
@@ -712,7 +715,7 @@ final class WorkspaceStore {
 
     /// 收藏、标签页、最近项目都跟上了，记下来。先改完它们再记：中间被关掉的，下次打开再跟一遍。
     func persistFollowedExternalNames() {
-        let names = Dictionary(uniqueKeysWithValues: followedExternalNames.map { ($0.key.uuidString, $0.value.address) })
+        let names = Dictionary(uniqueKeysWithValues: followedExternalNames.map { ($0.key.uuidString, $0.value.stored) })
         if names != defaults.dictionary(forKey: Self.followedExternalNamesKey) as? [String: String] {
             defaults.set(names, forKey: Self.followedExternalNamesKey)
         }
@@ -721,9 +724,9 @@ final class WorkspaceStore {
     /// 上次各外部文件夹在列表里叫什么。记着、但认不出的，照挂载表里的名字列出来：提供器一直不回应，也看得到、移除得掉。
     private static func savedExternalNames(in defaults: UserDefaults, of rows: [(id: UUID, displayName: String)]) -> [UUID: WorkspacePath] {
         let saved = defaults.dictionary(forKey: followedExternalNamesKey) as? [String: String] ?? [:]
-        let paths = Dictionary(saved.compactMap { id, address in UUID(uuidString: id).map { ($0, WorkspacePath(address: address)) } }) { first, _ in first }
+        let paths = Dictionary(saved.compactMap { id, address in UUID(uuidString: id).map { ($0, WorkspacePath(stored: address)) } }) { first, _ in first }
         let listed = rows.compactMap { row in
-            paths[row.id].map { ExternalFolderNaming.Row(id: row.id, displayName: row.displayName, keptName: $0?.name) }
+            paths[row.id].map { ExternalFolderNaming.Row(id: row.id, displayName: row.displayName, keptName: $0?.names.first) }
         }
         let names = ExternalFolderNaming.listedNames(for: listed).mapValues { WorkspacePath(.external, [$0]) }
         return paths.compactMapValues { $0 }.merging(names) { saved, _ in saved }

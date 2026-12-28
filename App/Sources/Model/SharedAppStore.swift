@@ -146,7 +146,7 @@ final class SharedAppStore {
     }
 
     var expanded: Set<WorkspacePath> {
-        didSet { defaults.set(expanded.map(\.address), forKey: Self.expandedKey) }
+        didSet { defaults.set(expanded.map(\.stored), forKey: Self.expandedKey) }
     }
 
     var collapsedSections: Set<String> {
@@ -192,7 +192,7 @@ final class SharedAppStore {
     }
 
     var recent: [WorkspacePath] = [] {
-        didSet { defaults.set(recent.map(\.address), forKey: Self.recentKey) }
+        didSet { defaults.set(recent.map(\.stored), forKey: Self.recentKey) }
     }
 
     var editorPreferences: EditorPreferences {
@@ -379,7 +379,7 @@ final class SharedAppStore {
         self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
             ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? false)
 
-        expanded = defaults.stringArray(forKey: Self.expandedKey).map { Set($0.compactMap(WorkspacePath.init(address:))) }
+        expanded = defaults.stringArray(forKey: Self.expandedKey).map { Set($0.compactMap(WorkspacePath.init(stored:))) }
             ?? [WorkspaceStore.defaultWorkspacePath]
 
         collapsedSections = Set(defaults.stringArray(forKey: Self.collapsedSectionsKey) ?? [])
@@ -408,7 +408,7 @@ final class SharedAppStore {
         favoriteEntries = Self.loadFavoriteEntries(defaults: defaults)
         // 没齐的那几份里的先留着，齐了再对（`dropMissingRecords`）
         let savedRecent = defaults.stringArray(forKey: Self.recentKey)
-        recent = (savedRecent ?? []).compactMap(WorkspacePath.init(address:))
+        recent = (savedRecent ?? []).compactMap(WorkspacePath.init(stored:))
             .filter { resolvedStore.isFile($0) || resolvedStore.mayStillExist($0) }
 
         if recent.isEmpty {
@@ -418,7 +418,7 @@ final class SharedAppStore {
             }
         }
 
-        let checkedRecent = recent.map(\.address)
+        let checkedRecent = recent.map(\.stored)
         if let savedRecent, savedRecent != checkedRecent {
             defaults.set(checkedRecent, forKey: Self.recentKey)
         }

@@ -739,13 +739,13 @@ struct QuickOpenOverlay: View {
 
             switch resolution {
             case .document(let path):
-                PathHitRow(title: "打开文稿：\(path.name)", folder: path.parentAddress, symbol: "arrow.right.doc.on.clipboard") {
+                PathHitRow(title: "打开文稿：\(path.name)", folder: model.store.shown(path).parentAddress, symbol: "arrow.right.doc.on.clipboard") {
                     model.endAddressEditing()
                     model.openFile(path)
                 }
 
             case .folder(let folder):
-                PathHitRow(title: "在文件树中定位：\(folder.name)", folder: folder.parentAddress, symbol: "folder.fill") {
+                PathHitRow(title: "在文件树中定位：\(model.store.shown(folder).name)", folder: model.store.shown(folder).parentAddress, symbol: "folder.fill") {
                     model.endAddressEditing()
                     model.revealInFileTree(folder, usesSidebar: usesSidebar)
                 }
@@ -766,7 +766,7 @@ struct QuickOpenOverlay: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("新建并打开“\(newPath.name)”")
                                         .font(.body.weight(.medium))
-                                    Text(newPath.parentAddress)
+                                    Text(model.store.shown(newPath).parentAddress)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }

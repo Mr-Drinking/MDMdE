@@ -36,6 +36,7 @@ extension WindowModel {
             roots: store.workspaces.map(\.path),
             documents: store.files,
             folders: store.folders,
+            names: store.externalNames,
             settings: settingsMap
         )
     }
@@ -47,7 +48,8 @@ extension WindowModel {
             defaultWorkspace: defaultWorkspace,
             roots: store.workspaces.map(\.path),
             documents: store.files,
-            folders: store.folders
+            folders: store.folders,
+            names: store.externalNames
         )
     }
 
@@ -62,7 +64,7 @@ extension WindowModel {
             guard !input.path.isEmpty else { return [] }
             files = store.allFilesSorted
         }
-        return PathResolver.ranked(files, matching: input.path, name: \.name, path: \.inner)
+        return PathResolver.ranked(files, matching: input.path, name: \.name, path: { store.shown($0).inner })
     }
 
     /// 写了`Settings://`才找设置（作者定），没写的为 nil。
@@ -91,7 +93,7 @@ extension WindowModel {
         let texts = shared.documentTexts(of: store.files.lazy.filter { [store] in store.isEditableTextFile($0) })
         // 查的时候文件夹可能换了名字
         let names = store.folderNames()
-        for await report in TextSearch.reports(for: needle, in: texts.sources, patience: shared.linkCheckLimit, reading: texts.read) {
+        for await report in TextSearch.reports(for: needle, in: texts.sources, names: store.externalNames, patience: shared.linkCheckLimit, reading: texts.read) {
             guard !Task.isCancelled else { return }
             if searchedText != needle { expandedHits = [] }
             searchedText = needle

@@ -345,6 +345,7 @@ private struct DocumentSessionContentView: View {
             guard let window, let session else { return .ready([]) }
             return window.shared.linkCompletionItems(at: place, in: session)
         }
+        editor.shownPath = { [weak window, weak session] in session.flatMap { window?.store.shown($0.logicalPath) } }
         coveredHeight = editor.coveredHeight
         // 编辑器正在布局，等这一轮过了再改状态。到那时可能已经换了文稿，前一篇收键盘不算
         editor.onCoveredHeightChanged = { [weak window, weak session] height in

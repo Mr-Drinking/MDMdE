@@ -17,7 +17,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
     /// 认不出的写法跳过。
     private static func savedLineNumbers(in defaults: UserDefaults) -> [WorkspacePath: Bool] {
         (defaults.dictionary(forKey: lineNumbersKey) ?? [:]).reduce(into: [:]) {
-            if let path = WorkspacePath(address: $1.key) { $0[path] = $1.value as? Bool }
+            if let path = WorkspacePath(stored: $1.key) { $0[path] = $1.value as? Bool }
         }
     }
 
@@ -38,7 +38,7 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
             fileChanges: fileChanges,
             persist: save,
             persistLineNumbers: { lineNumbers in
-                defaults.set(Dictionary(lineNumbers.map { ($0.key.address, $0.value) }) { first, _ in first }, forKey: Self.lineNumbersKey)
+                defaults.set(Dictionary(lineNumbers.map { ($0.key.stored, $0.value) }) { first, _ in first }, forKey: Self.lineNumbersKey)
             }
         )
     }

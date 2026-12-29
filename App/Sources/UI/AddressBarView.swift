@@ -4,7 +4,6 @@
 
 // 顶栏、液态玻璃地址/搜索胶囊与快速打开/路径直达/全文搜索浮层（docs/safari-tabs.md）。
 
-import GameController
 import MarkdownCore
 import SwiftUI
 import UIKit
@@ -188,7 +187,7 @@ private struct AddressCapsule: View {
     }
 
     private func openField() {
-        isFieldActive = model.isTypingInEditor || GCKeyboard.coalesced != nil
+        isFieldActive = model.isTypingInEditor || model.isHardwareKeyboardConnected()
         withAnimation(.linear(duration: 0.17), completionCriteria: .logicallyComplete) {
             isLabelFaded = true
         } completion: {

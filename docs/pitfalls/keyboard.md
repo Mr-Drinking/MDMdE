@@ -10,10 +10,13 @@
 - iPad 接着实体键盘时，屏幕底下还有系统的快捷栏（撤销、重做、B、I、U、听写……），输入附件叠在它上面；它出来、收走，格式条就跟着上下动。
   把 `inputAssistantItem` 的两组按钮都清空，它才整条收走（`FormatBarModule.setSystemShortcuts`），听写、显示键盘这两个入口也跟着没了。
   编辑到一半接上、拔掉键盘，要 `reloadInputViews()` 才换，组着字时不能调。用屏幕键盘时它是键盘的最上面一排，清空了只剩一条空的，所以拔掉键盘要放回去。
-  - 模拟器里 `GCKeyboard.coalesced` 刚启动时有、半秒后又没了，看不到真实的情形，用例自己给接没接键盘（`EditorInteractionTests.testHardwareKeyboardLeavesOnlyOurBar`）。
+  - 模拟器里 `GCKeyboard.coalesced` 看不到真实的情形，各台还不一样：有的刚启动时有、半秒后又没了，有的一直有。用例自己给接没接键盘（`EditorInteractionTests.testHardwareKeyboardLeavesOnlyOurBar`、
+    `PageChromeTests.testTheAddressFieldTakesOverTheKeyboardWhileEditing`），照它的值跳过一段的话，在有的模拟器上就一直没测到。
   - Firefox 在 iPadOS 26 上有过自定义输入附件加实体键盘的闪退，只在真机上出现（[它的问题单](https://github.com/mozilla-mobile/firefox-ios/issues/35991)）。我们会不会**未验证**。
 - `UIViewRepresentable`退场时又回来，SwiftUI接着用同一个视图和协调器，不新建。地址栏退出后约0.7秒内再点开就是这样（iOS 27.3模拟器，动画本身只有0.34秒）：
   协调器里「要过键盘了」那个标记还在，搜索页出来了，键盘不出来，路径也不全选。这类「只做一次」的标记要在退出时清掉，不能指望换了新的（`AutoSelectTextField`）。
+  - 底栏收完那一刻，系统会把键盘还给收的时候拿着它的输入框。那时它要是正在淡出、关着交互（外面那层`.allowsHitTesting(false)`），拿不了，系统就记着，
+    等再点开、交互一恢复（`isUserInteractionEnabled`改回`true`）马上给，不等我们开口。碰得到的情形见[已知问题](../known-issues.md)。
 - 光标由系统自己让到键盘上面：点按、打字（组字、上屏、换行都算）、收到`keyboardDidShow`、`keyboardDidChangeFrame`时，`UITextView`会调`scrollRectToVisible`把光标露出来，露着就不动。
   看得见的范围它只认`bounds`减`contentInset`。键盘盖住的那一截算在`textContainerInset`里，它就当成看得见，点靠下的一行、接着打字都躲在键盘后面。
   所以盖住多高写进`contentInset.bottom`，文末其余的空留在`textContainerInset.bottom`（`EditorViewController.updateBottomInset`）。单独的编辑器测不出来，

@@ -2,7 +2,6 @@
 // Copyright (c) 2026 Mr. Drinking.
 // Additional permissions and terms under GPLv3 section 7: see LINKING-EXCEPTION.md and TRADEMARKS.md.
 
-import GameController
 import MarkdownCore
 import SwiftUI
 import UIKit
@@ -231,29 +230,30 @@ final class PageChromeTests: SwipeTestCase {
         try await check(0, "深色，窗口化，纯黑背景")
     }
 
-    /// 正在改正文时点开地址栏，输入框当场接过键盘，不等搜索页：晚一会儿，头几个字会打进正文，搜索页盖着还看不见。
-    /// 没在打字时反过来，搜索页出来了才要键盘：弹键盘要占住主线程，抢在前面的话顶栏半天没有反应。
+    /// 正在改正文、接着实体键盘时点开地址栏，输入框当场接过键盘，不等搜索页：晚一会儿，头几个字会打进正文，搜索页盖着还看不见。
+    /// 都不是时反过来，搜索页出来了才要键盘：弹键盘要占住主线程，抢在前面的话顶栏半天没有反应。
     func testTheAddressFieldTakesOverTheKeyboardWhileEditing() async throws {
         let app = try await openInAWindow(.phone), win = app.win
         let text = try editor(app).textView
+        func field() -> EscapableTextField? { app.window.firstInTree { $0 as? EscapableTextField } }
         var wasSearchPageShown: Bool?
         let observer = NotificationCenter.default.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: nil) { _ in
             MainActor.assumeIsolated { wasSearchPageShown = win.isSearchPageShown }
         }
         defer { NotificationCenter.default.removeObserver(observer) }
-        for isEditing in [true, false] {
+        for (name, isEditing, hasKeyboard) in [("正在改正文", true, false), ("没在打字", false, false), ("接着实体键盘", false, true)] {
+            win.isHardwareKeyboardConnected = { hasKeyboard }
             if isEditing { XCTAssertTrue(text.becomeFirstResponder()) }
-            XCTAssertEqual(text.isFirstResponder, isEditing)
+            XCTAssertEqual(text.isFirstResponder, isEditing, name)
             wasSearchPageShown = nil
             win.beginAddressEditing()
-            try await waitUntil("输入框接过键盘") { wasSearchPageShown != nil }
-            XCTAssertFalse(text.isFirstResponder)
-            // 接着实体键盘时一律当场接
-            XCTAssertEqual(wasSearchPageShown, !isEditing && GCKeyboard.coalesced == nil, isEditing ? "正在改正文" : "没在打字")
-            try await waitUntil("搜索页出来") { win.isSearchPageShown }
+            try await waitUntil("输入框接过键盘：\(name)") { wasSearchPageShown != nil }
+            XCTAssertFalse(text.isFirstResponder, name)
+            XCTAssertEqual(wasSearchPageShown, !isEditing && !hasKeyboard, name)
+            try await waitUntil("搜索页出来：\(name)") { win.isSearchPageShown }
             win.endAddressEditing()
-            try await waitUntil("搜索页收走") { !win.isSearchPageShown }
-            try await Task.sleep(for: .milliseconds(600))
+            // 还在淡出就点开，接着用的是它，头一轮收底栏时欠它的键盘系统会抢先还给它（docs/pitfalls/keyboard.md）
+            try await waitUntil("淡出的输入框走了：\(name)") { field() == nil }
         }
     }
 

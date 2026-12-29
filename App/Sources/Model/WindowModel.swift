@@ -16,6 +16,7 @@
 // 改名/移动/删除/卸载工作区前均先 await 会话保存与关闭，所有写盘走 NSFileCoordinator，绝不写回旧路径复活文件。
 
 import Foundation
+import GameController
 import MarkdownCore
 import Observation
 import SwiftUI
@@ -213,6 +214,8 @@ final class WindowModel {
     // MARK: 界面交互状态
 
     var quickOpenMode: QuickOpenMode = .files
+    /// 接没接实体键盘。用例自己给：几台模拟器报的不一样
+    @ObservationIgnored var isHardwareKeyboardConnected = { GCKeyboard.coalesced != nil }
     var isAddressEditing = false {
         didSet {
             announceAgain(\.isAddressEditing)

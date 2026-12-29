@@ -208,7 +208,8 @@ private struct LinkCompletionRow: View {
 
     var body: some View {
         HStack(spacing: Self.spacing) {
-            icon.frame(width: Self.iconWidth)
+            // 图标那一列不加宽，宽度留给名字：再大一档图标就压到名字上
+            icon.fixedSize().dynamicTypeSize(...DynamicTypeSize.xxxLarge).frame(width: Self.iconWidth)
             Text(title)
                 .lineLimit(1)
                 .truncationMode(.middle)

@@ -5,7 +5,7 @@
 // 格式栏与智能粘贴模块（ADR-012）：
 //   · 键盘上方三段式原生 Liquid Glass 悬浮条：左侧「撤销、重做」胶囊 + 中间可横向滑动的格式胶囊 + 右侧「隐藏键盘」圆钮
 //     （接着实体键盘时右侧是着色的「完成」对勾）；
-//     按钮点按区 44×44pt、符号跟随动态字体并支持大内容查看器；宽屏（iPad）中间胶囊按内容收拢居中，屏幕键盘自带快捷栏时只留它；
+//     按钮点按区 44×44pt，条高不变，符号跟随系统字号放大到放得下为止，再大的长按看大内容查看器；宽屏（iPad）中间胶囊按内容收拢居中，屏幕键盘自带快捷栏时只留它；
 //   · iPad 接着实体键盘时收走系统快捷栏，只留斟酌自己的这条；
 //   · 输入法组字中、光标在代码块或 YAML 头里时格式按钮不可用（不把拼音包进标记，不改写代码）；
 //   · 格式按钮全部调用 MarkdownCore.FormatToggle（读取 DocumentStructureModule 的结构层，支持切换去除、中文标点改插 HTML、互斥块级切换、保留表格光标格）；
@@ -104,11 +104,10 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let label = usesDone ? "完成" : "隐藏键盘"
         var config = button.configuration
         config?.image = UIImage(systemName: symbol)
-        // 「完成」的对勾加粗一档，同系统的完成按钮
-        config?.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
-            .applying(UIImage.SymbolConfiguration(weight: usesDone ? .semibold : .regular))
         config?.baseForegroundColor = usesDone ? .white : .label
         button.configuration = config
+        // 键盘这个符号宽，再大就伸出圆钮
+        button.maximumContentSizeCategory = usesDone ? nil : .extraLarge
         button.accessibilityLabel = label
         button.largeContentTitle = label
         button.largeContentImage = UIImage(systemName: symbol)
@@ -278,18 +277,26 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         var config = UIButton.Configuration.plain()
         config.baseForegroundColor = .label
         config.contentInsets = .zero
-        // 符号跟随动态字体（body 文字样式约 17–19pt），大字号下一起放大
-        config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .body, scale: .large)
         config.image = UIImage(systemName: symbol)
         let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
             self?.textView.discardPrediction()
             action()
         })
+        // 符号跟随系统字号，封顶在格式条上统一设（FormatAccessoryBar）。大小在这里按按钮此刻的字号算：
+        // 配置里写文字样式的话，开着的时候改字号，配置没变，按钮不重画
+        button.configurationUpdateHandler = { [weak self] button in
+            let size = UIFont.preferredFont(forTextStyle: .body, compatibleWith: button.traitCollection).pointSize
+            // 「完成」的对勾加粗一档，同系统的完成按钮
+            let isDone = button === self?.dismissButton && self?.hasHardwareKeyboard == true
+            button.configuration?.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: isDone ? .semibold : .regular, scale: .large)
+        }
         button.accessibilityLabel = label
         button.showsLargeContentViewer = true
         button.largeContentTitle = label
         button.largeContentImage = UIImage(systemName: symbol)
         button.addInteraction(UILargeContentViewerInteraction())
+        // 放不下时中间那段横着滑，不把宽的符号压窄
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
@@ -525,6 +532,8 @@ private final class FormatAccessoryBar: UIInputView {
         dismissPill = glass()
         super.init(frame: CGRect(x: 0, y: 0, width: 375, height: 60), inputViewStyle: .default)
         allowsSelfSizing = true
+        // 条高不随字号变，再大一档符号就高过44pt的按钮，上下被切掉
+        maximumContentSizeCategory = .extraExtraExtraLarge
         backgroundColor = .clear
 
         let containerEffect = UIGlassContainerEffect()
@@ -685,6 +694,8 @@ private final class TablePickerViewController: UIViewController {
     private let colsStepper = UIStepper()
     private let rowsStepper = UIStepper()
     private let insertButton = UIButton(configuration: .filled())
+    private var alignButton: UIButton?
+    private var stepperRows: [UIStackView] = []
 
     init(
         canAlignCurrentTable: Bool,
@@ -724,6 +735,22 @@ private final class TablePickerViewController: UIViewController {
         view.backgroundColor = .clear
         buildUI()
         refreshSelectionUI()
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: TablePickerViewController, _) in
+            self.arrangeForTextSize()
+        }
+        arrangeForTextSize()
+    }
+
+    /// 辅助功能的大字号下步进器那行放不下，名称单占一行，数字和步进器在它下面；「对齐当前表格」不带图标，宽度都给字。
+    private func arrangeForTextSize() {
+        let isLarge = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+        for row in stepperRows {
+            row.axis = isLarge ? .vertical : .horizontal
+            row.alignment = isLarge ? .fill : .center
+        }
+        alignButton?.configuration?.image = isLarge ? nil : UIImage(systemName: "text.alignleft")
+        // 开着的时候改字号，按钮的字当场变，高度却停在上一档
+        for button in [alignButton, insertButton] { button?.invalidateIntrinsicContentSize() }
     }
 
     private func buildUI() {
@@ -751,7 +778,6 @@ private final class TablePickerViewController: UIViewController {
         if canAlignCurrentTable {
             var alignConfig = UIButton.Configuration.tinted()
             alignConfig.title = "对齐当前表格"
-            alignConfig.image = UIImage(systemName: "text.alignleft")
             alignConfig.imagePadding = 6
             alignConfig.cornerStyle = .medium
             let alignBtn = UIButton(configuration: alignConfig, primaryAction: UIAction { [weak self] _ in
@@ -760,7 +786,8 @@ private final class TablePickerViewController: UIViewController {
                     self.onAlignCurrentTable()
                 }
             })
-            alignBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            alignBtn.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+            alignButton = alignBtn
             rootStack.addArrangedSubview(alignBtn)
 
             let sep = UIView()
@@ -859,16 +886,25 @@ private final class TablePickerViewController: UIViewController {
         nameLabel.adjustsFontForContentSizeCategory = true
         nameLabel.textColor = .label
         nameLabel.isAccessibilityElement = false
+        nameLabel.numberOfLines = 0
+        // 横排时多出来的宽度给名称，数字紧挨着步进器
+        nameLabel.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
 
-        valueLabel.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .semibold)
+        let digits = UIFont.monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        valueLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: digits)
+        valueLabel.adjustsFontForContentSizeCategory = true
         valueLabel.isAccessibilityElement = false
         valueLabel.textColor = .secondaryLabel
-        valueLabel.setContentHuggingPriority(.required, for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        stepper.setContentHuggingPriority(.required, for: .horizontal)
+        stepper.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let row = UIStackView(arrangedSubviews: [nameLabel, valueLabel, stepper])
-        row.axis = .horizontal
-        row.alignment = .center
+        let controls = UIStackView(arrangedSubviews: [valueLabel, stepper])
+        controls.alignment = .center
+        controls.spacing = 8
+        let row = UIStackView(arrangedSubviews: [nameLabel, controls])
         row.spacing = 8
+        stepperRows.append(row)
         return row
     }
 

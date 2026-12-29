@@ -1399,6 +1399,99 @@ final class EditorInteractionTests: XCTestCase {
         XCTAssertEqual(shortcuts.trailingBarButtonGroups, trailing, "关掉文稿")
     }
 
+    /// 系统字号再大，格式条的符号也都在按钮里，不被切掉。开着的时候改字号，符号当场变成新打开时那么大。
+    func testFormatBarSymbolsFollowTheTextSizeAndStayInside() throws {
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)), page = UIViewController()
+        window.rootViewController = page
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        var modules: [FormatBarModule] = []
+        defer { modules.forEach { $0.teardown() } }
+        func openBar(hasKeyboard: Bool = false) throws -> UIView {
+            let view = EditorTextView(usingTextLayoutManager: true)
+            let module = FormatBarModule(
+                textView: view, structure: DocumentStructureModule(textView: view), preferences: EditorPreferences(), shownPath: { "" },
+                isHardwareKeyboardConnected: { hasKeyboard }, onDidProgrammaticEdit: {}
+            )
+            module.install()
+            modules.append(module)
+            let bar = try XCTUnwrap(view.inputAccessoryView)
+            view.inputAccessoryView = nil
+            bar.frame = CGRect(x: 0, y: 400, width: 375, height: 60)
+            page.view.addSubview(bar)
+            return bar
+        }
+        func symbolHeights(_ bar: UIView, _ step: String) throws -> [String: CGFloat] {
+            page.view.layoutIfNeeded()
+            let buttons = bar.allInTree { $0 as? UIButton }
+            XCTAssertEqual(buttons.count, 14, step)
+            return try Dictionary(uniqueKeysWithValues: buttons.map { button in
+                let name = button.accessibilityLabel ?? "", image = try XCTUnwrap(button.imageView, "\(step)，\(name)"), frame = image.convert(image.bounds, to: button)
+                XCTAssertGreaterThan(frame.height, 0, "\(step)，\(name)")
+                XCTAssertTrue(button.bounds.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(step)，\(name)：\(frame)，按钮\(button.bounds.size)")
+                // 右端是直径48pt的圆钮，四个角也不能伸出去
+                if ["隐藏键盘", "完成"].contains(name) { XCTAssertLessThanOrEqual(hypot(frame.width, frame.height), 48, "\(step)，\(name)：\(frame.size)") }
+                return (name, frame.height)
+            })
+        }
+        let kept = try openBar()
+        var bold: [UIContentSizeCategory: CGFloat] = [:]
+        for size in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityMedium, .accessibilityExtraExtraExtraLarge, .extraSmall, .large] {
+            page.traitOverrides.preferredContentSizeCategory = size
+            page.view.updateTraitsIfNeeded()
+            let fresh = try openBar()
+            let expected = try symbolHeights(fresh, "\(size.rawValue)，新打开"), actual = try symbolHeights(kept, "\(size.rawValue)，一直开着")
+            for (name, height) in expected { XCTAssertEqual(try XCTUnwrap(actual[name]), height, accuracy: 0.5, "\(size.rawValue)，\(name)") }
+            bold[size] = expected["粗体"]
+            fresh.removeFromSuperview()
+            let withKeyboard = try openBar(hasKeyboard: true)
+            XCTAssertNotNil(try symbolHeights(withKeyboard, "\(size.rawValue)，接着实体键盘")["完成"])
+            withKeyboard.removeFromSuperview()
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(bold[.extraExtraExtraLarge]), try XCTUnwrap(bold[.large]) + 3, "放得下的几档跟着放大")
+    }
+
+    /// 系统字号再大，表格弹窗里的步进器都露在弹窗里，字不被截断；开着的时候改字号也一样。
+    func testTablePickerFitsLargeText() async throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        editor.loadDocumentText("| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n", restoreCaret: 3)
+        try XCTUnwrap(view.inputAccessoryView?.button("表格")).performPrimaryAction()
+        try await waitUntil("弹窗出来") { editor.presentedViewController?.view.window != nil }
+        let picker = try XCTUnwrap(editor.presentedViewController)
+        for size in [UIContentSizeCategory.large, .extraExtraExtraLarge, .accessibilityMedium, .accessibilityExtraExtraExtraLarge, .large] {
+            picker.traitOverrides.preferredContentSizeCategory = size
+            picker.view.updateTraitsIfNeeded()
+            picker.view.setNeedsLayout()
+            picker.view.layoutIfNeeded()
+            let steppers = picker.view.allInTree { $0 as? UIStepper }, labels = picker.view.allInTree { $0 as? UILabel }
+            XCTAssertEqual(steppers.count, 2)
+            for rows in [2.0, 30] {
+                let stepper = try XCTUnwrap(steppers.first { $0.accessibilityLabel == "行数（含表头）" })
+                stepper.value = rows
+                stepper.sendActions(for: .valueChanged)
+                picker.view.layoutIfNeeded()
+                for stepper in steppers {
+                    let frame = stepper.convert(stepper.bounds, to: picker.view)
+                    XCTAssertTrue(frame.minX >= 0 && frame.maxX <= picker.preferredContentSize.width && frame.width >= stepper.intrinsicContentSize.width - 0.5, "\(size.rawValue)，\(Int(rows))行，\(stepper.accessibilityLabel ?? "")：\(frame)")
+                }
+                for label in labels {
+                    let needed = label.sizeThatFits(CGSize(width: label.bounds.width, height: .greatestFiniteMagnitude))
+                    XCTAssertTrue(needed.width <= label.bounds.width + 0.5 && needed.height <= label.bounds.height + 0.5,
+                                  "\(size.rawValue)，\(Int(rows))行，「\(label.text ?? "")」要\(needed)，只有\(label.bounds.size)")
+                }
+            }
+            // 按钮的高度要再排一轮才跟上新字号
+            for button in picker.view.allInTree({ $0 as? UIButton }) {
+                let title = try XCTUnwrap(button.titleLabel)
+                try await waitUntil("\(size.rawValue)，「\(title.text ?? "")」在按钮里") {
+                    button.bounds.insetBy(dx: -0.5, dy: -0.5).contains(title.convert(title.bounds, to: button))
+                }
+            }
+        }
+        await withCheckedContinuation { done in picker.dismiss(animated: false) { done.resume() } }
+    }
+
     private func longSample() throws -> String {
         let samples = try XCTUnwrap(Bundle.main.url(forResource: "samples", withExtension: nil))
         return try String(contentsOf: samples.appending(path: "long-100k.md"), encoding: .utf8)

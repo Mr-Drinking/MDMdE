@@ -47,3 +47,6 @@
   - 3x 屏上的宽度带 1/3 点的小数，相加再减回去会差 `1e-14`。代码里比较放不放得下时要留容差。
   - 文字整个字整个字地截，截完可能就低于「太窄就不写」的门槛，量完要再比一次。
   - 量文字时照实给，不要多给：系统文字少给 0.0002 点以内照样不截（480 种字、字号、屏幕量的），多给半点会多排出一个字。
+- 开着的时候改系统字号，`UIButton.Configuration`的按钮跟不全（iOS 27.3模拟器）：`preferredSymbolConfigurationForImage`写成`textStyle`的，符号停在原来的大小；带字的，字当场变，高度却停在上一档。
+  符号在`configurationUpdateHandler`里按按钮此刻的字号算出`pointSize`（读过的特征变了，系统会再调它），带字的在字号变化时调`invalidateIntrinsicContentSize()`（`FormatBarModule`）。
+  新打开的都是对的，所以两种都要测：已经是大字号时打开，开着的时候改。

@@ -430,6 +430,82 @@ final class PageChromeTests: SwipeTestCase {
         }
     }
 
+    /// 目录再短也写在地址栏里，整行居中。设置里的「附件/Local:斟酌笔记」、文稿「Sub/README.md」在 3x 屏上宽度凑得巧，
+    /// 系统拿总宽再排一遍时会差约 1e-14，目录不见了，整行偏左。「关于斟酌/法律信息」是本来就好的，用来对照。
+    func testAddressBarShowsShortFolderPrefixCentered() async throws {
+        let app = try await openInAWindow(.phone), win = app.win
+        app.window.overrideUserInterfaceStyle = .light
+        let midX = app.window.bounds.midX
+
+        func inkSpan() -> ClosedRange<CGFloat>? {
+            let bounds = app.window.bounds, width = Int(bounds.width), height = Int(bounds.height)
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(size: bounds.size, format: format).image { _ in
+                app.window.drawHierarchy(in: CGRect(origin: .zero, size: bounds.size), afterScreenUpdates: true)
+            }
+            pixels.withUnsafeMutableBytes { bytes in
+                CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                )!.draw(image.cgImage!, in: CGRect(origin: .zero, size: bounds.size))
+            }
+            let top = Int((app.window.safeAreaInsets.top + 8).rounded())
+            let bottom = min(height, Int((app.window.safeAreaInsets.top + 36).rounded()))
+            let left = 34, right = width - 34
+            var minX = width, maxX = -1
+            for y in top..<bottom {
+                for x in left..<right {
+                    let i = (y * width + x) * 4
+                    if pixels[i] < 195 && pixels[i + 1] < 195 && pixels[i + 2] < 195 {
+                        minX = min(minX, x)
+                        maxX = max(maxX, x)
+                    }
+                }
+            }
+            return minX <= maxX ? CGFloat(minX)...CGFloat(maxX) : nil
+        }
+
+        // 1. 设置「附件/Local:斟酌笔记」：短目录前缀必须画出且整行居中
+        let workspace = try XCTUnwrap(win.store.workspace(at: WorkspaceStore.defaultWorkspacePath))
+        let assetPlace = SettingsPlace.assetFolder(.folder(workspace.id))
+        win.presentSettings(at: assetPlace)
+        try await waitUntil("打开附件文件夹设置") { win.currentPage == .settings(assetPlace) && app.push.ride == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let assetSpan = try XCTUnwrap(inkSpan(), "附件/Local:斟酌笔记 应画出文字")
+        XCTAssertEqual((assetSpan.lowerBound + assetSpan.upperBound) / 2, midX, accuracy: 2.5, "附件/Local:斟酌笔记 应居中（实际 \(assetSpan)）")
+        XCTAssertGreaterThan(assetSpan.upperBound - assetSpan.lowerBound, 140, "「附件/」不应消失（实际宽 \(assetSpan.upperBound - assetSpan.lowerBound)）")
+
+        // 2. 较长目录「关于斟酌/法律信息」
+        win.presentSettings(at: .legal)
+        try await waitUntil("打开法律信息") { win.currentPage == .settings(.legal) && app.push.ride == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let legalSpan = try XCTUnwrap(inkSpan(), "关于斟酌/法律信息 应画出文字")
+        XCTAssertEqual((legalSpan.lowerBound + legalSpan.upperBound) / 2, midX, accuracy: 2.5, "关于斟酌/法律信息 应居中（实际 \(legalSpan)）")
+
+        // 3. 文稿「Sub/README.md」：比不在文件夹里的同名文稿宽，也居中
+        let rootDoc = try await win.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "README")
+        let folder = try await win.store.createFolder(in: WorkspaceStore.defaultWorkspacePath, named: "Sub")
+        let nestedDoc = try await win.store.createDocument(in: folder, named: "README")
+
+        win.openFile(rootDoc)
+        try await waitUntil("打开根文稿") { win.currentDocument == rootDoc && app.push.ride == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let rootSpan = try XCTUnwrap(inkSpan(), "README.md 应画出文字")
+        XCTAssertEqual((rootSpan.lowerBound + rootSpan.upperBound) / 2, midX, accuracy: 2.5, "README.md 应居中（实际 \(rootSpan)）")
+
+        win.openFile(nestedDoc)
+        try await waitUntil("打开子目录文稿") { win.currentDocument == nestedDoc && app.push.ride == nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let nestedSpan = try XCTUnwrap(inkSpan(), "Sub/README.md 应画出文字")
+        XCTAssertEqual((nestedSpan.lowerBound + nestedSpan.upperBound) / 2, midX, accuracy: 2.5, "Sub/README.md 应居中（实际 \(nestedSpan)）")
+        XCTAssertGreaterThan(
+            (nestedSpan.upperBound - nestedSpan.lowerBound) - (rootSpan.upperBound - rootSpan.lowerBound), 25,
+            "「Sub/」应真正画出（根 \(rootSpan)，子目录 \(nestedSpan)）"
+        )
+    }
+
     /// 竖直滚动条离滚动视图右边缘多远。滚动条是滚动视图里又细又长、靠右的那个子视图。
     private func indicatorGap(in view: UIScrollView, file: StaticString = #filePath, line: UInt = #line) async throws -> CGFloat {
         var bar: CGRect?

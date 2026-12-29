@@ -98,5 +98,6 @@
 - `testRandomMountSequences`（种子624）在13 mini上失败过一次，说有一个文件夹的访问没放开；单独重跑3遍都过，原因没查。
 - `testPagesMoveTheWayTheSystemDoes`在四台模拟器同时跑时失败过一次，单独重跑两台都过，原因没查。
 - `testLinksPanelFollowsOtherPlaces`在三台模拟器同时跑、又在编译时失败过一次，单独重跑20遍都过。「链接与引用」面板知道文件列表换过，比列表换上晚一拍，这一下写的是没有引用；机器很忙时用例正好看见。
+- `testTheAddressFieldTakesOverTheKeyboardWhileEditing`在iPhone 18 Pro Max上时过时不过，单独跑32遍有13遍不过：没在打字时点开地址栏，输入框有时抢在搜索页前面就要到了键盘。原因没查。
 - 随机序列`EXTERNAL_MOVE`、`FREEZE`同一个种子有时过有时不过，先后不全由种子决定，原因没查。报出来的种子要多重放几次。
 - `DocumentSessionCore.backUpNow(forAccountChange:)`和`SessionBackups.write(_:reporting:)`的参数没有地方传别的值，可以清掉。

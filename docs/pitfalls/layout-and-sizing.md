@@ -42,3 +42,8 @@
   `preview.js` 的 `setContentInsets` 里留白变多少就补滚多少。
 - 铺满整页、大部分透明的一层（横幅只占顶上一小块），不要把 `.accessibilityHidden(_:)` 加在铺满的框上：值是 false 也会在辅助功能树里留下一个盖住整页的节点。点按不受影响，
   旁白用手指摸、XCUITest 对元素 `tap()` 却落不到下面的正文上（iOS 27.3 模拟器，`testRenameRightAfterCreateKeepsLatestText`）。加在里面真正有内容的那一块上。
+- SwiftUI 里的自定义 `Layout` 要排两遍：先按能给的宽度量一遍，再把 `sizeThatFits` 给出的总宽当成 `proposal` 传回来，照它摆（iOS 27.3 模拟器，`AddressLabelLayout`）。
+  两遍分得不一样，外层仍按第一遍的宽度居中，看得见的字就偏。规则和用例在 `MarkdownCore.AddressLabelRules`，写别的 `Layout` 也要拿总宽再排一遍核对：
+  - 3x 屏上的宽度带 1/3 点的小数，相加再减回去会差 `1e-14`。代码里比较放不放得下时要留容差。
+  - 文字整个字整个字地截，截完可能就低于「太窄就不写」的门槛，量完要再比一次。
+  - 量文字时照实给，不要多给：系统文字少给 0.0002 点以内照样不截（480 种字、字号、屏幕量的），多给半点会多排出一个字。

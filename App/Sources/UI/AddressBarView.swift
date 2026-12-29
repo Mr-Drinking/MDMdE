@@ -478,46 +478,43 @@ private struct AddressCapsule: View {
 }
 
 /// 地址胶囊里的一行：图标、目录、文件名。子视图的先后是图标、文件名、目录，没有目录就两个。
-/// 文件名先排，剩下的给目录。放不下时省略开头，先省目录的；连「…」和两个字都放不下的，目录整个不写，硬塞进去只露出半个字。
+/// 各占多宽照 `MarkdownCore.AddressLabelRules`，这里只管量和摆。
 private struct AddressLabelLayout: Layout {
     /// 展开时最多排多宽。目录写不写、写到哪个字都照它定，收起的途中不跟着胶囊的宽窄变。没在收时不给，照此刻的宽度。
     var expandedWidth: CGFloat?
     /// 目录留几成宽：1 = 展开，0 = 收起
     var folderFraction: CGFloat
 
-    private struct Row {
-        var icon: CGSize, folder = CGSize.zero, name: CGSize
-        var nameX: CGFloat { icon.width + 6 + folder.width }
-    }
-
     /// `width`：此刻最多排多宽
-    private func row(in width: CGFloat, _ subviews: Subviews) -> Row {
+    private func row(in width: CGFloat, _ subviews: Subviews) -> AddressLabelRules.Layout {
         func size(_ index: Int, in width: CGFloat? = nil) -> CGSize { subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)) }
-        var row = Row(icon: size(0), name: size(1))
-        if subviews.count > 2, folderFraction > 0 {
-            let whole = size(2).width / folderFraction, room = (expandedWidth ?? width) - row.nameX - row.name.width
-            // 行高约是字号的一又三分之一倍：两倍多一点，正好是「…」、两个字和斜杠
-            if room >= min(whole, row.name.height * 2.4) { row.folder = size(2, in: min(whole, room) * folderFraction) }
-        }
-        // 差不到半点的算放得下：给的宽度乘过比例又除回来，差一丝也会省略成「…」
-        let left = max(0, width - row.nameX)
-        if left < row.name.width - 0.5 { row.name = size(1, in: left) }
-        return row
+        let name = size(1)
+        return AddressLabelRules.layout(
+            availableWidth: width,
+            expandedWidth: expandedWidth.map { Double($0) },
+            iconWidth: size(0).width,
+            nameWidth: name.width,
+            nameHeight: name.height,
+            folderWidth: subviews.count > 2 ? Double(size(2).width) : nil,
+            folderFraction: folderFraction,
+            fitFolder: { size(2, in: $0).width },
+            fitName: { size(1, in: $0).width }
+        )
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let row = row(in: proposal.width ?? .infinity, subviews)
-        return CGSize(width: row.nameX + row.name.width, height: max(row.icon.height, row.name.height))
+        return CGSize(width: row.totalWidth, height: subviews.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let row = row(in: proposal.width ?? .infinity, subviews)
-        func place(_ index: Int, _ size: CGSize, at x: CGFloat) {
-            subviews[index].place(at: CGPoint(x: bounds.minX + x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(size))
+        func place(_ index: Int, at x: CGFloat, width: CGFloat? = nil) {
+            subviews[index].place(at: CGPoint(x: bounds.minX + x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(width: width, height: nil))
         }
-        place(0, row.icon, at: 0)
-        place(1, row.name, at: row.nameX)
-        if subviews.count > 2 { place(2, row.folder, at: row.nameX - row.folder.width) }
+        place(0, at: 0)
+        place(1, at: row.nameX, width: row.nameWidth)
+        if subviews.count > 2 { place(2, at: row.nameX - row.folderWidth, width: row.folderWidth) }
     }
 }
 
@@ -544,8 +541,8 @@ private struct CollapsingWidth: Layout {
     /// 只能占比例宽度时，子视图可以按除回去的宽度排，不提前省略
     private func childProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
         guard let width = proposal.width, fraction < 1 else { return proposal }
-        // 多给半点，除回去差一丝也不会多省略一个字
-        return ProposedViewSize(width: fraction > 0 ? width / fraction + 0.5 : .infinity, height: proposal.height)
+        // 照实除回去，和展开时给的一样宽。多给半点的话，刚开始收就会多排出一个字
+        return ProposedViewSize(width: fraction > 0 ? width / fraction : .infinity, height: proposal.height)
     }
 }
 

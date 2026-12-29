@@ -144,6 +144,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 ```
 
 `MDMDE_<组>_SEED=<种子>`重放一组，`MDMDE_<组>_SEQUENCES=<组数>`改组数。模拟器里跑的，变量名前面都要加`TEST_RUNNER_`。
+会话的几组，先后不全由种子决定（[坑](pitfalls/swift-and-system-apis.md)）：报出来的种子用报它的那种构建重放几十遍，过了一遍不算没事。
 改到哪一块，就把那一组多跑一些：包里通常至少跑5000组（完整档更多时保留更多的），模拟器上的多跑几百组。升级markdown-it或改了`BlockParser`，`BLOCKS`跑到50万篇（约一分钟）。
 
 | 组 | 测什么 | 用例 |

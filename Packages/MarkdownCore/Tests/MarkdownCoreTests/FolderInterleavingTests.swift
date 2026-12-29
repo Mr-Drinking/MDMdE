@@ -27,7 +27,7 @@ final class FolderInterleavingTests: XCTestCase {
 @MainActor
 private final class World {
     /// 光标位置里记着是哪个文件夹的稿，看快照有没有跟错；贴图可以停在途中。
-    final class Session: DocumentSessionCore {
+    final class Session: WatchedSession {
         var mark = 0
         var attachment: Task<Void, Never>?
         override func viewportSnapshot(for windowID: UUID? = nil) -> SavedViewportSnapshot {
@@ -538,6 +538,7 @@ private final class Simulation {
             world.rescan()
             await breathe(40)
             for task in tasks + world.clock.startedActions { await task.value }
+            for page in world.pages { await page.session.waitForChecks() }
         }
     }
 

@@ -14,6 +14,9 @@
 - **冲突副本没存成，说的原因可能不对。** 另一台设备的版本读不出（还没下载），或者正存着时iCloud冻结、原件被删，轻提示照样说「请检查磁盘空间或权限后重试」。`saveConflictBackups`只答成没成，不分原因。只是文字不对，原件和几个版本都没动。
 - **移动文稿不带附件。** 移到别的文件夹，正文里指向`assets/`的相对链接不改，图片就断了；移整个文件夹才不断。断链检查查得出来。以后和改名同步引用一起做（[ADR-004](decisions/004-language-service.md)）。
 - **系统自己的两次重读可能撞在一起，App会退出。** 别的程序写完文件、回到前台，`UIDocument`各会自己重读一次，回前台那次不看有没有正在读的。同一篇不能同时读两次（[坑](pitfalls/clipboard-drag-and-files.md)），App管不到。从反汇编推出来的，没有复现过；崩溃栈里是同一个断言、却没有MDMdE自己的帧，就是它。关稿没关成、马上重开同一篇时也有极小的可能。
+- **打开还没完成时别处存了这一篇，页面会停在旧正文。** 这时来的变化通知和系统重读的内容都不算数，载入以后不补查，记下的又是新一版的修改时间，巡检当成没变；要等原件再变，或者关掉重开。接着写不会盖掉新的，存盘时进冲突。很难碰到：iOS 27.3模拟器上用真的`UIDocument`，特意在点开前后几毫秒里存一次，2400次停住7次。载入以后补一次强制检查就没有了。
+- **打开到一半就离开、马上又点回来，同一篇会打开两次，可能闪退。** 系统文稿其实已经开着，会话又叫了一次`open()`：读到的新内容丢掉，停在旧正文；撞上系统自己重读，就是上面那个断言，栈里有`startOpening`。模拟器上很密的修剪加外部写入跑出来过。
+- **外部文件夹扫描时正好列不出，恢复以后没再扫描的，别处整份换过的那一篇会停在旧正文**，也存不进：够不够得到只看上一次扫描，一直停在核对原件。回前台、下拉刷新、做一次文件操作就好。模拟器上跑出来过。
 - **系统自己重读时读不出原件，这一页就一直不能编辑，也没有提示。** `UIDocument`重读失败会变成已关闭、不放开编辑，会话没有重新打开它；内容没变时连冲突横幅也没有。没存的字还在编辑器和备份里，关掉重开能不能恢复没有试过。从反汇编和假文稿推出来的，没有在真的文件上复现过。
 - **坏了几个字节的旧编码稿，选不到它原来的编码。** 整篇读不通的编码不能选，剩下能选的读出来都是乱码，会标着「推测」显示其中一种。以后要改，得让用户看到坏在哪儿，再决定要不要放行（[编码](decisions/007-workspace/encoding.md)）。
 
@@ -103,7 +106,6 @@
 - `testPagesMoveTheWayTheSystemDoes`在四台模拟器同时跑时失败过一次，单独重跑两台都过，原因没查。
 - `testLinksPanelFollowsOtherPlaces`在几台模拟器同时跑时，四五遍里失败一遍，单独重跑20遍都过。「链接与引用」面板知道文件列表换过，比列表换上晚一拍，这一下写的是没有引用；机器很忙时用例正好看见。
 - `testFreshURLCacheInvalidationAndEnsureDownloadedCancellation`约200遍失败一遍：任务已经取消了，`ICloudSyncService.ensureDownloaded`另起的那个任务可能先跑了一段，报成下载失败。另起之前先看取没取消就好。
-- 随机序列`INTERLEAVE`的种子63在发布版里重放，十遍有七八遍不过：外部改动已经写进原件，信号都停下以后编辑器里还是旧的字。调试版没有出现过，是会话漏读了还是用例收尾收早了，没有查。
-  重放：在包里`swift build -c release --build-tests -Xswiftc -enable-testing`，再`MDMDE_INTERLEAVE_SEED=63 xcrun xctest -XCTest MarkdownCoreTests.SessionTimingTests/testRandomInterleavedSessionSequences .build/release/MarkdownCoreTests.xctest`。
-- 随机序列`EXTERNAL_MOVE`、`FREEZE`同一个种子有时过有时不过，先后不全由种子决定，原因没查。报出来的种子要多重放几次。
+- 随机序列`EXTERNAL_MOVE`、`FREEZE`同一个种子有时过有时不过，原因没查。发布版各跑2万组，没有再碰到。
+- 这几条用例核对得太早，要拦的事还没轮到，规则改坏了也照样过（在副本里试过）：整批一起放行的`testR11AuditRefreezeDuringSecondDocument`；旧文稿没关完不放开路径的`testDiscardInvalidatesQueuedWork`、`testFlushSavesUnderPrefixHandlesClosedAndClosingBoundSessions`；断开、冻结以后不再读盘的`testStuckReadIsAbandonedWhenNobodyNeedsIt`；晚打开的也要关上的`testFolderCanBeRemovedWhileAPageIsStillOpening`、`testOneStuckDocumentDoesNotHoldTheOthers`。App测试的`testWorkspaceBeingMergedAwayStaysAsANeedsReauthRowUntilTheScanLands`、`testFolderIsRemovedWhileItsDocumentIsStuck`看代码也是。
 - `DocumentSessionCore.backUpNow(forAccountChange:)`和`SessionBackups.write(_:reporting:)`的参数没有地方传别的值，可以清掉。

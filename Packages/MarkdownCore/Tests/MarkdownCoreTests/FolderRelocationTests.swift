@@ -17,7 +17,7 @@ final class FolderRelocationTests: XCTestCase {
         let clock = ManualSessionClock()
         let files: MemoryFileSystem
         let mounts: MemoryFolders
-        let pool: SessionPool<DocumentSessionCore>
+        let pool: SessionPool<WatchedSession>
         /// 地址上现在是哪个文件（同一地址先后是两个文件时，备份靠它分辨）。
         var fileIDs: [URL: String] = [:]
 
@@ -31,7 +31,7 @@ final class FolderRelocationTests: XCTestCase {
             pool.isWorkspaceInaccessible = { [mounts] in mounts.isInaccessible($0) }
         }
 
-        func open(_ path: WorkspacePath, text: String = "原文\n") async throws -> DocumentSessionCore {
+        func open(_ path: WorkspacePath, text: String = "原文\n") async throws -> WatchedSession {
             let url = try XCTUnwrap(mounts.candidateFileAddress(for: path))
             if !files.fileExists(at: url) { files.install(text, at: url) }
             let session = try obtain(path)
@@ -40,10 +40,10 @@ final class FolderRelocationTests: XCTestCase {
             return session
         }
 
-        func obtain(_ path: WorkspacePath) throws -> DocumentSessionCore {
+        func obtain(_ path: WorkspacePath) throws -> WatchedSession {
             let url = try XCTUnwrap(mounts.candidateFileAddress(for: path))
             return try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
-                DocumentSessionCore(
+                WatchedSession(
                     logicalPath: path, document: MemoryDocument(fileURL: url, files: files), files: files, clock: clock, onFilesChanged: {}
                 )
             })
@@ -129,7 +129,7 @@ final class FolderRelocationTests: XCTestCase {
         w.pool.retryRemovalChecks()
         XCTAssertFalse(doc.isCheckingExternalRemoval)
         XCTAssertFalse(doc.backing.isWriteBlocked)
-        for _ in 0..<200 where doc.currentText != "别处存的\n" { await Task.yield() }
+        await doc.waitForChecks()
         XCTAssertEqual(doc.currentText, "别处存的\n", "接着读进别处存的内容")
         XCTAssertFalse(doc.isDetached)
     }
@@ -189,7 +189,7 @@ final class FolderRelocationTests: XCTestCase {
         doc.applyExternalBatchReplacement("本机\n")
         w.files.writeExternally("别处\n", at: doc.fileURL)
         await w.clock.advance(by: 10)
-        for _ in 0..<50 where !doc.hasExternalConflict { await Task.yield() }
+        await doc.waitForChecks()
         XCTAssertTrue(doc.hasExternalConflict)
         w.merge("External://资料 2", into: "External://资料")
         XCTAssertTrue(doc.hasExternalConflict)
@@ -212,7 +212,7 @@ final class FolderRelocationTests: XCTestCase {
         disk.drafts[draft.id] = draft
         w.files.holdCoordination()
         let doc = try XCTUnwrap(w.pool.restore(draft, at: url) {
-            DocumentSessionCore(
+            WatchedSession(
                 id: draft.id, logicalPath: draft.logicalPath, document: MemoryDocument(fileURL: url, files: w.files), files: w.files, clock: w.clock
             )
         })
@@ -553,7 +553,7 @@ final class FolderRelocationTests: XCTestCase {
         disk.drafts[draft.id] = draft
         w.files.holdCoordination()
         let doc = try XCTUnwrap(w.pool.restore(draft, at: url) {
-            DocumentSessionCore(
+            WatchedSession(
                 id: draft.id, logicalPath: draft.logicalPath, document: MemoryDocument(fileURL: url, files: w.files), files: w.files, clock: w.clock
             )
         })

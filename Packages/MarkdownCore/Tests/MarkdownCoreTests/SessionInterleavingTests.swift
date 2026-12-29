@@ -95,14 +95,14 @@ extension SessionTimingTests {
                 }
             }
 
-            // 收尾：放开协调、清掉故障、走完时钟，等所有任务结束；没断开、没冲突时最后一次保存必须存得进去。
+            // 收尾：放开协调、清掉故障、走完时钟，等所有任务和会话自己排的检查结束；没断开、没冲突时最后一次保存必须存得进去。
             trace.record("收尾")
             w.files.writeFailure = nil
             for _ in 0..<2 {
                 w.files.releaseCoordination()
                 await w.files.clock.advance(by: 5000, waiting: false)
-                await settle()
                 for task in tasks + w.files.clock.startedActions { await task.value }
+                await draft.waitForChecks()
             }
             if !draft.isDetached, !draft.hasExternalConflict {
                 let disk = w.files.text(at: url) ?? ""

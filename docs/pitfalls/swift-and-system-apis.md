@@ -57,6 +57,9 @@
 - App目标打开Approachable Concurrency且默认隔离为`MainActor`时，`Task.detached { @MainActor in ... }`捕获`@Sendable`完成回调，Xcode 27.3报隔离检查器内部错误（`pattern that the region-based isolation checker does not understand how to check`）。把主线程逻辑拆成`@MainActor`静态辅助方法供纯`Task.detached`调用即可（`MarkdownDocument.autosave`）。升级Xcode后可以再试原写法。
 - `withCheckedContinuation`不响应任务取消：挂在上面的等待要等到有人`resume`才回来。要能取消，外面包一层`withTaskCancellationHandler`，取消时把自己从等待表里摘掉再`resume`。
   `onCancel`可能在任意线程调用，摘除要回到主线程做（`SessionOperationQueue`，`testCancelledQueuedSaveReleasesSavingStateImmediately`）。
+- `Task.yield()`让出几拍，保证不了主线程上别的任务先做完。让出一拍、没标`@MainActor`的`Task.detached`起头、叫醒停在`withCheckedContinuation`上的任务，都要绕一趟后台线程池，两头都在主线程也一样；
+  谁先回来由系统定，和优先级、构建配置都有关系（macOS 27.4，把线程池占满20毫秒试出来的）。随机序列的收尾原来只让出8拍，同一个种子调试版跑300遍都过，发布版七成在会话读完盘以前就核对，报成漏读。
+  要等的事，拿着它的任务等（测试里的`WatchedSession`）。
 - 测试目标没开 Approachable Concurrency（`project.yml` 只给它设了 Swift 6）：在测试里写 `await session.document.revert(toContentsOf:)` 报
   `sending value of non-Sendable type 'MarkdownDocument' risks causing data races`，同一句在 App 目标里能编译。
   测试里用带完成回调的那个重载，外面包一层 `withCheckedContinuation`（`testDeletedDocumentIgnoresUTF8ConversionAndLaterDiskReloads`）。

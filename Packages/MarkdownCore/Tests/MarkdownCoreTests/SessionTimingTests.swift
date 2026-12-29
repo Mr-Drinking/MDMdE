@@ -26,14 +26,14 @@ final class SessionTimingTests: XCTestCase {
             return pool
         }()
 
-        func open(_ name: String, cloud: Bool = false, text: String = "原文\n") async throws -> DocumentSessionCore {
+        func open(_ name: String, cloud: Bool = false, text: String = "原文\n") async throws -> WatchedSession {
             let path: WorkspacePath = cloud ? "iCloud://\(name).md" : "\(name).md"
             let url = URL(fileURLWithPath: (cloud ? "/cloud/" : "/local/") + name + ".md")
             files.install(text, at: url)
             let session = try XCTUnwrap(pool.obtain(path: path, fileURL: url, reuse: { _ in }) {
                 let doc = MemoryDocument(fileURL: url, files: self.files)
-                return DocumentSessionCore(logicalPath: path, document: doc, files: self.files, clock: self.files.clock)
-            })
+                return WatchedSession(logicalPath: path, document: doc, files: self.files, clock: self.files.clock)
+            } as? WatchedSession)
             await session.waitForOpening()
             XCTAssertTrue(session.isLoaded)
             return session

@@ -2058,6 +2058,34 @@ extension ICloudFreezeIntegrationTests {
         }
     }
 
+    /// 「统一所有文稿的格式」正等着写云端的一篇时换了号：轮到时不写，后面云端的也跳过，本机的照改。没有许可的一样。
+    func testUnifyingStopsForTheCloudWhenTheAccountChangesWhileWaiting() async throws {
+        let d = try await auditDevice(), first = d.env.docsA.appending(path: "甲.md"), local = d.env.localDocs.appending(path: "本机.md")
+        try Data("* 云端\n".utf8).write(to: first)
+        try Data("* 本机\n".utf8).write(to: local)
+        await d.store.rescanAllWorkspacesAsync()
+        let permit = try d.store.iCloudImportPermit(), paths: [WorkspacePath] = ["iCloud://甲.md", "本机.md"], formats = d.shared.formats
+        let lock = try await holdCopyDirectory(d.env.docsA)
+        let task = Task { await formats.unify(paths, as: ListFormat(), permit: permit) }
+        try await waitUntil { formats.work == .unifying(done: 0, total: 2) }
+        try await Task.sleep(for: .milliseconds(150))
+        d.token.value = Data("account-B".utf8)
+        lock.signal()
+        let report = await task.value
+        XCTAssertEqual(report?.skipped.map(\.reason), [.iCloudUnavailable])
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "* 云端\n")
+        XCTAssertEqual(try String(contentsOf: local, encoding: .utf8), "- 本机\n")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: d.env.docsA.path), ["甲.md"], "不留临时文件")
+
+        // 换回原来的账号，重新签了才写
+        d.token.value = Data("account-A".utf8)
+        let unsigned = await formats.unify(["iCloud://甲.md"], as: ListFormat(), permit: nil)
+        XCTAssertEqual(unsigned?.skipped.map(\.reason), [.iCloudUnavailable])
+        let signed = await formats.unify(["iCloud://甲.md"], as: ListFormat(), permit: try d.store.iCloudImportPermit())
+        XCTAssertEqual(signed?.changed, 1)
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "- 云端\n")
+    }
+
     /// 选用冲突版本，已经在等着写原件时换了号：轮到时不写，旧账号的版本不进新账号的同名文件。
     func testConflictChoiceStopsWhenTheAccountChangesWhileWaiting() async throws {
         for announces in [false, true] {

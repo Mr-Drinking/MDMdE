@@ -32,6 +32,8 @@ enum WindowDialog: Identifiable {
     case missingLink(PendingMissingLink)
     case error(PendingErrorAlert)
     case turnOffICloudDrive(id: UUID = UUID())
+    case unifyFormats(PendingFormatUnification)
+    case restoreFormats(id: UUID = UUID())
     case question(SharedQuestion)
     case fileImporter(FileImporterRequest, id: UUID = UUID())
     case quickLook(QuickLookRequest)
@@ -50,14 +52,15 @@ enum WindowDialog: Identifiable {
         case .error(let alert): alert.id
         case .question(let question): question.id
         case .quickLook(let request): request.id
-        case .externalURL(_, let id), .turnOffICloudDrive(let id), .fileImporter(_, let id): id
+        case .unifyFormats(let request): request.id
+        case .externalURL(_, let id), .turnOffICloudDrive(let id), .restoreFormats(let id), .fileImporter(_, let id): id
         }
     }
 
     /// 用户亲手发起的，同一种只留一个：连按两次快捷键不弹两遍。出错、同名冲突、离不开文稿这些各是各的，一个都不能少。
     fileprivate enum UserRequest {
         case conflictReload, utf8Convert, create, rename, delete, deleteSection, removeWorkspace, externalURL, missingLink
-        case turnOffICloudDrive, fileImporter, quickLook
+        case turnOffICloudDrive, unifyFormats, restoreFormats, fileImporter, quickLook
     }
 
     fileprivate var userRequest: UserRequest? {
@@ -73,6 +76,8 @@ enum WindowDialog: Identifiable {
         case .externalURL: .externalURL
         case .missingLink: .missingLink
         case .turnOffICloudDrive: .turnOffICloudDrive
+        case .unifyFormats: .unifyFormats
+        case .restoreFormats: .restoreFormats
         case .fileImporter: .fileImporter
         case .quickLook: .quickLook
         case .unsavedClose, .moveConflict, .error, .question: nil
@@ -87,7 +92,8 @@ enum WindowDialog: Identifiable {
     ///   （`isStale`），删掉时收起（`concernsDocument`）；
     /// - 新建、导入到某个文件夹，找不到的链接：回答的时候按当时的文件列表去找，文件夹没了就报错，不会动到别的项目；
     /// - 出错的提示：说的是已经发生的事。「打开文稿」认会话，点的时候已经关掉了就说明；
-    /// - 移除外部文件夹认ID，不认路径，在`isStale`里看。
+    /// - 移除外部文件夹认ID，不认路径，在`isStale`里看；
+    /// - 统一所有文稿的格式：轮到哪一篇再看哪一篇，没了的跳过。
     fileprivate func asksAbout(_ isAffected: (WorkspacePath) -> Bool) -> Bool {
         switch self {
         case .unsavedClose(let request):
@@ -99,7 +105,7 @@ enum WindowDialog: Identifiable {
             isAffected(request.conflict.sourcePath) || isAffected(request.conflict.destinationFolder)
                 || request.remainingPaths.contains(where: isAffected)
         case .conflictReload, .utf8Convert, .deleteSection, .create, .removeWorkspace, .externalURL, .missingLink, .error,
-             .turnOffICloudDrive, .question, .fileImporter, .quickLook: false
+             .turnOffICloudDrive, .unifyFormats, .restoreFormats, .question, .fileImporter, .quickLook: false
         }
     }
 
@@ -121,6 +127,8 @@ enum WindowDialog: Identifiable {
         case .missingLink(let request): request.targetsICloud
         case .fileImporter(let request, _): request.targetsICloud
         case .rename, .delete, .moveConflict: asksAbout(\.isInICloud)
+        // 本机和外部文件夹里的照样能改，云端的凭许可一篇篇核对
+        case .unifyFormats, .restoreFormats: false
         case .unsavedClose, .removeWorkspace, .externalURL, .error, .turnOffICloudDrive, .question, .quickLook: false
         }
     }
@@ -135,7 +143,7 @@ enum WindowDialog: Identifiable {
         case .deleteSection(var request):
             if let next = rewritten(request.document.path) { request.document.path = next; self = .deleteSection(request) }
         case .unsavedClose, .create, .rename, .delete, .moveConflict, .removeWorkspace, .externalURL, .error, .missingLink,
-             .turnOffICloudDrive, .question, .fileImporter, .quickLook: break
+             .turnOffICloudDrive, .unifyFormats, .restoreFormats, .question, .fileImporter, .quickLook: break
         }
     }
 
@@ -279,6 +287,9 @@ extension WindowModel {
             store.workspace(at: request.path)?.displayName != request.name
         case .question(let question): !shared.openQuestions.contains(question)
         case .turnOffICloudDrive: !isICloudDriveEnabled
+        // 在别处又换了写法、已经在改了，或者原件删掉了
+        case .unifyFormats(let request): editorPreferences.listFormat != request.style || shared.formats.isWorking
+        case .restoreFormats: shared.formats.originalCount == 0 || shared.formats.isWorking
         case .create, .rename, .delete, .moveConflict, .externalURL, .missingLink, .error, .fileImporter, .quickLook: false
         }
     }

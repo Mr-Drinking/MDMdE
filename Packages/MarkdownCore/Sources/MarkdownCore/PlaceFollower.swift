@@ -41,7 +41,9 @@ public struct PlaceFollower {
 
     /// 光标、选区的一头。
     public func offset(_ offset: Int) -> Int {
-        guard let edit, offset > edit.range.location, offset < edit.oldEnd else { return edit?.mapEnd(offset) ?? offset }
+        guard let edit else { return offset }
+        if !isEditKnown, edit.range.location...edit.oldEnd ~= offset, let kept = offsetBeforeSameWords(offset) { return kept }
+        guard offset > edit.range.location, offset < edit.oldEnd else { return edit.mapEnd(offset) }
         if isEditKnown { return NSMaxRange(edit.range) }
         let line = oldLines.zeroBasedLine(atUTF16Offset: offset), now = whereabouts(of: line, in: edit)
         // 只改了这一处：停到换上的字后面
@@ -49,6 +51,24 @@ public struct PlaceFollower {
         // 这一行自己也改了，就停在行首：照原来那一列放，可能把一个字从中间切开
         let start = newLines.utf16Offset(forZeroBasedLine: now.line)
         return now.isSame ? start + offset - oldLines.utf16Offset(forZeroBasedLine: line) : start
+    }
+
+    /// 一行不多一行不少，光标后面到行尾的字又和原来一样（统一格式只改行首的缩进、项目符号）：跟着它们走。不是这样的为空。
+    private func offsetBeforeSameWords(_ offset: Int) -> Int? {
+        guard oldLines.lineCount == newLines.lineCount else { return nil }
+        let line = oldLines.zeroBasedLine(atUTF16Offset: offset)
+        func end(in text: NSString, _ lines: LineIndex) -> Int {
+            var end = line + 1 < lines.lineCount ? lines.utf16Offset(forZeroBasedLine: line + 1) : text.length
+            while end > lines.utf16Offset(forZeroBasedLine: line), [0x0A, 0x0D].contains(text.character(at: end - 1)) { end -= 1 }
+            return end
+        }
+        let before = end(in: old, oldLines), now = end(in: new, newLines), moved = now - max(0, before - offset), start = newLines.utf16Offset(forZeroBasedLine: line)
+        // 在行尾的，看最后一个字
+        let from = min(offset, before - 1)
+        guard before > oldLines.utf16Offset(forZeroBasedLine: line), now - (before - from) >= start, moved >= start, DocumentSaveSnapshot.sameText(
+            old.substring(with: NSRange(location: from, length: before - from)), new.substring(with: NSRange(location: now - (before - from), length: before - from))
+        ) else { return nil }
+        return moved
     }
 
     /// 除了 `edit` 那一段，两份正文一个字不差。

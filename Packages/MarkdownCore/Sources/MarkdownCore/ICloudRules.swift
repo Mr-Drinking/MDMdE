@@ -275,6 +275,10 @@ public enum SyncedPreferenceField: String, CaseIterable, Equatable, Hashable, Se
     case defaultCreateLocationRaw
     case copyPathStyleRaw
     case opensInPreview
+    case listBulletRaw
+    case listIndentationRaw
+    case headingDepth
+    case bulletDepth
 
     /// 按设备类别隔离的 KVS 键名（长度均远小于 64 字节上限）。
     public func kvsKey(for family: SyncDeviceFamily) -> String {
@@ -304,6 +308,9 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
     public var defaultCreateLocationRaw: String
     public var copyPathStyleRaw: String
     public var opensInPreview: Bool
+    public var listFormat: ListFormat
+    public var headingDepth: Double
+    public var bulletDepth: Double
 
     public init(
         showsLineNumbers: Bool = false,
@@ -318,7 +325,10 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         imagePasteFormatRaw: String = "original",
         defaultCreateLocationRaw: String = "local",
         copyPathStyleRaw: String = CopyPathStyle.long.rawValue,
-        opensInPreview: Bool = false
+        opensInPreview: Bool = false,
+        listFormat: ListFormat = ListFormat(),
+        headingDepth: Double = 4,
+        bulletDepth: Double = 2
     ) {
         self.showsLineNumbers = showsLineNumbers
         self.fontSizeOffset = fontSizeOffset
@@ -333,6 +343,9 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         self.defaultCreateLocationRaw = defaultCreateLocationRaw
         self.copyPathStyleRaw = copyPathStyleRaw
         self.opensInPreview = opensInPreview
+        self.listFormat = listFormat
+        self.headingDepth = headingDepth
+        self.bulletDepth = bulletDepth
     }
 
     public func value(for field: SyncedPreferenceField) -> SyncedPreferenceValue {
@@ -350,6 +363,10 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         case .defaultCreateLocationRaw: .string(defaultCreateLocationRaw)
         case .copyPathStyleRaw: .string(copyPathStyleRaw)
         case .opensInPreview: .bool(opensInPreview)
+        case .listBulletRaw: .string(listFormat.bullet.rawValue)
+        case .listIndentationRaw: .string(listFormat.indentation.rawValue)
+        case .headingDepth: .double(headingDepth)
+        case .bulletDepth: .double(bulletDepth)
         }
     }
 
@@ -372,6 +389,10 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
             case (.defaultCreateLocationRaw, .string(let v)): copy.defaultCreateLocationRaw = v
             case (.copyPathStyleRaw, .string(let v)): copy.copyPathStyleRaw = v
             case (.opensInPreview, .bool(let v)): copy.opensInPreview = v
+            case (.listBulletRaw, .string(let v)): copy.listFormat.bullet = ListFormat.Bullet(rawValue: v) ?? .dash
+            case (.listIndentationRaw, .string(let v)): copy.listFormat.indentation = ListFormat.Indentation(rawValue: v) ?? .content
+            case (.headingDepth, .double(let v)): copy.headingDepth = v
+            case (.bulletDepth, .double(let v)): copy.bulletDepth = v
             default: break
             }
         }
@@ -385,6 +406,10 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
             return value
         case (.fontSizeOffset, .double(let v)):
             return v.isFinite ? .double(min(8, max(-4, v.rounded()))) : nil
+        case (.headingDepth, .double(let v)):
+            return v.isFinite ? .double(min(6, max(1, v.rounded()))) : nil
+        case (.bulletDepth, .double(let v)):
+            return v.isFinite ? .double(min(4, max(1, v.rounded()))) : nil
         case (.maxLineWidth, .double(let v)):
             return [600.0, 700.0, 820.0, 2000.0].contains(v) ? value : nil
         case (_, .string(let v)):
@@ -404,7 +429,9 @@ public struct SyncedPreferencesPayload: Equatable, Sendable {
         case .imagePasteFormatRaw: ImagePasteFormat.allCases.map(\.rawValue)
         case .defaultCreateLocationRaw: DefaultCreateLocation.allCases.map(\.rawValue)
         case .copyPathStyleRaw: CopyPathStyle.allCases.map(\.rawValue)
-        case .showsLineNumbers, .fontSizeOffset, .maxLineWidth, .usesOLEDBlack, .alwaysShowTabStripOnWide, .opensInPreview: []
+        case .listBulletRaw: ListFormat.Bullet.allCases.map(\.rawValue)
+        case .listIndentationRaw: ListFormat.Indentation.allCases.map(\.rawValue)
+        case .showsLineNumbers, .fontSizeOffset, .maxLineWidth, .usesOLEDBlack, .alwaysShowTabStripOnWide, .opensInPreview, .headingDepth, .bulletDepth: []
         }
     }
 

@@ -13,7 +13,7 @@ import Observation
 @Observable
 final class FileActivity: Identifiable {
     enum Kind {
-        case create, importing, paste, rename, duplicate, move, delete, remove
+        case create, importing, paste, rename, duplicate, move, delete, remove, unify
     }
 
     let kind: Kind
@@ -27,12 +27,18 @@ final class FileActivity: Identifiable {
         Task { @MainActor in self?.update() }
     }
 
-    fileprivate init(_ kind: Kind, rows: [WorkspacePath]) {
+    /// 一篇一篇做的，取消是做完手上这一篇就停，什么时候都能点。
+    @ObservationIgnored
+    fileprivate let stop: (() -> Void)?
+
+    fileprivate init(_ kind: Kind, rows: [WorkspacePath], stop: (() -> Void)?) {
         self.kind = kind
         self.rows = rows
+        self.stop = stop
     }
 
     private func update() {
+        guard stop == nil else { return }
         let now = operation.canCancel
         if canCancel != now { canCancel = now }
     }
@@ -48,8 +54,10 @@ final class FileActivities {
     init(delay: Duration = .milliseconds(500)) { self.delay = delay }
 
     @discardableResult
-    func start(_ kind: FileActivity.Kind, on rows: [WorkspacePath], _ work: @escaping @MainActor () async -> Void) -> FileActivity {
-        let activity = FileActivity(kind, rows: rows)
+    func start(
+        _ kind: FileActivity.Kind, on rows: [WorkspacePath], stopping stop: (() -> Void)? = nil, _ work: @escaping @MainActor () async -> Void
+    ) -> FileActivity {
+        let activity = FileActivity(kind, rows: rows, stop: stop)
         let appearing = Task { [weak self, delay] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, !activity.operation.isCancelled else { return }
@@ -65,6 +73,7 @@ final class FileActivities {
 
     /// 取消。来不及了的照常做完，接着转圈。
     func cancel(_ activity: FileActivity) {
+        if let stop = activity.stop { return stop() }
         guard activity.operation.cancel() else { return }
         slow.removeAll { $0 === activity }
     }

@@ -19,7 +19,8 @@
 
 ## 编辑器和预览
 
-- **格式栏对付不了的两种选区**：选中好几行，只有第一行变；和已有的粗体只重叠一部分，选中的字会变粗，但是套上去的标签和原来的`**`交错着，源文件不好看。补齐排在[功能清单](feature-backlog.md)第二档「格式栏的切换语义」。
+- **选区和已有的粗体只重叠一部分时，套上去的标签和原来的`**`交错着**：选中的字会变粗，只是源文件不好看。补齐排在[功能清单](feature-backlog.md)第二档「格式栏的切换语义」。
+- **项里夹着分隔线的列表，「统一格式」不动它**：挪了以后切出来的块和原来不一样，整个列表留着原样，也不提示（[统一格式](decisions/007-workspace/unify-format.md)）。
 - **格式栏的行内代码不看同一段前面落单的反引号。** 前面多出一个`` ` ``时，新插的会和它配上，变成代码的是中间那些字。加粗、斜体、删除线已经改成先试一遍（[ADR-002](decisions/002-semantic-styling.md)），行内代码没有。
 - **空行上点删除线，打字之前下面的正文都成了代码的样子。** 插进去的`~~~~`独占一行，正好是代码围栏，格式栏也跟着变灰；打一个字就恢复。
 - **选中的从`www.`网址开始，前面没有空格、后面又紧跟着字时，格式栏点了没反应**：行首的「www.a.com即可」，或者写在`(`后面的。只能插标签，可是`<strong>www.a.com`在GitHub上不是链接，插进去会少一个链接。
@@ -102,5 +103,7 @@
 - `testPagesMoveTheWayTheSystemDoes`在四台模拟器同时跑时失败过一次，单独重跑两台都过，原因没查。
 - `testLinksPanelFollowsOtherPlaces`在几台模拟器同时跑时，四五遍里失败一遍，单独重跑20遍都过。「链接与引用」面板知道文件列表换过，比列表换上晚一拍，这一下写的是没有引用；机器很忙时用例正好看见。
 - `testFreshURLCacheInvalidationAndEnsureDownloadedCancellation`约200遍失败一遍：任务已经取消了，`ICloudSyncService.ensureDownloaded`另起的那个任务可能先跑了一段，报成下载失败。另起之前先看取没取消就好。
+- 随机序列`INTERLEAVE`的种子63在发布版里重放，十遍有七八遍不过：外部改动已经写进原件，信号都停下以后编辑器里还是旧的字。调试版没有出现过，是会话漏读了还是用例收尾收早了，没有查。
+  重放：在包里`swift build -c release --build-tests -Xswiftc -enable-testing`，再`MDMDE_INTERLEAVE_SEED=63 xcrun xctest -XCTest MarkdownCoreTests.SessionTimingTests/testRandomInterleavedSessionSequences .build/release/MarkdownCoreTests.xctest`。
 - 随机序列`EXTERNAL_MOVE`、`FREEZE`同一个种子有时过有时不过，先后不全由种子决定，原因没查。报出来的种子要多重放几次。
 - `DocumentSessionCore.backUpNow(forAccountChange:)`和`SessionBackups.write(_:reporting:)`的参数没有地方传别的值，可以清掉。

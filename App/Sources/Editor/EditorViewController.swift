@@ -306,7 +306,7 @@ final class EditorViewController: UIViewController,
         structureModule = DocumentStructureModule(textView: textView)
         stylingModule = StylingModule(textView: textView, structure: structureModule, preferences: preferences)
         lineNumberModule = LineNumberModule(textView: textView, structure: structureModule, preferences: preferences)
-        listModule = ListEditingModule(textView: textView, structure: structureModule) { [weak self] in self?.didEditForUser() }
+        listModule = ListEditingModule(textView: textView, structure: structureModule, preferences: preferences) { [weak self] in self?.didEditForUser() }
         linkCompletionModule = LinkCompletionModule(
             textView: textView, structure: structureModule, items: { [weak self] in self?.linkCompletionItems?($0) ?? .ready([]) },
             surroundings: { [weak self] in self?.completionSurroundings },

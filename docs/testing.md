@@ -136,6 +136,13 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 (cd Packages/MarkdownCore && MDMDE_SYNC_SEQUENCES=5000 swift test --filter testRandomSequencesKeepTheInvariants)
 ```
 
+几组要同时跑，先编好，再用`xcrun xctest`直接跑（`swift test`一次只能跑一个）。发布版里任务的先后和调试版不一样，撞得到别的次序。类名写错时执行0条，也不报错，要看条数：
+
+```bash
+(cd Packages/MarkdownCore && swift build -c release --build-tests -Xswiftc -enable-testing)
+(cd Packages/MarkdownCore && MDMDE_BLOCKS_SEQUENCES=500000 xcrun xctest -XCTest MarkdownCoreTests.BlockParityTests .build/release/MarkdownCoreTests.xctest)
+```
+
 `MDMDE_<组>_SEED=<种子>`重放一组，`MDMDE_<组>_SEQUENCES=<组数>`改组数。模拟器里跑的，变量名前面都要加`TEST_RUNNER_`。
 改到哪一块，就把那一组多跑一些：包里通常至少跑5000组（完整档更多时保留更多的），模拟器上的多跑几百组。升级markdown-it或改了`BlockParser`，`BLOCKS`跑到50万篇（约一分钟）。
 
@@ -156,6 +163,8 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `BLOCKS`、`EMPHASIS` | 编辑区切的块、块里的强调和预览一样，一个种子一篇 | 包：`BlockParityTests` |
 | `RESTYLE` | 改字以后，变了样的段落都重套，没变的不重套 | 包：`RestyleTests` |
 | `FORMAT` | 格式栏加粗、斜体、划掉的正好是选中的字，拿预览的解析器核对 | 包：`FormatBarParityTests` |
+| `FORMAT_LINES` | 选中几行、几格时每一截都加上或者都去掉，拿预览的解析器核对 | 包：`FormatBarParityTests.testRandomLines` |
+| `LIST_FORMAT` | 统一格式以后预览出来一样，再来一次没有可改的 | 包：`ListFormatTests` |
 | `LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`LongTextComparisonTests` |
 | `TARGET`、`DIALOG_UI` | 回答落在谁身上、真的弹出来 | 模拟器：`WindowDialogTests`、`WindowDialogPresentationTests` |
 | `LAUNCH` | 启动时各份数据的先后 | 模拟器：`LaunchStageSequenceTests` |

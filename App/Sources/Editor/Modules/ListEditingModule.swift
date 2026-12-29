@@ -13,15 +13,18 @@ final class ListEditingModule: EditorModule {
     private unowned let textView: EditorTextView
     private unowned let structure: DocumentStructureModule
     private let onDidProgrammaticEdit: () -> Void
+    private var listFormat: ListFormat
 
-    init(textView: EditorTextView, structure: DocumentStructureModule, onDidProgrammaticEdit: @escaping () -> Void) {
+    init(textView: EditorTextView, structure: DocumentStructureModule, preferences: EditorPreferences, onDidProgrammaticEdit: @escaping () -> Void) {
         self.textView = textView
         self.structure = structure
+        listFormat = preferences.listFormat
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
     }
 
     func install() { textView.listModule = self }
     func teardown() { textView.listModule = nil }
+    func preferencesDidChange(_ preferences: EditorPreferences) { listFormat = preferences.listFormat }
 
     /// 返回 false 是这里已经处理了，系统不用再改字。
     func shouldChangeText(in ranges: [NSValue], replacementText text: String) -> Bool {
@@ -34,7 +37,7 @@ final class ListEditingModule: EditorModule {
         case "" where range.length == 1 && selection == NSRange(location: NSMaxRange(range), length: 0):
             return !press(at: range.location) { ListEditing.backspace(in: $0, caret: selection.location) }
         case "\t" where range == selection:
-            return !press(at: range.location) { ListEditing.indent(in: $0, selection: selection) }
+            return !press(at: range.location) { ListEditing.indent(in: $0, selection: selection, style: listFormat) }
         default:
             return true
         }

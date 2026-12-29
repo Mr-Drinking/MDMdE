@@ -71,6 +71,11 @@ struct EditorPreferences: Equatable, Sendable {
     var theme: AppTheme = .system
     /// 打开文稿时先看预览。只管打开的那一下，怎么用见 `WindowModel.openFile`
     var opensInPreview: Bool = false
+    /// 列表怎么写。接着写时先照文稿里已有的，没有先例才用它；「统一格式」照它改。
+    var listFormat = ListFormat()
+    /// 格式栏的「标题」「项目符号列表」轻点循环到第几级，再点恢复成正文。
+    var headingDepth = 4
+    var bulletDepth = 2
 
     /// 先看预览的，切到编辑以后不显示行号。
     var defaultOpening: DefaultOpening {

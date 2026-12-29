@@ -277,6 +277,8 @@ final class WindowModel {
     var pendingActiveSheet: ActiveSheet?
     /// 窄屏常驻文件面板当前是否挂载在视图层级中（由 WorkspaceShell 维护）。
     @ObservationIgnored var isPersistentSheetMounted = false
+    /// 换了列表的写法，正在看哪些文稿要跟着改；取消时换回哪一种（`WindowModel+Format`）。
+    @ObservationIgnored var checkingFormats: (previous: ListFormat?, task: Task<Void, Never>)?
     /// 等着的、正在显示的弹窗。加新的只经 `ask`（WindowModel+Dialogs.swift）。
     var dialogs = DialogQueue<WindowDialog>() {
         didSet { dialogPresenter.advance() }

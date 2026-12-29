@@ -115,11 +115,13 @@ struct BlockDocument: Sendable {
     /// 每一行从哪儿开始。文末换行后面的空行也算一行。
     private(set) var lineStarts: [Int] = []
 
-    init(units: [UInt16]) {
+    /// `isEditing`：正在写的文稿放宽一条，和 VS Code 的编辑状态一样：刚开出来、还没写字的列表项也算列表项。照标准它接在一段字下面时
+    /// 不算，`- ` 还会把上面那一段变成标题。预览、大纲不放宽。
+    init(units: [UInt16], isEditing: Bool = false) {
         units.withUnsafeBufferPointer { src in
             splitLines(src)
             lines.withUnsafeMutableBufferPointer { lines in
-                var state = StateBlock(src: src, lines: lines.baseAddress!, lineMax: lines.count - 1)
+                var state = StateBlock(src: src, lines: lines.baseAddress!, lineMax: lines.count - 1, isEditing: isEditing)
                 state.tokenize(0, state.lineMax)
                 (blocks, pieces, markers) = (state.blocks, state.pieces, state.markers)
             }
@@ -149,6 +151,12 @@ struct BlockDocument: Sendable {
     /// 这一行没有字，只有空白的也算。
     func isBlank(_ line: Int) -> Bool { lines[line].bMark + lines[line].tShift >= lines[line].eMark }
 
+    /// 这一行到哪儿为止，不含换行。文末只有空白的那一行没有记在 `lines` 里，到 `count` 为止。
+    func lineEnd(_ line: Int, _ count: Int) -> Int { line < lines.count - 1 ? lines[line].eMark : count }
+
+    /// 整行都是空白，行首连 `>` 都没有。
+    func isBlankLine(_ line: Int) -> Bool { line >= lines.count - 1 || isBlank(line) }
+
     /// 这一行开头的标记，从左到右。
     func markers(on line: Int) -> [BlockMarker] {
         guard line < lines.count, lines[line].marker >= 0 else { return [] }
@@ -176,6 +184,7 @@ private struct StateBlock {
     let src: UnsafeBufferPointer<UInt16>
     let lines: UnsafeMutablePointer<BlockDocument.Line>
     var lineMax: Int
+    let isEditing: Bool
     var blkIndent = 0, line = 0, listIndent = -1, level = 0, quotes = 0
     var parentType = Parent.root
     var blocks: [Block] = [], pieces: [Piece] = [], markers: [BlockMarker] = []
@@ -186,8 +195,8 @@ private struct StateBlock {
     /// 上面没算成的 `$$`，它在行首的收尾。
     var mathClosers: Set<Int> = []
 
-    init(src: UnsafeBufferPointer<UInt16>, lines: UnsafeMutablePointer<BlockDocument.Line>, lineMax: Int) {
-        (self.src, self.lines, self.lineMax) = (src, lines, lineMax)
+    init(src: UnsafeBufferPointer<UInt16>, lines: UnsafeMutablePointer<BlockDocument.Line>, lineMax: Int, isEditing: Bool) {
+        (self.src, self.lines, self.lineMax, self.isEditing) = (src, lines, lineMax, isEditing)
         blocks.reserveCapacity(lineMax + 8)
         pieces.reserveCapacity(lineMax + 8)
     }
@@ -561,7 +570,7 @@ private struct StateBlock {
             posAfterMarker = skipBulletMarker(nextLine)
             if posAfterMarker < 0 { return false }
         }
-        if endsParagraph, skipSpaces(posAfterMarker) >= lines[nextLine].eMark { return false }
+        if endsParagraph, skipSpaces(posAfterMarker) >= lines[nextLine].eMark, !isEditing || posAfterMarker == lines[nextLine].eMark { return false }
         if silent { return true }
 
         let marker = src[posAfterMarker - 1]
@@ -895,7 +904,8 @@ private struct StateBlock {
             if lines[nextLine].sCount - blkIndent > 3 { nextLine += 1; continue }
             if lines[nextLine].sCount >= blkIndent {
                 let pos = first(nextLine), marker = src[pos]
-                if marker == 45 || marker == 61, skipSpaces(skipChars(pos, marker)) >= lines[nextLine].eMark {
+                let end = skipChars(pos, marker), isLoneDash = marker == 45 && end == pos + 1
+                if marker == 45 || marker == 61, skipSpaces(end) >= lines[nextLine].eMark, !isEditing || !isLoneDash {
                     level = marker == 61 ? 1 : 2
                     break
                 }

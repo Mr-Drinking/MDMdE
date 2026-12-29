@@ -8,8 +8,9 @@
 //   · deleteLeft 用的 _listItemMarkerDeleteRange：退格；
 //   · insertTab、outdent：Tab、Shift+Tab。
 // 它在语法树上找列表项；编辑状态下只认标记就在光标这一行的，所以这里按行看，不建树。有意不一样的地方：
-//   · 缩进多少：它固定两个空格，「1. 」底下要三个才算下一级，得按两次；这里缩到上一项的正文底下，项目符号照样是两个空格；
-//   · 用 Tab 字符缩进的文稿照旧用 Tab 字符，它一律插空格；
+//   · 缩进多少：它固定两个空格，「1. 」底下要三个才算下一级，得按两次；这里照文稿里已有的写法，没有先例才照设置（`ListFormat`），
+//     总归够到上一项的正文底下；
+//   · 还没写字的一项缩进时只动它自己，它连底下的一起带走：回车刚开出来的一项，底下缩进着的是上一项的；
 //   · 光标在复选框里时和在标记里一样，整项往下挪；它会把复选框拆成两半。
 //
 // 以下是原代码的版权声明与许可证（MIT），移植的部分照它分发；App 内声明见 LegalInfoView.swift：
@@ -119,19 +120,42 @@ public enum ListEditing {
     // MARK: Tab、Shift+Tab
 
     /// 列表项缩进一级，底下的子项跟着。每个列表的第一项上面没有可以进去的，不再缩。选中几行时每行都缩。
-    public static func indent(in text: NSString, selection: NSRange) -> Outcome {
+    /// 缩进多少照文稿里已有的写法，没有先例才照 `style`。
+    public static func indent(in text: NSString, selection: NSRange, style: ListFormat = ListFormat()) -> Outcome {
         let line = Line(at: selection.location, in: text)
         guard line.item != nil, let lines = affectedLines(from: line, selection: selection, in: text) else { return .system }
-        guard let unit = indentUnit(for: line, in: text) else { return .nothing }
-        return .edit(reindent(lines, selection: selection, in: text) { unit + $1 })
+        guard let unit = indentUnit(for: line, style, in: text) else { return .nothing }
+        return .edit(reindent(selection.length == 0 && isUnwritten(line) ? [line] : lines, selection: selection, in: text) { unit + $1 })
     }
 
+    /// 刚开出来、还没写字的一项。底下缩进着的原来是上一项的，缩进时不跟着它走，它正好和它们同级。
+    private static func isUnwritten(_ line: Line) -> Bool { line.item.map { $0.contentStart >= line.end } ?? false }
+
     /// 缩进这一项要添的空白。不能再缩进的为 nil。
-    private static func indentUnit(for line: Line, in text: NSString) -> String? {
-        let (above, usesTabs) = itemAbove(line, in: text)
-        if above == nil, line.indent >= defaultIndent { return nil }
-        let columns = above.map { $0.contentColumn - line.indent } ?? defaultIndent
-        return usesTabs ? "\t" : String(repeating: " ", count: columns)
+    private static func indentUnit(for line: Line, _ style: ListFormat, in text: NSString) -> String? {
+        // 顶层的头一项缩四格就成了代码，只缩两格
+        guard let above = itemAbove(line, in: text) else { return line.indent >= defaultIndent ? nil : String(repeating: " ", count: defaultIndent) }
+        let precedent = Precedent(in: text, at: line)
+        var step = precedent.step ?? ListStep(style.indentation)
+        // 引用里数不准 Tab 字符跳到哪儿，用空格
+        if step == .tab, line.quoteDepth > 0 { step = .columns(tabWidth) }
+        let columns = step.column(under: above.column, contentColumn: above.contentColumn) - line.indent
+        return step == .tab ? String(repeating: "\t", count: max(1, (columns + tabWidth - 1) / tabWidth)) : String(repeating: " ", count: columns)
+    }
+
+    /// 文稿里离 `line` 最近的列表怎么写。
+    private struct Precedent {
+        private let layout: ListLayout
+        private let line: Int, quotes: Int
+
+        init(in text: NSString, at line: Line) {
+            let units = (text as String).utf16Units, document = BlockDocument(units: units, isEditing: true)
+            layout = ListLayout(document, units: units)
+            (self.line, quotes) = (LineIndex(lineStarts: document.lineStarts).zeroBasedLine(atUTF16Offset: line.start), line.quoteDepth)
+        }
+
+        var step: ListStep? { layout.step(near: line) }
+        var bullet: ListFormat.Bullet? { layout.bullet(near: line, quotes: quotes) }
     }
 
     /// 列表项退一级，底下的子项跟着。
@@ -145,38 +169,115 @@ public enum ListEditing {
 
     private static let defaultIndent = 2
 
-    // MARK: 格式栏的「项目符号列表」
+    // MARK: 格式栏的「项目符号列表」「核对清单」
 
-    /// 轻点一下往里一级，最多两级，再点恢复成正文（作者定）：正文 → `- ` → 缩进的 `- ` → 正文。
+    /// 「项目符号列表」：轻点一下往里一级，到了 `maxLevel` 级再点恢复成正文（作者定）：正文 → `- ` → 缩进的 `- ` → 正文。
     /// 缩进和 Tab 一样，底下的子项跟着。恢复成正文时子项退一级，接替它的位置；上面没有它归的那一项，或者中间空着一行、列表到这里就断了，
     /// 子项一直退到外面，不然会变成代码。编号、核对清单先换成项目符号，缩进不动。
-    /// 选中几行时只看头一行，和格式栏别的按钮一样。
-    public static func cycleBullet(in text: NSString, selection: NSRange) -> FormatEdit {
-        let line = Line(at: selection.location, in: text)
-        guard let item = line.item else {
-            let paragraph = NSRange(location: line.start, length: line.next - line.start)
-            let start = max(0, selection.location - line.start), end = min(NSMaxRange(selection) - line.start, paragraph.length)
-            let edit = FormatToggle.toggleBlock(
-                .bulletList, in: text.substring(with: paragraph), selection: NSRange(location: start, length: max(0, end - start))
-            )
-            return FormatEdit(
-                replaceRange: NSRange(location: line.start + edit.replaceRange.location, length: edit.replaceRange.length),
-                replacement: edit.replacement,
-                newSelection: NSRange(location: line.start + edit.newSelection.location, length: edit.newSelection.length)
-            )
+    /// 选中几行时照头一行走到哪一步，几行一起走这一步。没有可改的交回 nil。
+    public static func cycleBullet(in text: NSString, selection: NSRange, style: ListFormat = ListFormat(), maxLevel: Int = 2) -> FormatEdit? {
+        guard let chosen = Chosen(selection, in: text) else { return nil }
+        let line = chosen.lines[0]
+        guard line.item?.isBullet == true else {
+            let mark = chosen.bullet(style) + " "
+            return chosen.changing { $0.item?.isBullet == true ? nil : mark }
         }
-        let caret = NSRange(location: selection.location, length: 0)
-        let lines = affectedLines(from: line, selection: caret, in: text) ?? [line]
-        guard item.marker.count == 1, !item.isTask else {
-            return reindent([line], cuttingFirstAt: item.contentStart, selection: selection, in: text) { $1 + "- " }
+        guard level(of: line, in: text) < maxLevel, let unit = indentUnit(for: line, style, in: text) else { return chosen.restoring() }
+        let lines = chosen.isSingle && isUnwritten(line) ? [line] : chosen.withContent
+        return reindent(lines, selection: selection, in: text) { isInList(lines[$0], in: text) ? unit + $1 : $1 }
+    }
+
+    /// 「核对清单」：有一行不是就都改成待办，在第几级还在第几级；都是了再点恢复成正文。没有可改的交回 nil。
+    public static func toggleTask(in text: NSString, selection: NSRange, style: ListFormat = ListFormat()) -> FormatEdit? {
+        guard let chosen = Chosen(selection, in: text) else { return nil }
+        if chosen.lines.allSatisfy({ $0.item?.isTask == true }) { return chosen.restoring() }
+        let bullet = chosen.bullet(style)
+        return chosen.changing { $0.item?.isTask == true ? nil : ($0.item?.isBullet == true ? $0.item!.marker : bullet) + " [ ] " }
+    }
+
+    /// 在第几级：外面套着几项，连它自己。
+    private static func level(of line: Line, in text: NSString) -> Int {
+        var level = 1, current = line
+        while let outer = parent(of: current, in: text) { (level, current) = (level + 1, outer) }
+        return level
+    }
+
+    private static func isInList(_ line: Line, in text: NSString) -> Bool { line.item != nil || line.indent > 0 && parent(of: line, in: text) != nil }
+
+    /// 这两个按钮要改的几行。
+    private struct Chosen {
+        /// 没有选中，或者选中的只是一行里的
+        let isSingle: Bool
+        /// 至少有一行。选中几行时，空行、代码、表格不算；写在选中的列表项底下的也不算，它们跟着那一项走
+        let lines: [Line]
+        /// 从头一行到选中的末一行
+        private let span: [Line]
+        private let selection: NSRange, text: NSString
+
+        init?(_ selection: NSRange, in text: NSString) {
+            var span = [Line(at: selection.location, in: text)]
+            while let last = span.last, last.next < NSMaxRange(selection), let line = last.following(in: text) { span.append(line) }
+            (self.selection, self.text, isSingle) = (selection, text, span.count == 1)
+            if isSingle {
+                lines = span
+            } else {
+                let structure = ParagraphIndex.Structure(units: (text as String).utf16Units)
+                var items: [Item] = []
+                lines = span.filter { line in
+                    guard !line.isBlank, structure.isPlain(at: line.start) else { return false }
+                    guard let item = line.item else { return !items.contains { line.indent >= $0.contentColumn } }
+                    items.append(item)
+                    return true
+                }
+            }
+            guard let first = lines.first else { return nil }
+            self.span = span.filter { $0.start >= first.start }
         }
-        if line.indent < defaultIndent, let unit = indentUnit(for: line, in: text) {
-            return reindent(lines, selection: selection, in: text) { unit + $1 }
+
+        /// 新写的用哪个符号：文稿里离得最近的，没有才照设置。
+        func bullet(_ style: ListFormat) -> String { (Precedent(in: text, at: lines[0]).bullet ?? style.bullet).rawValue }
+
+        /// 连同末一项底下没选中的。
+        var withContent: [Line] {
+            var lines = span
+            guard let last = self.lines.last(where: { $0.item != nil }), let below = affectedLines(from: last, selection: NSRange(location: last.start, length: 0), in: text) else { return lines }
+            for line in below where line.start > lines[lines.count - 1].start { lines.append(line) }
+            return lines
         }
-        let home = line.preceding(in: text)?.isBlank == false ? parent(of: line, in: text) : nil
-        let columns = home.map { line.indent - $0.indent } ?? item.contentColumn
-        return reindent(lines, cuttingFirstAt: item.markerEnd, selection: selection, in: text) { index, blanks in
-            index == 0 ? "" : removing(columns: columns, from: blanks)
+
+        /// 行首换成 `mark` 交回的标记，nil 是不动。列表项留着缩进，标题、引用的标记去掉。
+        func changing(_ mark: (Line) -> String?) -> FormatEdit? {
+            combined(lines.compactMap { line in
+                guard let mark = mark(line) else { return nil }
+                if let item = line.item {
+                    return (line.contentStart, item.contentStart, text.substring(from: line.contentStart, to: line.indentEnd) + mark)
+                }
+                let end = FormatToggle.prefixEnd(ofLine: text.substring(from: line.start, to: line.end))
+                // 写在一项底下的，还在那一项底下
+                let keepsBlanks = end == 0 && isInList(line, in: text)
+                return (line.start, end == 0 ? line.indentEnd : line.start + end, keepsBlanks ? text.substring(from: line.start, to: line.indentEnd) + mark : mark)
+            })
+        }
+
+        /// 选中的几项都恢复成正文。
+        func restoring() -> FormatEdit? {
+            let last = lines.last { $0.item != nil }, starts = Set(lines.map(\.start))
+            // 末一项还有上一级留着，中间又没有断开，子项就归它
+            let home = last.flatMap { lines[0].preceding(in: text)?.isBlank == false ? parent(of: $0, in: text) : nil }.flatMap { starts.contains($0.start) ? nil : $0 }
+            var columns = 0
+            return combined(withContent.compactMap { line in
+                if starts.contains(line.start) {
+                    guard let item = line.item else { return nil }
+                    columns = line.start == last?.start ? home.map { line.indent - $0.indent } ?? item.contentColumn : item.contentColumn
+                    return (line.contentStart, item.contentStart, "")
+                }
+                guard !line.isBlank, isInList(line, in: text) else { return nil }
+                return (line.contentStart, line.indentEnd, removing(columns: columns, from: text.substring(from: line.contentStart, to: line.indentEnd)))
+            })
+        }
+
+        private func combined(_ changes: [(start: Int, end: Int, text: String)]) -> FormatEdit? {
+            FormatToggle.combined(changes.map { (NSRange(location: $0.start, length: $0.end - $0.start), $0.text) }, selection: selection, coversLines: !isSingle, in: text)
         }
     }
 
@@ -198,22 +299,20 @@ public enum ListEditing {
     }
 
     /// 改这几行行首的空白（引用标记之后那一截），空行不动。`change` 拿到的是这几行里的第几行和原来的空白。选区两头跟着字走。
-    /// `cuttingFirstAt`：头一行从空白后面一直去掉到这里，标记也算在内。
     private static func reindent(
-        _ lines: [Line], cuttingFirstAt cut: Int? = nil, selection: NSRange, in text: NSString, _ change: (Int, String) -> String
+        _ lines: [Line], selection: NSRange, in text: NSString, _ change: (Int, String) -> String
     ) -> FormatEdit {
         let start = lines[0].start, end = lines[lines.count - 1].end
         var replacement = "", ends = [selection.location, NSMaxRange(selection)]
         let original = ends
         for (index, line) in lines.enumerated() {
             let blanks = text.substring(from: line.contentStart, to: line.indentEnd), new = line.isBlank ? blanks : change(index, blanks)
-            let oldEnd = index == 0 ? cut ?? line.indentEnd : line.indentEnd
             replacement += text.substring(from: line.start, to: line.contentStart) + new
-            replacement += text.substring(from: oldEnd, to: index == lines.count - 1 ? line.end : line.next)
-            let delta = new.utf16.count - (oldEnd - line.contentStart)
+            replacement += text.substring(from: line.indentEnd, to: index == lines.count - 1 ? line.end : line.next)
+            let delta = new.utf16.count - blanks.utf16.count
             for (side, offset) in original.enumerated() where offset > line.contentStart || (offset == line.contentStart && selection.length == 0) {
                 // 光标停在去掉的那一截里，退到剩下的那一截后面为止
-                ends[side] += offset < oldEnd ? max(delta, line.contentStart - offset) : delta
+                ends[side] += offset < line.indentEnd ? max(delta, line.contentStart - offset) : delta
             }
         }
         return FormatEdit(
@@ -222,9 +321,9 @@ public enum ListEditing {
         )
     }
 
-    /// 上面同级的那一项，缩进以后就归它；编号底下接项目符号也算。`usesTabs`：这个列表是用 Tab 字符缩进的。
-    private static func itemAbove(_ line: Line, in text: NSString) -> (item: Item?, usesTabs: Bool) {
-        var usesTabs = line.isIndentedWithTab(in: text), current = line
+    /// 上面同级的那一项，缩进以后就归它；编号底下接项目符号也算。
+    private static func itemAbove(_ line: Line, in text: NSString) -> Item? {
+        var current = line
         while let above = current.preceding(in: text) {
             defer { current = above }
             if above.isBlank { continue }
@@ -234,14 +333,11 @@ public enum ListEditing {
                 if above.indent < defaultIndent, above.startsQuote(in: text) || above.preceding(in: text)?.isBlank != false { break }
                 continue
             }
-            if above.indent > line.indent {
-                usesTabs = usesTabs || above.isIndentedWithTab(in: text)
-                continue
-            }
+            if above.indent > line.indent { continue }
             // 缩进到了它的正文底下，它是上一级
-            return (line.indent < item.contentColumn ? item : nil, usesTabs)
+            return line.indent < item.contentColumn ? item : nil
         }
-        return (nil, usesTabs)
+        return nil
     }
 
     /// 上一级列表项所在的那一行。
@@ -282,6 +378,8 @@ public enum ListEditing {
     private struct Item {
         /// `-`、`*`、`+`，或 `12.`、`3)`
         let marker: String
+        /// 标记在第几列，从引用标记之后数起
+        let column: Int
         let markerStart: Int
         /// 标记连同后面的空白
         let markerEnd: Int
@@ -290,6 +388,8 @@ public enum ListEditing {
         let isTask: Bool
         /// 正文从第几列开始（引用标记之后数起）：缩进到这里就是它的下一级
         let contentColumn: Int
+
+        var isBullet: Bool { marker.utf16.count == 1 && !isTask }
     }
 
     private struct Line {
@@ -363,7 +463,7 @@ public enum ListEditing {
                 contentStart = min(end, cursor + 4)
             }
             return Item(
-                marker: marker, markerStart: start, markerEnd: cursor, contentStart: contentStart, isTask: isTask,
+                marker: marker, column: indent, markerStart: start, markerEnd: cursor, contentStart: contentStart, isTask: isTask,
                 contentColumn: indent + marker.utf16.count + gap
             )
         }

@@ -18,6 +18,7 @@
 | 源码高亮 | 段落级、只影响显示的样式 | **已实现**（`StylingModule`、`BlockParser`、`InlineParser`），代码块不按语言分色（ADR-002） |
 | 语义化样式，不隐藏标记 | 同上；**开启行号时标题不放大**；**中文不做斜体**（ADR-013） | **已实现并通过测试**（`SemanticStyle`、`StylingModule`） |
 | 列表和引用里的按键 | 回车接着开下一项或结束列表，退格删掉整个标记，Tab、Shift+Tab 进退一级，照 VS Code 内置的 Markdown 编辑器（ADR-006） | **已实现并通过测试**（`ListEditing`） |
+| 列表的写法与统一格式 | 项目符号、下一级缩进在设置里选；「更多」里改当前一篇，设置里改所有文稿，改以前留原件（ADR-007） | **已实现并通过模拟器测试**（`ListFormat`、`FormatUnifier`），真机未验证 |
 | 表格自动对齐 | 按东亚字符宽度补齐 | **已实现并通过测试**（`TableFormatter`）；显示效果依赖等宽中文字体 |
 | 可选显示行号，每篇各记各的 | iOS 27 的视口扩展点：`UITextView` 子类覆盖视口布局的代理方法，WWDC26 第 370 讲有示例代码（ADR-008） | **已实现**（`LineNumberModule`） |
 | 预览：LaTeX、任务列表（能点，改的是源码）、Mermaid、脚注、内联 HTML 标签、YAML Frontmatter | [Web/Preview](../Web/Preview/README.md)的离线markdown-it管线 | 已通过WebKit回归，迁移后的真机表现未验证 |

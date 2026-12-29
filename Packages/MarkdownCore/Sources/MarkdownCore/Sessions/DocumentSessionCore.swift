@@ -1266,6 +1266,49 @@ open class DocumentSessionCore {
         return .success((decoded, disk.modDate))
     }
 
+    // MARK: - 成批改写
+
+    public enum RewriteOutcome: Equatable, Sendable {
+        case rewritten
+        /// 本来就不用改。
+        case unchanged
+        /// 此刻改不了：没载入、只读、有冲突、断开了，或者等的时候一直在变。一个字没动。
+        case refused
+        /// 原件没能留一份，没有改。
+        case copyFailed
+        /// 改了，没存进去：字在编辑器和备份里，照平常存不进的提示。
+        case notSaved
+    }
+
+    /// 成批改写轮到打开着的这一篇：没存的字先存好，原件的字节交给 `keep` 留一份，留住了才换上 `change` 交回的正文、存盘。
+    /// `change` 交回 nil 是不用改。`keep` 另收到将要写进去的字节，以后凭它认出有没有再改过。编辑器里能撤销。
+    public func rewrite(
+        _ change: @MainActor (String) -> String?, keeping keep: @MainActor (_ original: Data, _ written: Data) async -> Bool
+    ) async -> RewriteOutcome {
+        await operations.run(cancellable: true, rejectingWith: .refused) {
+            var canRewrite: Bool { isLoaded && canEdit && !state.checkingRemoval && !Task.isCancelled }
+            // 等着读原件、留原件的时候又打了字，或者原件在别处改了，照新的重来
+            for _ in 0..<3 {
+                guard canRewrite else { return .refused }
+                guard change(latestTextSnapshot()) != nil else { return .unchanged }
+                guard await flushInQueueResult() == .saved, canRewrite else { return .refused }
+                let target = ConflictTarget(self)
+                guard let disk = await coordinatedReadDataWithModDate(), canRewrite else { return .refused }
+                guard SessionBackup.digest(disk.data) == backing.lastSavedContents.text.fingerprint else {
+                    _ = await checkDiskForChanges(force: true)
+                    continue
+                }
+                guard let new = change(latestTextSnapshot()) else { continue }
+                let written = Data(DocumentSaveSnapshot(editorText: new, isMarkdown: backing.isMarkdown).diskText.utf8)
+                guard await keep(disk.data, written) else { return .copyFailed }
+                guard target.isCurrent, canRewrite else { continue }
+                applyExternalBatchReplacement(new)
+                return await flushInQueueResult() == .saved ? .rewritten : .notSaved
+            }
+            return .refused
+        }
+    }
+
     // MARK: - 保存（同一时刻只有一笔）
 
     /// 显式落盘保存（写到 `backing.fileURL`）。返回 true 表示离开这篇文稿是安全的：没有要存的改动，或者已经存好。

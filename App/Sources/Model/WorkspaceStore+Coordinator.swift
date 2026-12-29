@@ -282,6 +282,32 @@ extension WorkspaceStore {
         }
     }
 
+    /// 改一个现有的文件：读出来、改、写回去都在同一次写协调里，中间没有别人插得进来。`change` 从现在的字节算出要写的，nil 是不用改。
+    /// 写一份新的换上去，写到一半断了原件不变；创建时间、标记跟着原来的。只读的、替身、有冲突版本的不改。返回改了没有。
+    @concurrent
+    static func coordinatedRewrite(
+        of url: URL, isCurrent: @escaping @Sendable () -> Bool, _ change: @escaping @Sendable (Data) throws -> Data?
+    ) async throws -> Bool {
+        guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
+        let access = SecurityScopedFileAccess(url)
+        defer { withExtendedLifetime(access) {} }
+        // 正开着它的别的App先把没存的存好
+        return try await FileCoordination.coordinate([.writing(url, .forMerging)]) { grant in
+            let target = grant.urls[0], manager = FileManager.default
+            guard try target.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else { throw FormatSkip.link }
+            guard manager.isWritableFile(atPath: target.path) else { throw CocoaError(.fileWriteNoPermission) }
+            guard NSFileVersion.unresolvedConflictVersionsOfItem(at: target)?.isEmpty != false else { throw FormatSkip.conflict }
+            let old = try Data(contentsOf: target)
+            guard let new = try change(old), new != old else { return false }
+            guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
+            let item = UnfinishedItem(in: target.deletingLastPathComponent())
+            defer { item.discard() }
+            try new.write(to: item.url)
+            _ = try manager.replaceItemAt(target, withItemAt: item.url)
+            return true
+        }
+    }
+
     /// 协调父目录而非目标自身：跨进程同时创建只差大小写的条目也能严格互斥，拿到访问以后查重名。
     @concurrent
     private static func coordinatedCreateEntry(

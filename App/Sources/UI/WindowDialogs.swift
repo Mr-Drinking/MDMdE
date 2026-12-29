@@ -56,6 +56,8 @@ extension WindowDialog {
             return request.caseMismatchPath != nil ? "链接大小写不一致" : WorkspacePath.isFolderLink(request.rawLink) ? "找不到文件夹" : "找不到文稿"
         case .error(let alert): return alert.title
         case .turnOffICloudDrive: return "关闭iCloud云盘？"
+        case .unifyFormats: return "统一所有文稿的格式？"
+        case .restoreFormats: return "恢复统一格式前的文稿？"
         case .question(let question):
             return switch question.subject {
             case .preferencesSync(.chooseSide): "以哪一边的设置与个人收藏为准？"
@@ -114,6 +116,16 @@ extension WindowDialog {
         case .error(let alert): return alert.message
         case .turnOffICloudDrive:
             return "关闭后，已下载到此设备上的iCloud文稿将被移除。云端和其他设备上的文件不会受到影响，你仍可在“文件”App中查看，随时可以重新打开。"
+        case .unifyFormats(let request):
+            let outside = request.paths.count { $0.scope == .external }
+            return [
+                request.paths.isEmpty ? "" : "\(request.paths.count)篇文稿里的列表会改成现在的写法，显示效果不变。",
+                outside == 0 ? "" : "其中\(outside)篇在外部文件夹中。",
+                request.unchecked.isEmpty ? "" : "\(request.unchecked.count)篇尚未下载或无法读取，轮到时再检查。",
+                "每篇更改前会留下原件，可以在设置中恢复。",
+            ].joined()
+        case .restoreFormats:
+            return "留有\(model.shared.formats.originalCount)篇文稿的原件。恢复后，文稿会换回统一格式前的内容，之后又更改过的保持不变。删除原件不影响现在的文稿。"
         case .question(let question):
             return switch question.subject {
             case .preferencesSync(.chooseSide):
@@ -181,6 +193,17 @@ extension WindowDialog {
             return alert.blockingSessionID == nil ? [done] : [DialogButton("打开文稿") { model, _ in model.openBlockingDocument(of: alert) }, cancel]
         case .turnOffICloudDrive(let id):
             return [cancel, DialogButton("关闭并移除本地副本", .destructive) { model, _ in model.confirmTurnOffICloudDrive(id) }]
+        case .unifyFormats(let request):
+            let cancel = DialogButton("取消", .cancel) { model, _ in model.cancelUnify(request) }
+            let unify = DialogButton("统一格式") { model, _ in model.confirmUnify(request) }
+            // 没有换写法、自己来点的，「以后再说」和「取消」是一回事
+            guard request.previous != nil else { return [cancel, unify] }
+            return [unify, DialogButton("以后再说") { [id] model, _ in model.cancelDialog(id) }, cancel]
+        case .restoreFormats(let id): return [
+                DialogButton("恢复") { model, _ in model.confirmRestoreFormats(id) },
+                DialogButton("删除原件", .destructive) { model, _ in model.confirmDeleteOriginals(id) },
+                cancel,
+            ]
         case .question(let question): return question.buttons
         case .fileImporter, .quickLook: return []
         }

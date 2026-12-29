@@ -1292,6 +1292,55 @@ final class EditorInteractionTests: XCTestCase {
         }
     }
 
+    /// 刚开出来、还没写字的一项就按列表显示：上一行不变成标题的样子，底下的几行也不动（规则在包里测，`ListEditingTests`）。
+    func testAnUnwrittenItemLeavesItsNeighboursAlone() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        editor.loadDocumentText("- 甲乙\n    - 丙丁\n", restoreCaret: 4)
+        let before = try displayedParagraphs(in: editor).map(\.text)
+        for (key, expected) in [("\n", "- 甲乙\n- \n    - 丙丁\n"), ("\t", "- 甲乙\n    - \n    - 丙丁\n")] {
+            XCTAssertFalse(editor.textView(view, shouldChangeTextInRanges: [NSValue(range: view.primarySelectedRange)], replacementText: key))
+            XCTAssertEqual(view.text, expected)
+        }
+        let after = try displayedParagraphs(in: editor).map(\.text)
+        XCTAssertEqual(after[0], before[0], "上一行")
+        XCTAssertEqual(after[2], before[1], "底下的一行")
+    }
+
+    /// 选中几段点格式栏，每一段都变，撤销一次全部还原（规则在包里测，`FormatBarLinesTests`）。设置换了，循环到第几级、缩进多少跟着变。
+    func testFormatBarCoversEverySelectedParagraph() throws {
+        let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView
+        defer { close() }
+        func press(_ label: String) throws { try XCTUnwrap(view.inputAccessoryView?.button(label), label).performPrimaryAction() }
+        let text = "第一段\n\n第二段\n第三段\n"
+        for (label, expected) in [
+            ("粗体", "**第一段**\n\n**第二段**\n**第三段**\n"), ("行内代码", "`第一段`\n\n`第二段`\n`第三段`\n"), ("标题", "# 第一段\n\n# 第二段\n# 第三段\n"),
+            ("项目符号列表", "- 第一段\n\n- 第二段\n- 第三段\n"), ("核对清单", "- [ ] 第一段\n\n- [ ] 第二段\n- [ ] 第三段\n"), ("引用", "> 第一段\n>\n> 第二段\n> 第三段\n"),
+        ] {
+            editor.loadDocumentText(text, restoreCaret: 0)
+            view.primarySelectedRange = NSRange(location: 0, length: text.utf16.count)
+            try press(label)
+            XCTAssertEqual(view.text, expected, label)
+            view.undoManager?.undo()
+            XCTAssertEqual(view.text, text, "撤销\(label)")
+        }
+
+        var preferences = EditorPreferences()
+        (preferences.headingDepth, preferences.bulletDepth, preferences.listFormat) = (2, 3, ListFormat(bullet: .asterisk, indentation: .fourSpaces))
+        editor.updatePreferences(preferences)
+        editor.loadDocumentText("甲", restoreCaret: 1)
+        for expected in ["# 甲", "## 甲", "甲", "* 甲"] {
+            try press(expected.hasPrefix("*") ? "项目符号列表" : "标题")
+            XCTAssertEqual(view.text, expected)
+        }
+        let above = "* 甲\n    * 乙\n        * 丙\n"
+        editor.loadDocumentText(above + "丁", restoreCaret: above.utf16.count + 1)
+        for expected in ["* 丁", "    * 丁", "        * 丁", "丁"] {
+            try press("项目符号列表")
+            XCTAssertEqual(view.text, above + expected)
+        }
+    }
+
     /// 格式条上的「项目符号列表」：按一下加上，再按缩进到第二级，再按恢复成正文（作者定），插入点跟着字走。代码块里不动。
     func testBulletButtonGoesTwoLevelsDeepThenBack() throws {
         let (editor, close) = try showEditor(EditorPreferences()), view = editor.textView

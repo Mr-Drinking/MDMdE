@@ -93,11 +93,11 @@ final class FormatToggleTests: XCTestCase {
         ] { check(marker, before, after) }
     }
 
-    /// 选中整行时，行首的标记、表格的竖线不算在内；选中几行时只管头一行有字的，表格只管一格。
+    /// 选中整行时，行首的标记、表格的竖线不算在内。
     func testLeavesLineMarkersAlone() {
         for (before, after) in [
             ("«- 甲乙»", "- **«甲乙»**"), ("«1. [x] 甲乙\n»", "1. [x] **«甲乙»**\n"), ("«> - 甲乙»", "> - **«甲乙»**"), ("«## 题 ##»", "## **«题»** ##"),
-            ("甲«\n\n- 乙\n丙»", "甲\n\n- **«乙»**\n丙"), ("«甲\n===»", "**«甲»**\n==="), ("| 甲 | 乙 |\n| - | - |\n«| 丙 | 丁 |»", "| 甲 | 乙 |\n| - | - |\n| **«丙»** | 丁 |"),
+            ("甲«\n\n- 乙\n»丙", "甲\n\n- **«乙»**\n丙"), ("«甲\n===»", "**«甲»**\n==="), ("| 甲 | 乙 |\n| - | - |\n«| 丙 »| 丁 |", "| 甲 | 乙 |\n| - | - |\n| **«丙»** | 丁 |"),
             ("«[^1]: 注»", "[^1]: **«注»**"),
         ] { check(.strong, before, after) }
     }
@@ -158,25 +158,6 @@ final class FormatToggleTests: XCTestCase {
 
         let removed = FormatToggle.toggleInlineCode(in: afterAdd, selection: added.newSelection)
         XCTAssertEqual(apply(removed, to: afterAdd), original)
-    }
-
-    func testToggleBlockMutuallyExclusive() {
-        let line = "普通段落"
-        let e1 = FormatToggle.toggleBlock(.heading(2), in: line, selection: NSRange(location: 2, length: 0))
-        let s1 = apply(e1, to: line)
-        XCTAssertEqual(s1, "## 普通段落")
-        XCTAssertEqual(e1.newSelection, NSRange(location: 5, length: 0))
-
-        // 标题切引用：互斥替换而非叠成 `> ## `
-        let e2 = FormatToggle.toggleBlock(.blockquote, in: s1, selection: e1.newSelection)
-        let s2 = apply(e2, to: s1)
-        XCTAssertEqual(s2, "> 普通段落")
-        XCTAssertEqual(e2.newSelection, NSRange(location: 4, length: 0))
-
-        // 再次点击引用：去掉前缀
-        let e3 = FormatToggle.toggleBlock(.blockquote, in: s2, selection: e2.newSelection)
-        XCTAssertEqual(apply(e3, to: s2), line)
-        XCTAssertEqual(e3.newSelection, NSRange(location: 2, length: 0))
     }
 
     /// 粘贴网址、「拷贝路径」拷的。`|` 是插入点，一对 `|` 之间是选中的字，`@` 是写进去的地址。

@@ -6,6 +6,7 @@
 //   · 加粗、斜体、删除线：选区在同种样式内就去掉标记（`**` 和 `<strong>` 都认），不在就加上，精确保持选区；
 //     插之前先在内存里插一遍、重新解析，变样的不正好是选中的字就改插 HTML 标签（`AGENTS.md` 第 9 条）；
 //   · 互斥的块级前缀（标题、引用、列表）先去旧再加新；
+//   · 选中几行、几格的，每一截都管（作者定）：有一截还没有就都加上，都有了才都去掉；
 //   · 链接插入 `[]()`，已经在链接里的只挪插入点：文字、地址、链接后面，点一次走一步；
 //   · 选中文字粘贴网址自动变成 Markdown 链接；
 //   · 表格对齐后把光标放回原来的单元格。
@@ -26,40 +27,18 @@ public struct FormatEdit: Equatable, Sendable {
     }
 }
 
-/// 块级格式样式（行首前缀）。
-public enum BlockFormatStyle: Equatable, Hashable, Sendable {
-    case heading(Int)   // 1...6
-    case blockquote
-    case bulletList
-    case orderedList
-    case taskList
-
-    var prefix: String {
-        switch self {
-        case .heading(let level):
-            let clamped = min(max(1, level), 6)
-            return String(repeating: "#", count: clamped) + " "
-        case .blockquote:
-            return "> "
-        case .bulletList:
-            return "- "
-        case .orderedList:
-            return "1. "
-        case .taskList:
-            return "- [ ] "
-        }
-    }
-}
-
 public enum FormatToggle {
 
     // MARK: - 加粗、斜体、删除线
 
     /// 加粗、斜体、删除线点一次：选中的字已经是这种样式就去掉，不是就加上；没有选中的，管接下来在光标处打的字。
-    /// 坐标是全文的。选中几行时只管第一行，表格只管一格。
+    /// 坐标是全文的。选中几行、几格时每一截都管。
     /// 加不上时交回 nil：选中的是代码、公式、网址里的一截，标记插进去只会变成字。
     public static func toggleInline(_ marker: InlineMarker, selection: NSRange, in index: ParagraphIndex) -> FormatEdit? {
-        guard selection.length == 0 else { return toggle(marker, selection, in: index.structure) }
+        guard selection.length == 0 else {
+            let words = index.structure.words(in: selection)
+            return words.count > 1 ? toggleEach(marker, words, in: index.structure) : words.first.flatMap { toggle(marker, $0, in: index.structure) }
+        }
         // 假装打了一个字，选中它点一次，再把这个字拿掉
         let text = index.structure, caret = NSRange(location: min(max(0, selection.location), text.units.count), length: 0)
         var units = text.units
@@ -69,7 +48,7 @@ public enum FormatToggle {
         if emphasis(marker, around: typed, in: typing) == nil, let touching = emphasis(marker, around: caret, in: text) {
             return removing(touching, selection: caret, in: text)
         }
-        return toggle(marker, typed, in: typing).map { edit in
+        return typing.words(in: typed).first.flatMap { toggle(marker, $0, in: typing) }.map { edit in
             let typed = NSRange(location: edit.newSelection.location - edit.replaceRange.location, length: 1)
             return FormatEdit(
                 replaceRange: NSRange(location: edit.replaceRange.location, length: edit.replaceRange.length - 1),
@@ -79,8 +58,7 @@ public enum FormatToggle {
         }
     }
 
-    private static func toggle(_ marker: InlineMarker, _ selection: NSRange, in text: ParagraphIndex.Structure) -> FormatEdit? {
-        guard let words = text.words(in: selection) else { return nil }
+    private static func toggle(_ marker: InlineMarker, _ words: ParagraphIndex.Structure.Words, in text: ParagraphIndex.Structure) -> FormatEdit? {
         let selected = NSRange(words.range), block = Trial(text, words.line, words.kind)
         // 两头的标记不是字，不算选中的；选中的只有标记时，看它是哪一对的
         let seen = block.withoutMarkers(selected)
@@ -100,6 +78,70 @@ public enum FormatToggle {
             }
         }
         return nil
+    }
+
+    /// 选中好几截：还没有这种样式的都加上，一截都加不上才全部去掉。加不了的（代码、网址里的一截）不耽误别的。
+    /// 一截一截地试，每次只解析它所在的那一块：整篇选中时，逐截解析全文会卡住。
+    private static func toggleEach(_ marker: InlineMarker, _ words: [ParagraphIndex.Structure.Words], in text: ParagraphIndex.Structure) -> FormatEdit? {
+        let excerpts = text.excerpts(around: words.map(\.line)), starts = text.lines.lineStarts
+        for isAdding in [true, false] {
+            var changes: [(range: NSRange, text: String)] = [], first: Int?, last = 0, shift = 0
+            for (lines, members) in excerpts {
+                let start = starts[lines.lowerBound], end = lines.upperBound < starts.count ? starts[lines.upperBound] : text.units.count
+                var draft = ParagraphIndex.Structure(units: Array(text.units[start..<end]))
+                var ranges = members.map { NSRange(location: words[$0].range.lowerBound - start, length: words[$0].range.count) }
+                for (index, member) in members.enumerated().reversed() {
+                    let word = (range: Range(ranges[index])!, line: words[member].line - lines.lowerBound, kind: words[member].kind)
+                    guard let seen = Trial(draft, word.line, word.kind).withoutMarkers(ranges[index]), (emphasis(marker, around: seen, in: draft) == nil) == isAdding,
+                          let edit = toggle(marker, word, in: draft)
+                    else { continue }
+                    // 字前面多了（少了）几个；一对标记圈着几截的，前面几截也跟着挪
+                    let lead = edit.newSelection.location - seen.location, delta = edit.replacement.utf16.count - edit.replaceRange.length
+                    for other in 0...index where NSMaxRange(ranges[other]) > edit.replaceRange.location {
+                        let moved = (max(edit.replaceRange.location, ranges[other].location + lead), max(edit.replaceRange.location, NSMaxRange(ranges[other]) + lead))
+                        ranges[other] = NSRange(location: moved.0, length: moved.1 - moved.0)
+                    }
+                    ranges[index] = edit.newSelection
+                    for other in ranges.indices where other > index { ranges[other].location += delta }
+                    var units = draft.units
+                    units.replaceSubrange(Range(edit.replaceRange)!, with: edit.replacement.utf16)
+                    draft = ParagraphIndex.Structure(units: units)
+                }
+                let new = String(decoding: draft.units, as: UTF16.self)
+                changes.append((NSRange(location: start, length: end - start), new))
+                first = first ?? start + ranges[0].location
+                last = start + shift + NSMaxRange(ranges[ranges.count - 1])
+                shift += draft.units.count - (end - start)
+            }
+            if let first, let edit = combined(changes, selection: NSRange(location: 0, length: 0), coversLines: true, in: text.string) {
+                return FormatEdit(replaceRange: edit.replaceRange, replacement: edit.replacement, newSelection: NSRange(location: first, length: last - first))
+            }
+        }
+        return nil
+    }
+
+    /// 从前到后、互不重叠的几处改动合成一次，撤销时一起退。什么都没变交回 nil。
+    /// 选区跟着字走，落在换掉的行首里的挪到新的行首后面。`coversLines`：选中了几行，选区的头本来在行首的留在行首。
+    static func combined(_ changes: [(range: NSRange, text: String)], selection: NSRange, coversLines: Bool, in text: NSString) -> FormatEdit? {
+        let changes = changes.filter { text.substring(with: $0.range) != $0.text }
+        guard let first = changes.first, let last = changes.last else { return nil }
+        var replacement = "", end = first.range.location
+        for change in changes {
+            replacement += text.substring(with: NSRange(location: end, length: change.range.location - end)) + change.text
+            end = NSMaxRange(change.range)
+        }
+        func moved(_ offset: Int) -> Int {
+            changes.reduce(offset) { moved, change in
+                guard offset > change.range.location || offset == change.range.location && !coversLines else { return moved }
+                let length = change.text.utf16.count
+                return moved + (offset >= NSMaxRange(change.range) ? length - change.range.length : change.range.location + length - offset)
+            }
+        }
+        let start = moved(selection.location)
+        return FormatEdit(
+            replaceRange: NSRange(location: first.range.location, length: NSMaxRange(last.range) - first.range.location), replacement: replacement,
+            newSelection: NSRange(location: start, length: max(0, moved(NSMaxRange(selection)) - start))
+        )
     }
 
     /// 把 `selection` 整个包住的、挨着光标的那一层，几层都是时取最里面的。
@@ -185,7 +227,7 @@ public enum FormatToggle {
             var units = text.units
             units.insert(contentsOf: close.utf16, at: NSMaxRange(target))
             units.insert(contentsOf: open.utf16, at: target.location)
-            let document = BlockDocument(units: units)
+            let document = BlockDocument(units: units, isEditing: true)
             guard document.blocks == text.document.blocks else { return false }
             let inside = target.location - start..<NSMaxRange(target) - start
             func mark(_ tag: String) -> [Look] { [Look](repeating: .emphasisMarker, count: tag.utf16.count) }
@@ -249,7 +291,29 @@ public enum FormatToggle {
 
     // MARK: - 行内代码切换
 
-    public static func toggleInlineCode(
+    /// 「行内代码」。选中几行、几格时每一截各套各的反引号；都是代码了再点全部去掉。
+    public static func toggleInlineCode(selection: NSRange, in index: ParagraphIndex) -> FormatEdit? {
+        var text = index.structure
+        let source = text.string, words = text.words(in: selection)
+        func toggled(_ selection: NSRange) -> (edit: FormatEdit, isCode: Bool) {
+            let line = source.paragraphRange(for: NSRange(location: min(selection.location, source.length), length: 0)), start = line.location
+            let parsed = text.paragraph(line), local = NSRange(location: selection.location - start, length: min(selection.length, NSMaxRange(line) - selection.location))
+            let isCode = parsed.spans.contains { $0.kind == .codeSpan && NSIntersectionRange($0.wholeRange, local) == local }
+            let edit = toggleInlineCode(in: source.substring(with: line), selection: local, parsed: parsed)
+            return (FormatEdit(
+                replaceRange: NSRange(location: start + edit.replaceRange.location, length: edit.replaceRange.length), replacement: edit.replacement,
+                newSelection: NSRange(location: start + edit.newSelection.location, length: edit.newSelection.length)
+            ), isCode)
+        }
+        guard words.count > 1 else { return toggled(selection).edit }
+        let each = words.map { toggled(NSRange($0.range)) }, isRemoving = each.allSatisfy(\.isCode)
+        return combined(
+            each.filter { $0.isCode == isRemoving }.map { ($0.edit.replaceRange, $0.edit.replacement) },
+            selection: NSRange(words[0].range.lowerBound..<words[words.count - 1].range.upperBound), coversLines: true, in: source
+        )
+    }
+
+    static func toggleInlineCode(
         in paragraph: String,
         selection: NSRange,
         parsed: ParsedParagraph? = nil
@@ -327,130 +391,113 @@ public enum FormatToggle {
         return FormatEdit(replaceRange: wrapRange, replacement: replacement, newSelection: newSel)
     }
 
-    // MARK: - 块级前缀切换（标题 / 引用 / 列表，互斥替换）
+    // MARK: - 标题、引用
 
-    /// 标题循环：普通段落 → H1 → H2 → … → H(maxLevel) → 普通段落（默认循环至 H4）。
-    public static func cycleHeading(
-        in paragraph: String,
-        selection: NSRange,
-        maxLevel: Int = 4
-    ) -> FormatEdit {
-        let cap = min(max(1, maxLevel), 6)
-        if let existing = detectLeadingBlockPrefix(in: paragraph),
-           case .heading(let level) = existing.style
-        {
-            if level < cap {
-                return toggleBlock(.heading(level + 1), in: paragraph, selection: selection)
-            } else {
-                // 已达到最高循环层级：去掉标题前缀回到普通段落
-                return toggleBlock(.heading(level), in: paragraph, selection: selection)
-            }
+    /// 行首的标记是哪一种。
+    private enum LinePrefix: Equatable { case heading(Int), quote, list }
+
+    /// 「标题」：正文 → H1 → H2 → … → H(maxLevel) → 正文。引用、列表的标记先去掉。
+    /// 选中几行时照头一行走到哪一步，几行都改成一样的；空行、代码、表格不算。
+    public static func cycleHeading(selection: NSRange, in index: ParagraphIndex, maxLevel: Int = 4) -> FormatEdit? {
+        let text = index.structure, source = text.string, all = text.lines(in: selection)
+        let lines = all.count > 1 ? all.filter { text.isPlain(at: text.lines.lineStarts[$0]) } : Array(all)
+        guard let first = lines.first else { return nil }
+        var mark = "# "
+        if case .heading(let level)? = prefix(of: first, in: text, source)?.kind {
+            mark = level < min(max(1, maxLevel), 6) ? String(repeating: "#", count: level + 1) + " " : ""
         }
-        return toggleBlock(.heading(1), in: paragraph, selection: selection)
+        return combined(lines.compactMap { line in
+            let old = prefix(of: line, in: text, source)
+            if mark.isEmpty, case .heading? = old?.kind {} else if mark.isEmpty { return nil }
+            return (old?.range ?? NSRange(location: text.lines.lineStarts[line], length: 0), mark)
+        }, selection: selection, coversLines: all.count > 1, in: source)
     }
 
-    public static func toggleBlock(
-        _ style: BlockFormatStyle,
-        in paragraph: String,
-        selection: NSRange
-    ) -> FormatEdit {
-        let ns = paragraph as NSString
-        let clampedLoc = min(max(0, selection.location), ns.length)
-        let clampedLen = min(max(0, selection.length), ns.length - clampedLoc)
-        let safeSel = NSRange(location: clampedLoc, length: clampedLen)
-
-        let existing = detectLeadingBlockPrefix(in: paragraph)
-        let targetPrefix = style.prefix
-
-        let replaceRange: NSRange
-        let replacement: String
-
-        if let existing {
-            if existing.style == style {
-                // 再次点击同种块样式：移除前缀
-                replaceRange = existing.range
-                replacement = ""
-            } else {
-                // 互斥替换（如把引用换成标题，或二级标题换成三级标题）
-                replaceRange = existing.range
-                replacement = targetPrefix
-            }
-        } else {
-            replaceRange = NSRange(location: 0, length: 0)
-            replacement = targetPrefix
+    /// 「引用」。只有一行时标题、列表的标记换成 `> `，再点去掉。
+    /// 选中几行时整块包起来，里面的标题、列表、代码都留着，中间的空行也接上，不断成几截；都是引用了再点去掉一层。
+    public static func toggleQuote(selection: NSRange, in index: ParagraphIndex) -> FormatEdit? {
+        let text = index.structure, source = text.string, starts = text.lines.lineStarts, document = text.document
+        var lines = Array(text.lines(in: selection))
+        let layout = ListLayout(document, units: text.units)
+        /// 最外层的 `>` 连同后面的空格。只有 `>` 的一行整行都算
+        func quote(_ line: Int) -> NSRange? {
+            guard let mark = document.markers(on: line).first, mark.kind == .quote else { return nil }
+            let end = document.lineEnd(line, text.units.count), hasGap = mark.end < end && [0x20, 0x09].contains(text.units[mark.end])
+            return NSRange((mark.end == end ? starts[line] : mark.start)..<mark.end + (hasGap ? 1 : 0))
         }
-
-        let repLen = (replacement as NSString).length
-        let delta = repLen - replaceRange.length
-        let prefixEnd = NSMaxRange(replaceRange)
-        let newLoc: Int
-        let newLen: Int
-        if safeSel.location >= prefixEnd {
-            newLoc = max(0, safeSel.location + delta)
-            newLen = safeSel.length
-        } else {
-            let selEnd = NSMaxRange(safeSel)
-            newLoc = repLen
-            newLen = max(0, selEnd - prefixEnd)
+        guard lines.count > 1 else {
+            if let quote = quote(lines[0]) { return combined([(quote, "")], selection: selection, coversLines: false, in: source) }
+            let place = prefix(of: lines[0], in: text, source)?.range ?? NSRange(location: layout.contentStart(on: lines[0], in: layout.items(reaching: lines[0])), length: 0)
+            return combined([(place, "> ")], selection: selection, coversLines: false, in: source)
         }
-        let newSel = NSRange(location: newLoc, length: newLen)
-        return FormatEdit(replaceRange: replaceRange, replacement: replacement, newSelection: newSel)
+        while let line = lines.last, document.isBlankLine(line) { lines.removeLast() }
+        while let line = lines.first, document.isBlankLine(line) { lines.removeFirst() }
+        guard let first = lines.first, let last = lines.last else { return nil }
+        let quotes = lines.map(quote)
+        if zip(lines, quotes).allSatisfy({ $1 != nil || document.isBlankLine($0) }) {
+            return combined(quotes.compactMap { $0.map { ($0, "") } }, selection: selection, coversLines: true, in: source)
+        }
+        // 只选中半截的代码、表格包进去就坏了，不动；YAML 头也不动。空行夹在引用中间的才接上
+        let fits = lines.map { line in text.block(on: line).map { $0.kind != .frontMatter && ($0.kind == .paragraph || $0.start >= first && $0.end <= last + 1) } ?? !document.isBlankLine(line) }
+        let whole = lines.indices.map { index in
+            guard document.isBlankLine(lines[index]) else { return fits[index] }
+            func isQuoted(_ others: some Sequence<Int>) -> Bool { others.first { !document.isBlankLine(lines[$0]) }.map { fits[$0] } == true }
+            return isQuoted(lines.indices[..<index].reversed()) && isQuoted(lines.indices[(index + 1)...])
+        }
+        // 在列表项里面的，`>` 写在它的正文底下
+        let outers = layout.items(reaching: first)
+        let inset = lines.filter { !document.isBlankLine($0) }.map { layout.contentStart(on: $0, in: outers) - starts[$0] }.min() ?? 0
+        return combined(zip(lines, zip(quotes, whole)).compactMap { line, state in
+            guard state.0 == nil, state.1 else { return nil }
+            return document.isBlankLine(line) ? (NSRange(location: starts[line], length: 0), String(repeating: " ", count: inset) + ">") : (NSRange(location: starts[line] + inset, length: 0), "> ")
+        }, selection: selection, coversLines: true, in: source)
     }
 
-    private static func detectLeadingBlockPrefix(in paragraph: String) -> (style: BlockFormatStyle, range: NSRange)? {
-        let ns = paragraph as NSString
-        var idx = 0
-        while idx < ns.length && ns.character(at: idx) == 0x20 && idx < 3 { idx += 1 }
-        guard idx < ns.length else { return nil }
-        let rest = ns.substring(from: idx)
+    /// 这一行行首的标记，连同前后的空白、列表的方框。
+    private static func prefix(of line: Int, in text: ParagraphIndex.Structure, _ source: NSString) -> (kind: LinePrefix, range: NSRange)? {
+        let start = text.lines.lineStarts[line], end = text.document.lineEnd(line, text.units.count)
+        if let found = leadingPrefix(in: source.substring(with: NSRange(location: start, length: end - start))) {
+            return (found.kind, NSRange(location: start, length: found.length))
+        }
+        // 缩进得深的列表项
+        guard let mark = text.document.markers(on: line).last, mark.kind == .list else { return nil }
+        let box = ParagraphIndex.Structure.checkbox(in: text.units, from: min(mark.content, end), to: end)
+        return (.list, NSRange(location: start, length: min(end, box.map { $0.end + 1 } ?? mark.content) - start))
+    }
 
-        // 标题 `# `..`###### `（允许多个空格或仅 `#`；按标量检查换行，避开 Swift Character 把 `\r\n` 合并）
-        if rest.hasPrefix("#") {
-            let count = rest.prefix(while: { $0 == "#" }).count
-            let afterHashes = rest.dropFirst(count)
-            let nextScalar = afterHashes.unicodeScalars.first
-            if (1...6).contains(count),
-               (nextScalar == nil || nextScalar == " " || nextScalar == "\t" || nextScalar == "\n" || nextScalar == "\r")
-            {
-                let wsCount = afterHashes.prefix(while: { $0 == " " || $0 == "\t" }).count
-                return (.heading(count), NSRange(location: 0, length: idx + count + wsCount))
-            }
+    /// 去掉行首的标题、引用、列表标记，要去掉几个字。`line` 不含换行。
+    static func prefixEnd(ofLine line: String) -> Int { leadingPrefix(in: line)?.length ?? 0 }
+
+    private static func leadingPrefix(in line: String) -> (kind: LinePrefix, length: Int)? {
+        let units = Array(line.utf16)
+        func unit(_ index: Int) -> UInt16? { index < units.count ? units[index] : nil }
+        func isBlank(_ index: Int) -> Bool { unit(index) == 0x20 || unit(index) == 0x09 }
+        var start = 0
+        while start < 3, unit(start) == 0x20 { start += 1 }
+        guard let first = unit(start) else { return nil }
+        var end = start
+        switch first {
+        case 0x23: // #
+            while unit(end) == 0x23 { end += 1 }
+            let level = end - start
+            guard level <= 6, end == units.count || isBlank(end) else { return nil }
+            while isBlank(end) { end += 1 }
+            return (.heading(level), end)
+        case 0x3E: // >
+            return (.quote, isBlank(start + 1) ? start + 2 : start + 1)
+        case 0x2D, 0x2A, 0x2B: // - * +
+            end += 1
+        case 0x30...0x39:
+            while end - start < 9, let digit = unit(end), (0x30...0x39).contains(digit) { end += 1 }
+            guard unit(end) == 0x2E || unit(end) == 0x29 else { return nil }
+            end += 1
+        default:
+            return nil
         }
-        // 引用 `> `
-        if rest.hasPrefix("> ") || rest.hasPrefix(">\t") {
-            return (.blockquote, NSRange(location: 0, length: idx + 2))
-        }
-        if rest.hasPrefix(">") {
-            return (.blockquote, NSRange(location: 0, length: idx + 1))
-        }
-        // 任务列表 `- [ ] ` / `* [ ] ` / `+ [ ] `
-        for bullet in ["-", "*", "+"] {
-            for box in ["[ ]", "[x]", "[X]"] {
-                let prefixSpace = "\(bullet) \(box) "
-                let prefixTab = "\(bullet) \(box)\t"
-                if rest.hasPrefix(prefixSpace) {
-                    return (.taskList, NSRange(location: 0, length: idx + (prefixSpace as NSString).length))
-                }
-                if rest.hasPrefix(prefixTab) {
-                    return (.taskList, NSRange(location: 0, length: idx + (prefixTab as NSString).length))
-                }
-            }
-        }
-        // 无序列表 `- ` / `* ` / `+ `
-        if rest.hasPrefix("- ") || rest.hasPrefix("* ") || rest.hasPrefix("+ ")
-            || rest.hasPrefix("-\t") || rest.hasPrefix("*\t") || rest.hasPrefix("+\t")
-        {
-            return (.bulletList, NSRange(location: 0, length: idx + 2))
-        }
-        // 有序列表 `1. ` / `1) `
-        let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
-        if !digits.isEmpty, digits.count <= 9 {
-            let after = rest.dropFirst(digits.count)
-            if after.hasPrefix(". ") || after.hasPrefix(") ") || after.hasPrefix(".\t") || after.hasPrefix(")\t") {
-                return (.orderedList, NSRange(location: 0, length: idx + digits.count + 2))
-            }
-        }
-        return nil
+        guard isBlank(end) else { return nil }
+        end += 1
+        if let box = ParagraphIndex.Structure.checkbox(in: units, from: end, to: units.count), box.end < units.count { end = box.end + 1 }
+        return (.list, end)
     }
 
     // MARK: - 链接模板与粘贴网址自动变成 Markdown 链接

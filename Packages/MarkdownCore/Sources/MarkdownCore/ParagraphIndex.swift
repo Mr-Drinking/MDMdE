@@ -187,7 +187,7 @@ extension ParagraphIndex {
         private var scannedUnits = 0
 
         init(units: [UInt16]) {
-            let document = BlockDocument(units: units)
+            let document = BlockDocument(units: units, isEditing: true)
             self.units = units
             self.document = document
             lines = LineIndex(lineStarts: document.lineStarts)
@@ -491,11 +491,53 @@ extension ParagraphIndex.Structure {
 // MARK: 格式栏要改的是哪些字
 
 extension ParagraphIndex.Structure {
-    /// 选中的里面真正是字的那一截，和它在哪一行、是哪种块。两头的空白，行首的 `>`、`-`、`#`、`[ ]`，表格的竖线都不算。
-    /// 只管头一个有字的行，表格只管头一格。没有字，或者是代码、提示块的标题，交回 nil。
-    func words(in selection: NSRange) -> (range: Range<Int>, line: Int, kind: Block.Kind)? {
+    /// 选中的一截字，和它在哪一行、是哪种块。
+    typealias Words = (range: Range<Int>, line: Int, kind: Block.Kind)
+
+    /// 全文。
+    var string: NSString { String(decoding: units, as: UTF16.self) as NSString }
+
+    /// 选中的是哪几行。末尾只带上了换行的，下一行不算。
+    func lines(in selection: NSRange) -> ClosedRange<Int> {
+        let first = lines.zeroBasedLine(atUTF16Offset: selection.location)
+        return first...max(first, lines.zeroBasedLine(atUTF16Offset: NSMaxRange(selection) - 1))
+    }
+
+    /// 这一行的字在哪一块里，空行没有。
+    func block(on line: Int) -> Block? { leaves[line] >= 0 ? document.blocks[leaves[line]] : nil }
+
+    /// 这几行（从前到后）各在最外层的哪一块里，按块分好。列表一项算一块：单拿出来解析，切出来的块还是一样。
+    /// 太长的一段本来就只看前后几行，几十行算一块。
+    func excerpts(around lines: [Int]) -> [(lines: Range<Int>, members: [Int])] {
+        let tops = document.blocks.filter { $0.level == 0 && !$0.kind.isList || $0.level == 1 && $0.kind == .listItem }.flatMap { block in
+            guard block.kind == .paragraph, Self.isLong(block, in: document) else { return [block.start..<block.end] }
+            return stride(from: block.start, to: block.end, by: 4 * Self.reach).map { $0..<min(block.end, $0 + 4 * Self.reach) }
+        }
+        var found: [(lines: Range<Int>, members: [Int])] = [], next = 0
+        for (index, line) in lines.enumerated() {
+            while next < tops.count, tops[next].upperBound <= line { next += 1 }
+            guard next < tops.count, tops[next].contains(line) else { continue }
+            if found.last?.lines == tops[next] { found[found.count - 1].members.append(index) } else { found.append((tops[next], [index])) }
+        }
+        return found
+    }
+
+    /// `offset` 所在的那一行是段落、`#` 标题，或者只写了标记的列表项、引用：换得了行首的标记。代码、表格、分隔线这些换不了。
+    func isPlain(at offset: Int) -> Bool {
+        let line = lines.zeroBasedLine(atUTF16Offset: offset)
+        guard leaves[line] >= 0 else { return !document.markers(on: line).isEmpty }
+        switch document.blocks[leaves[line]].kind {
+        case .paragraph, .heading: return true
+        default: return false
+        }
+    }
+
+    /// 选中的里面真正是字的那几截，一行一截，表格一格一截。两头的空白，行首的 `>`、`-`、`#`、`[ ]`，表格的竖线都不算，
+    /// 代码、提示块的标题也不算。
+    func words(in selection: NSRange) -> [Words] {
         let start = min(max(0, selection.location), units.count), end = min(max(start, NSMaxRange(selection)), units.count)
-        guard start < end else { return nil }
+        guard start < end else { return [] }
+        var found: [Words] = []
         for line in lines.zeroBasedLine(atUTF16Offset: start)...lines.zeroBasedLine(atUTF16Offset: end - 1) where leaves[line] >= 0 {
             let block = document.blocks[leaves[line]], own = block.pieces.lowerBound + line - block.start
             let pieces: ArraySlice<Piece> = switch block.kind {
@@ -510,10 +552,10 @@ extension ParagraphIndex.Structure {
                 var lower = max(start, piece.start, lineStart + (frame.listContentStartUTF16 ?? 0)), upper = min(end, piece.end)
                 while lower < upper, isBlank(lower) { lower += 1 }
                 while lower < upper, isBlank(upper - 1) { upper -= 1 }
-                if lower < upper { return (lower..<upper, line, block.kind) }
+                if lower < upper { found.append((lower..<upper, line, block.kind)) }
             }
         }
-        return nil
+        return found
     }
 
     private func isBlank(_ offset: Int) -> Bool { Unicode.Scalar(units[offset])?.properties.isWhitespace == true }

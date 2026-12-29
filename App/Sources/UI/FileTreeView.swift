@@ -461,6 +461,7 @@ private extension FileActivity.Kind {
         case .move: "正在移动"
         case .delete: "正在删除"
         case .remove: "正在移除"
+        case .unify: "正在统一格式"
         }
     }
 
@@ -474,6 +475,7 @@ private extension FileActivity.Kind {
         case .move: "取消移动"
         case .delete: "取消删除"
         case .remove: "取消移除"
+        case .unify: "停止统一格式"
         }
     }
 }

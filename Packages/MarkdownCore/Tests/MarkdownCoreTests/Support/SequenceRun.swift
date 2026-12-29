@@ -31,6 +31,7 @@ final class SequenceRun {
         case "BLOCKS": (2000, 20_000)
         case "EMPHASIS": (1000, 10_000)
         case "FORMAT": (1200, 3000)
+        case "LIST_FORMAT": (1000, 10_000)
         case "RESTYLE": (100, 600)
         case "SCAN": (20, 100)
         case "SYNC", "FOLDER_INTERLEAVING", "FOLDER_RELOCATION", "EXTERNAL_MOVE",

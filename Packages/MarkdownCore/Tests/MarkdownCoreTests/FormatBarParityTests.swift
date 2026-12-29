@@ -118,6 +118,77 @@ final class FormatBarParityTests: XCTestCase {
         if tries.count >= 1000 { for kind in ["标记", "标签", "去掉", "不动"] { XCTAssertGreaterThan(kinds[kind, default: 0] * 500, tries.count, kind) } }
     }
 
+    // MARK: 选中几行
+
+    /// 每个字带着哪些样式，和别的块、链接。
+    private struct Shown: Decodable, Equatable { let blocks: [String], letters: [String: Int] }
+
+    private static let shown = #"""
+    (texts) => JSON.stringify(texts.map((source) => {
+      const styles = { strong: 1, b: 1, em: 2, i: 2, del: 4, s: 4, strike: 4 }, blocks = [], letters = {};
+      for (const token of MDLinks.md.parse(source, {})) {
+        if (token.type !== 'inline') { blocks.push(`${token.type} ${token.tag} ${token.content}`); continue; }
+        const open = { 1: 0, 2: 0, 4: 0 };
+        for (const child of token.children) {
+          const tag = /^(?:strong|em|s)_/.test(child.type) ? child.tag : child.type === 'html_inline' && /^<\/?([a-z]+)>$/.exec(child.content)?.[1];
+          if (styles[tag]) open[styles[tag]] = Math.max(0, open[styles[tag]] + (child.nesting < 0 || child.content.startsWith('</') ? -1 : 1));
+          else if (child.type.startsWith('link')) blocks.push(`${child.type} ${child.attrGet('href')}`);
+          else for (const word of child.content) if (word > '\x7F') letters[word] = (open[1] && 1) + (open[2] && 2) + (open[4] && 4);
+        }
+      }
+      return { blocks, letters };
+    }))
+    """#
+
+    /// 随机选中几行点一次。没选中的字、别的块和原来一样；选中的每一截，加得上的都加上了，一截都加不上才全部去掉。
+    /// 重放一次：MDMDE_FORMAT_LINES_SEED=种子；改次数：MDMDE_FORMAT_LINES_SEQUENCES=n。
+    func testRandomLines() throws {
+        struct Try { let seed: UInt64, press: Press, after: String, selection: NSRange }
+        let tries: [Try] = SequenceRun.seeds("FORMAT_LINES").compactMap { seed in
+            var random = SeededGenerator(seed: seed)
+            let isTidy = seed % 4 > 0, made = Self.press(using: &random, isTidy: isTidy).0, units = Array(made.text.utf16)
+            // 多半不切在标记中间
+            let places = (0...units.count).filter { place in !isTidy || !units[max(0, place - 1)..<min(units.count, place + 1)].contains { "*~`\\_<>[]()".utf16.contains($0) } }
+            let ends = [places.randomElement(using: &random) ?? 0, places.randomElement(using: &random) ?? 0, 0, units.count].shuffled(using: &random)
+            let press = Press(text: made.text, selected: NSRange(min(ends[0], ends[1])..<max(ends[0], ends[1])), marker: made.marker)
+            guard ParagraphIndex(text: press.text).structure.words(in: press.selected).count > 1 else { return nil }
+            return FormatBar.press(press.marker, on: press.text, selecting: press.selected).map { Try(seed: seed, press: press, after: $0.text, selection: $0.selection) }
+        }
+        XCTAssertGreaterThan(tries.count * 3, SequenceRun.seeds("FORMAT_LINES").count)
+        let shown: [[Shown]] = try PreviewParser.run("(pairs) => JSON.stringify(pairs.map((pair) => JSON.parse((\(Self.shown))(pair))))", tries.map { [$0.press.text, $0.after] })
+        var wrong: [String] = [], added = 0
+        for (one, pair) in zip(tries, shown) {
+            let source = one.press.text as NSString, bit = switch one.press.marker { case .strong: 1; case .emphasis: 2; case .strikethrough: 4 }
+            let words = ParagraphIndex(text: one.press.text).structure.words(in: one.press.selected)
+            // 切在一串标记中间的，说不准该怎样
+            let isLoose = words.contains { word in
+                [word.range.lowerBound - 1, word.range.lowerBound, word.range.upperBound - 1, word.range.upperBound].contains { source.length > $0 && $0 >= 0 && "*~`\\_<>".utf16.contains(source.character(at: $0)) }
+            } || words.contains { word in
+                let text = source.substring(with: NSRange(word.range))
+                return ["**", "*", "~", "`", "<"].contains { text.components(separatedBy: $0).count % 2 == 0 }
+            }
+            let chosen = Set(words.flatMap { source.substring(with: NSRange($0.range)) }.map(String.init))
+            var problems: [String] = []
+            if pair[0].blocks != pair[1].blocks { problems.append("块、链接变了") }
+            let now = ParagraphIndex(text: one.after).structure.words(in: one.selection)
+            if now.count != words.count { problems.append("选中的截数变了") }
+            if !isLoose {
+                for (letter, style) in pair[0].letters where !chosen.contains(letter) && pair[1].letters[letter] != style { problems.append("没选中的「\(letter)」变了") }
+                let isAdding = one.after.utf16.count > one.press.text.utf16.count
+                added += isAdding ? 1 : 0
+                for (letter, style) in pair[0].letters where chosen.contains(letter) && pair[1].letters[letter] != (isAdding ? style | bit : style & ~bit) {
+                    // 单独选中这一截也加不上的，不算漏
+                    let alone = now.first { (one.after as NSString).substring(with: NSRange($0.range)).contains(letter) }
+                    if !isAdding || alone.map({ FormatBar.press(one.press.marker, on: one.after, selecting: NSRange($0.range)) != nil }) != false { problems.append("选中的「\(letter)」不对") }
+                }
+                if isAdding, chosen.allSatisfy({ (pair[0].letters[$0] ?? 0) & bit == 0 }), FormatBar.press(one.press.marker, on: one.after, selecting: one.selection)?.text != one.press.text { problems.append("再点一次没有还原") }
+            }
+            if !problems.isEmpty { wrong.append("种子 \(one.seed) \(one.press.marker.rawValue) \(FormatBar.write(one.press.text, one.press.selected).debugDescription)\n  \(FormatBar.write(one.after, one.selection).debugDescription)\n  \(problems.sorted().prefix(4).joined(separator: "，"))") }
+        }
+        XCTAssertEqual(wrong.count, 0, "\(tries.count)次里有\(wrong.count)次不对：\n" + wrong.sorted { $0.count < $1.count }.prefix(8).joined(separator: "\n"))
+        XCTAssertGreaterThan(added * 4, tries.count)
+    }
+
     /// 点一次，和点完的样子。没有选中的，前后都算上接下来打的那个「字」。
     private struct Try {
         let seed: UInt64, press: Press
@@ -198,14 +269,14 @@ final class FormatBarParityTests: XCTestCase {
         }
     }
 
-    /// 拼一篇，挑一截选中。`words` 是选中的那一行里（表格是那一格里）行首标记后面的字。
-    private static func press(using random: inout SeededGenerator) -> (Press, words: NSRange) {
+    /// 拼一篇，挑一截选中。`words` 是选中的那一行里（表格是那一格里）行首标记后面的字。`isTidy` 的没有落单的标记。
+    private static func press(using random: inout SeededGenerator, isTidy: Bool = false) -> (Press, words: NSRange) {
         // 不是 ASCII 的字每个只用一次
         var letters = (0x4E00..<0x4E90).compactMap(Unicode.Scalar.init).map(String.init)[...]
         var marks = "“”‘’「」『』《》，。；：？！、（）【】…—¥￥℃→±×€£°™★".map(String.init).shuffled(using: &random)[...]
         func piece() -> String {
             let letter = letters.popFirst() ?? "a", mark = marks.popFirst() ?? "."
-            switch Int.random(in: 0..<30, using: &random) {
+            switch isTidy ? [0, 0, 0, 8, 8, 11, 11, 23, 24, 24, 25, 26, 27, 29].randomElement(using: &random)! : Int.random(in: 0..<30, using: &random) {
             case 0..<8: return letter
             case 8..<11: return letter + (letters.popFirst() ?? "a")
             case 11..<14: return mark
@@ -261,7 +332,7 @@ final class FormatBarParityTests: XCTestCase {
                 press = NSRange(location: min(from, to), length: abs(to - from))
             }
         }
-        if text.contains("~~~") { return Self.press(using: &random) }
+        if text.contains("~~~") { return Self.press(using: &random, isTidy: isTidy) }
         return (Press(text: text, selected: press, marker: InlineMarker.allCases.randomElement(using: &random)!), words)
     }
 }

@@ -13,6 +13,7 @@
 | [encoding.md](encoding.md) | 不是UTF-8的原件怎么认、怎么选编码、怎么转成UTF-8 |
 | [dialogs-and-notices.md](dialogs-and-notices.md) | 提示框、文件选择器、快速查看怎么排队、目标变了怎么办，后台出的错用横幅 |
 | [file-operations.md](file-operations.md) | 删除、移动、拷贝、同名替换、被文稿挡下、文件名规则、附件与图片粘贴、剪贴板 |
+| [unify-format.md](unify-format.md) | 「统一格式」：把已有的列表改成设置里的写法，改以前怎么留原件、怎么恢复 |
 | [icloud-and-sync.md](icloud-and-sync.md) | 专属iCloud容器、开关、「斟酌笔记」、与Git互斥、设置与收藏同步、收藏的显示 |
 | [index-and-mounts.md](index-and-mounts.md) | 文件索引怎么分份扫描、什么时候换上，启动时各份数据怎么等、什么时候才能清理记录，外部文件夹的挂载表 |
 | [data-safety.md](data-safety.md) | 读写用户数据的六条总则，失败情况表、故障注入和随机序列怎么写 |

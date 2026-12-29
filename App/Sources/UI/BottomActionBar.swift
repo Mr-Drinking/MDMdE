@@ -339,6 +339,11 @@ struct MoreMenuButton: View {
                             model.toggleLineNumbers()
                         }
                     }
+                    if model.canUnifyCurrentDocument {
+                        Button("统一格式", systemImage: "paintbrush") {
+                            model.unifyCurrentDocument()
+                        }
+                    }
                 }
 
                 Section {

@@ -176,6 +176,7 @@ final class R1AuditTests: XCTestCase {
             (.imagePasteFormatRaw, ImagePasteFormat.allCases.map(\.rawValue)),
             (.defaultCreateLocationRaw, DefaultCreateLocation.allCases.map(\.rawValue)),
             (.copyPathStyleRaw, CopyPathStyle.allCases.map(\.rawValue)),
+            (.listBulletRaw, ListFormat.Bullet.allCases.map(\.rawValue)), (.listIndentationRaw, ListFormat.Indentation.allCases.map(\.rawValue)),
         ]
         for (field, values) in options {
             for value in values {
@@ -203,6 +204,28 @@ final class R1AuditTests: XCTestCase {
         XCTAssertEqual(d.cloud.boolStorage[SyncedPreferenceField.opensInPreview.kvsKey(for: .phone)], true)
         XCTAssertEqual(d.cloud.boolStorage[SyncedPreferenceField.showsLineNumbers.kvsKey(for: .phone)], false)
         XCTAssertEqual(d.launch().editorPreferences.defaultOpening, .preview)
+    }
+
+    /// 列表的写法、格式栏循环到几级也是后来加的，同上。选了以后重开还在，也同步出去。
+    func testEditorPreferencesSavedBeforeListFormatsStillLoad() throws {
+        let d = try Device(test: self)
+        d.enable()
+        let s = d.launch(), key = "mdmde_editorPrefs_v1"
+        s.editorPreferences.fontSizeOffset = 3
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(d.defaults.data(forKey: key))) as? [String: Any])
+        for name in ["listBullet", "listIndentation", "headingDepth", "bulletDepth"] { XCTAssertNotNil(saved.removeValue(forKey: name), name) }
+        d.defaults.set(try JSONSerialization.data(withJSONObject: saved), forKey: key)
+
+        let next = d.launch()
+        XCTAssertEqual(next.editorPreferences, EditorPreferences(fontSizeOffset: 3))
+        XCTAssertNil(d.defaults.array(forKey: "mdmde_unreadableEditorPrefs_v1"), "不能当成读不出")
+        next.editorPreferences.listFormat = ListFormat(bullet: .asterisk, indentation: .fourSpaces)
+        next.editorPreferences.headingDepth = 6
+        next.editorPreferences.bulletDepth = 3
+        XCTAssertEqual(d.cloud.stringStorage[SyncedPreferenceField.listBulletRaw.kvsKey(for: .phone)], "*")
+        XCTAssertEqual(d.cloud.stringStorage[SyncedPreferenceField.listIndentationRaw.kvsKey(for: .phone)], "fourSpaces")
+        XCTAssertEqual(d.cloud.doubleStorage[SyncedPreferenceField.headingDepth.kvsKey(for: .phone)], 6)
+        XCTAssertEqual(d.launch().editorPreferences, next.editorPreferences)
     }
 
     func testFileRowObservesMembership() throws {

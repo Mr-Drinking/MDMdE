@@ -144,7 +144,7 @@ final class AuditRegressionTests: XCTestCase {
         var text = "标题正文"
         var sel = NSRange(location: 0, length: 0)
         for expected in ["# 标题正文", "## 标题正文", "### 标题正文", "#### 标题正文", "标题正文"] {
-            let edit = FormatToggle.cycleHeading(in: text, selection: sel, maxLevel: 4)
+            guard let edit = FormatToggle.cycleHeading(selection: sel, in: ParagraphIndex(text: text), maxLevel: 4) else { return XCTFail(expected) }
             text = (text as NSString).replacingCharacters(in: edit.replaceRange, with: edit.replacement)
             sel = edit.newSelection
             XCTAssertEqual(text, expected)
@@ -377,8 +377,8 @@ final class AuditRegressionTests: XCTestCase {
         XCTAssertEqual(codeEdit.replacement, "`c`")
 
         // CRLF `#\r\n` 按标量识别为一级标题，不再叠加第二个 `#`
-        let crlfHeading = FormatToggle.toggleBlock(.heading(1), in: "#\r\n", selection: NSRange(location: 1, length: 0))
-        XCTAssertEqual(crlfHeading.replacement, "")
+        let crlfHeading = FormatToggle.cycleHeading(selection: NSRange(location: 1, length: 0), in: ParagraphIndex(text: "#\r\n"), maxLevel: 1)
+        XCTAssertEqual(crlfHeading?.replacement, "")
 
         // 表格文末换行后的新空行不在表格内
         XCTAssertFalse(FormatToggle.isCursorInsideTable(in: "| a | b |\n| - | - |\n| 1 | 2 |\n", caretOffset: 30))

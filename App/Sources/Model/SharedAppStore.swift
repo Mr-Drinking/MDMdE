@@ -19,6 +19,9 @@ final class SharedAppStore {
     let fileChanges = FileChangeChannel()
     /// 还没做完的文件操作，各窗口的文件列表共用。
     let fileActivities = FileActivities()
+    /// 「统一所有文稿的格式」。
+    @ObservationIgnored private(set) lazy var formats = FormatUnifier(shared: self, originals: KeptOriginals(directory: originalsDirectory))
+    @ObservationIgnored private let originalsDirectory: URL
     @ObservationIgnored private var fileChangeSubscription: UUID?
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored let iCloudSync: ICloudSyncService?
@@ -349,6 +352,8 @@ final class SharedAppStore {
         )
         self.store = resolvedStore
         let folder = backupDirectory ?? (isDefaultProductionSetup ? URL.applicationSupportDirectory.appending(path: "Backups") : nil)
+        originalsDirectory = isDefaultProductionSetup ? URL.applicationSupportDirectory.appending(path: "Originals")
+            : (folder ?? URL.temporaryDirectory.appending(path: UUID().uuidString)).appendingPathExtension("originals")
         self.sessions = DocumentSessionPool(
             store: resolvedStore,
             backups: folder.map { SessionBackups(storage: BackupDirectory($0)) },
@@ -1089,7 +1094,10 @@ final class SharedAppStore {
             imagePasteFormatRaw: imagePasteFormat.rawValue,
             defaultCreateLocationRaw: defaultCreateLocation.rawValue,
             copyPathStyleRaw: copyPathStyle.rawValue,
-            opensInPreview: editorPreferences.opensInPreview
+            opensInPreview: editorPreferences.opensInPreview,
+            listFormat: editorPreferences.listFormat,
+            headingDepth: Double(editorPreferences.headingDepth),
+            bulletDepth: Double(editorPreferences.bulletDepth)
         )
     }
 
@@ -1102,7 +1110,10 @@ final class SharedAppStore {
                 maxLineWidth: payload.maxLineWidth,
                 usesOLEDBlack: payload.usesOLEDBlack,
                 theme: AppTheme(rawValue: payload.themeRaw) ?? .system,
-                opensInPreview: payload.opensInPreview
+                opensInPreview: payload.opensInPreview,
+                listFormat: payload.listFormat,
+                headingDepth: Int(payload.headingDepth),
+                bulletDepth: Int(payload.bulletDepth)
             )
             if editorPreferences != nextEditor { editorPreferences = nextEditor }
 
@@ -1601,8 +1612,12 @@ private struct EditorPreferencesCodable: Codable {
     var maxLineWidth: Double
     var usesOLEDBlack: Bool
     var theme: AppTheme
-    /// 0.6.0 才加的。这一份只在改设置时重写，写成必有的，那以后没改过设置的整份都读不出来
+    /// 往下是后来才加的。这一份只在改设置时重写，写成必有的，那以后没改过设置的整份都读不出来
     var opensInPreview: Bool?
+    var listBullet: String?
+    var listIndentation: String?
+    var headingDepth: Int?
+    var bulletDepth: Int?
 
     init(from prefs: EditorPreferences) {
         self.showsLineNumbers = prefs.showsLineNumbers
@@ -1611,6 +1626,10 @@ private struct EditorPreferencesCodable: Codable {
         self.usesOLEDBlack = prefs.usesOLEDBlack
         self.theme = prefs.theme
         self.opensInPreview = prefs.opensInPreview
+        self.listBullet = prefs.listFormat.bullet.rawValue
+        self.listIndentation = prefs.listFormat.indentation.rawValue
+        self.headingDepth = prefs.headingDepth
+        self.bulletDepth = prefs.bulletDepth
     }
 
     func toPreferences() -> EditorPreferences {
@@ -1620,7 +1639,12 @@ private struct EditorPreferencesCodable: Codable {
             maxLineWidth: maxLineWidth,
             usesOLEDBlack: usesOLEDBlack,
             theme: theme,
-            opensInPreview: opensInPreview ?? false
+            opensInPreview: opensInPreview ?? false,
+            listFormat: ListFormat(
+                bullet: listBullet.flatMap(ListFormat.Bullet.init) ?? .dash, indentation: listIndentation.flatMap(ListFormat.Indentation.init) ?? .content
+            ),
+            headingDepth: headingDepth ?? 4,
+            bulletDepth: bulletDepth ?? 2
         )
     }
 }

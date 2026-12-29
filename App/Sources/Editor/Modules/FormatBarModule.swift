@@ -31,6 +31,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     private let isHardwareKeyboardConnected: () -> Bool
 
     private var theme: AppTheme
+    private var preferences: EditorPreferences
     private var accessoryBar: FormatAccessoryBar?
     private weak var undoButton: UIButton?
     private weak var redoButton: UIButton?
@@ -57,6 +58,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         self.textView = textView
         self.structure = structure
         self.theme = preferences.theme
+        self.preferences = preferences
         self.shownPath = shownPath
         self.isHardwareKeyboardConnected = isHardwareKeyboardConnected
         self.onDidProgrammaticEdit = onDidProgrammaticEdit
@@ -135,6 +137,7 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 
     func preferencesDidChange(_ preferences: EditorPreferences) {
+        self.preferences = preferences
         guard preferences.theme != theme else { return }
         theme = preferences.theme
         accessoryBar?.overrideUserInterfaceStyle = theme.uiStyle
@@ -243,10 +246,10 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         let bold = makeBarButton(symbol: "bold", label: "粗体") { [weak self] in self?.toggleInline(.strong) }
         let heading = makeBarButton(symbol: "number", label: "标题") { [weak self] in self?.cycleHeading() }
         let bullet = makeBarButton(symbol: "list.bullet", label: "项目符号列表") { [weak self] in self?.cycleBullet() }
-        let checklist = makeBarButton(symbol: "checklist", label: "核对清单") { [weak self] in self?.toggleBlock(.taskList) }
+        let checklist = makeBarButton(symbol: "checklist", label: "核对清单") { [weak self] in self?.toggleTask() }
         let italic = makeBarButton(symbol: "italic", label: "斜体") { [weak self] in self?.toggleInline(.emphasis) }
         let link = makeBarButton(symbol: "link", label: "添加链接") { [weak self] in self?.insertLinkTemplate() }
-        let quote = makeBarButton(symbol: "text.quote", label: "引用") { [weak self] in self?.toggleBlock(.blockquote) }
+        let quote = makeBarButton(symbol: "text.quote", label: "引用") { [weak self] in self?.toggleQuote() }
         let strike = makeBarButton(symbol: "strikethrough", label: "删除线") { [weak self] in self?.toggleInline(.strikethrough) }
         let code = makeBarButton(symbol: "chevron.left.forwardslash.chevron.right", label: "行内代码") { [weak self] in self?.toggleInlineCode() }
         let find = makeBarButton(symbol: "magnifyingglass", label: "查找和替换") { [weak self] in
@@ -333,49 +336,37 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
         toggleInline(.emphasis)
     }
 
-    private func currentParagraph() -> (range: NSRange, text: String, localSelection: NSRange)? {
-        guard isFormattingAllowed else { return nil }
-        let selection = textView.primarySelectedRange
-        let fullText = textView.textStorage.string as NSString
-        let paraRange = fullText.paragraphRange(for: NSRange(location: min(selection.location, fullText.length), length: 0))
-        // 不用 NSIntersectionRange：文末无尾换行且光标在 NSMaxRange(paraRange) 时，NSIntersectionRange 会返回 {0, 0} 把光标甩回行首
-        let paraStart = paraRange.location
-        let paraEnd = NSMaxRange(paraRange)
-        let clampedStart = min(max(selection.location, paraStart), paraEnd)
-        let clampedEnd = min(max(NSMaxRange(selection), clampedStart), paraEnd)
-        let localSel = NSRange(location: clampedStart - paraStart, length: clampedEnd - clampedStart)
-        return (paraRange, fullText.substring(with: paraRange), localSel)
-    }
+    // 选中几行、几格的，每一截都管，规则在包里
 
     private func toggleInline(_ marker: InlineMarker) {
-        guard isFormattingAllowed, let edit = FormatToggle.toggleInline(marker, selection: textView.primarySelectedRange, in: structure.index) else { return }
-        applyDocumentEdit(edit)
+        apply(FormatToggle.toggleInline(marker, selection: textView.primarySelectedRange, in: structure.index))
     }
 
     private func toggleInlineCode() {
-        guard let para = currentParagraph() else { return }
-        let parsed = structure.parsedParagraph(text: para.text, at: para.range.location)
-        let edit = FormatToggle.toggleInlineCode(in: para.text, selection: para.localSelection, parsed: parsed)
-        applyLocalEdit(edit, paragraphOffset: para.range.location)
+        apply(FormatToggle.toggleInlineCode(selection: textView.primarySelectedRange, in: structure.index))
     }
 
-    /// 标题循环：正文 → H1 → H2 → H3 → H4 → 正文（作者定：保持轻点循环，循环到 H4）。
     private func cycleHeading() {
-        guard let para = currentParagraph() else { return }
-        let edit = FormatToggle.cycleHeading(in: para.text, selection: para.localSelection, maxLevel: 4)
-        applyLocalEdit(edit, paragraphOffset: para.range.location)
+        apply(FormatToggle.cycleHeading(selection: textView.primarySelectedRange, in: structure.index, maxLevel: preferences.headingDepth))
     }
 
-    /// 项目符号循环：正文 → 一级 → 二级 → 正文（作者定，最多两级）。
+    private func toggleQuote() {
+        apply(FormatToggle.toggleQuote(selection: textView.primarySelectedRange, in: structure.index))
+    }
+
     private func cycleBullet() {
-        guard isFormattingAllowed else { return }
-        applyDocumentEdit(ListEditing.cycleBullet(in: textView.textStorage.string as NSString, selection: textView.primarySelectedRange))
+        apply(ListEditing.cycleBullet(
+            in: textView.textStorage.string as NSString, selection: textView.primarySelectedRange, style: preferences.listFormat, maxLevel: preferences.bulletDepth
+        ))
     }
 
-    private func toggleBlock(_ style: BlockFormatStyle) {
-        guard let para = currentParagraph() else { return }
-        let edit = FormatToggle.toggleBlock(style, in: para.text, selection: para.localSelection)
-        applyLocalEdit(edit, paragraphOffset: para.range.location)
+    private func toggleTask() {
+        apply(ListEditing.toggleTask(in: textView.textStorage.string as NSString, selection: textView.primarySelectedRange, style: preferences.listFormat))
+    }
+
+    private func apply(_ edit: @autoclosure () -> FormatEdit?) {
+        guard isFormattingAllowed, let edit = edit() else { return }
+        applyDocumentEdit(edit)
     }
 
     /// 插入链接。已经在链接里的只挪插入点：写完文字再点一下就到圆括号里，接着打 `./` 列出文件；选好了再点一下，到链接后面接着写。
@@ -480,15 +471,6 @@ final class FormatBarModule: NSObject, EditorModule, UIPopoverPresentationContro
     }
 
     // MARK: - 通过 UITextInput 替换（自然进入撤销栈）
-
-    private func applyLocalEdit(_ edit: FormatEdit, paragraphOffset: Int) {
-        let docEdit = FormatEdit(
-            replaceRange: NSRange(location: paragraphOffset + edit.replaceRange.location, length: edit.replaceRange.length),
-            replacement: edit.replacement,
-            newSelection: NSRange(location: paragraphOffset + edit.newSelection.location, length: edit.newSelection.length)
-        )
-        applyDocumentEdit(docEdit)
-    }
 
     private func applyDocumentEdit(_ edit: FormatEdit) {
         guard let start = textView.position(from: textView.beginningOfDocument, offset: edit.replaceRange.location),

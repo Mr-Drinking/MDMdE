@@ -340,7 +340,9 @@ final class FavoriteSyncTests: XCTestCase {
 /// 云端没有的键、认不出的值当作没变，取基线里的。
 final class SyncedPreferencesSyncMapTests: XCTestCase {
     func testFullMapListsAllFieldsIncludingDefaults() {
-        let payload = SyncedPreferencesPayload(showsLineNumbers: true, themeRaw: "dark")
+        let payload = SyncedPreferencesPayload(
+            showsLineNumbers: true, themeRaw: "dark", listFormat: ListFormat(bullet: .plus, indentation: .tab), headingDepth: 6, bulletDepth: 3
+        )
         XCTAssertEqual(payload.fullMap.count, SyncedPreferenceField.allCases.count)
         XCTAssertEqual(payload.fullMap[.showsLineNumbers], .bool(true))
         XCTAssertEqual(payload.fullMap[.usesOLEDBlack], .bool(false))
@@ -369,6 +371,10 @@ final class SyncedPreferencesSyncMapTests: XCTestCase {
         XCTAssertEqual(SyncedPreferencesPayload.fullMap(fromRemote: raw, baseline: nil).count, 3)
         XCTAssertNil(SyncedPreferencesPayload.normalizedValue(.double(1), for: .showsLineNumbers))
         XCTAssertEqual(SyncedPreferencesPayload.normalizedValue(.double(20), for: .fontSizeOffset), .double(8))
+        for (field, most) in [(SyncedPreferenceField.headingDepth, 6.0), (.bulletDepth, 4)] {
+            XCTAssertEqual(SyncedPreferencesPayload.normalizedValue(.double(9), for: field), .double(most))
+            XCTAssertEqual(SyncedPreferencesPayload.normalizedValue(.double(0), for: field), .double(1))
+        }
     }
 
     /// 两台同类设备同时改不同的设置：都保留；一台改回默认值，另一台也回到默认值（写的是默认值，不是删键）。

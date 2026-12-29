@@ -244,6 +244,10 @@ final class BlockParityTests: XCTestCase {
                 return starts.randomElement(using: &random)! + phrase(words, 1...8)
             }
             return ("种子 \(seed)", lines.joined(separator: "\n"))
+        }.filter {
+            // 还没写字的列表项，编辑区有意和预览不一样（`ListEditingTests.testAnUnwrittenItemLooksLikeAnItem`）
+            let units = $0.1.utf16Units
+            return BlockDocument(units: units).blocks == BlockDocument(units: units, isEditing: true).blocks
         }, against: Self.emphasis, styled)
     }
 

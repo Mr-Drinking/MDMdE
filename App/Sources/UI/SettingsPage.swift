@@ -317,12 +317,114 @@ private struct EditorSettings: View {
         } footer: {
             Text("正文宽度只在宽屏上起作用。")
         }
+        ListFormatSettings()
+        Section {
+            Picker("标题循环到", selection: $model.editorPreferences.headingDepth) {
+                ForEach(1...6, id: \.self) { Text("H\($0)").tag($0) }
+            }
+            Picker("项目符号循环到", selection: $model.editorPreferences.bulletDepth) {
+                ForEach(1...4, id: \.self) { Text("\($0)级").tag($0) }
+            }
+        } header: {
+            Text("格式栏")
+        } footer: {
+            Text("连续轻点“标题”或“项目符号列表”会逐级往下，到了这一级再点恢复成正文。")
+        }
     }
 
     private func fontSizeOffsetText(_ offset: Double) -> String {
         let value = Int(offset)
         if value == 0 { return "默认" }
         return value > 0 ? "大\(value)级" : "小\(-value)级"
+    }
+}
+
+private extension ListFormat.Bullet {
+    /// 只写一个符号太小，认不出是哪个。
+    var displayTitle: String {
+        switch self {
+        case .dash: "减号（-）"
+        case .asterisk: "星号（*）"
+        case .plus: "加号（+）"
+        }
+    }
+}
+
+private extension ListFormat.Indentation {
+    var displayTitle: String {
+        switch self {
+        case .content: "对齐上一级的正文"
+        case .fourSpaces: "4个空格"
+        case .tab: "Tab"
+        }
+    }
+}
+
+/// 列表怎么写，和「统一所有文稿的格式」。
+private struct ListFormatSettings: View {
+    @Environment(WindowModel.self) private var model
+
+    var body: some View {
+        let formats = model.shared.formats
+        Section {
+            Picker("项目符号", selection: style(\.bullet)) {
+                ForEach(ListFormat.Bullet.allCases) { Text($0.displayTitle).tag($0) }
+            }
+            .disabled(formats.isWorking)
+            Picker("下一级缩进", selection: style(\.indentation)) {
+                ForEach(ListFormat.Indentation.allCases) { Text($0.displayTitle).tag($0) }
+            }
+            .disabled(formats.isWorking)
+            switch formats.work {
+            case .unifying(let done, let total):
+                progress("正在统一格式", done, total)
+            case .restoring(let done, let total):
+                progress("正在恢复", done, total)
+            case .checking, nil:
+                Button { model.requestUnifyAll() } label: {
+                    HStack {
+                        Text("统一所有文稿的格式…")
+                        if formats.work == .checking {
+                            Spacer()
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(formats.work != nil)
+                if formats.originalCount > 0 {
+                    Button("恢复统一格式前的文稿…") { model.requestRestoreFormats() }
+                        .disabled(formats.work != nil)
+                }
+            }
+        } header: {
+            Text("列表")
+        } footer: {
+            Text("文稿里已有列表的，接着写时照原来的写法，没有的照这里。要把已有的列表也改过来，可以统一所有文稿的格式，或者打开一篇后在“更多”菜单中选择“统一格式”。")
+        }
+    }
+
+    private func style<Value>(_ part: WritableKeyPath<ListFormat, Value>) -> Binding<Value> {
+        Binding(
+            get: { model.editorPreferences.listFormat[keyPath: part] },
+            set: { value in
+                var style = model.editorPreferences.listFormat
+                style[keyPath: part] = value
+                model.changeListFormat(to: style)
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func progress(_ title: String, _ done: Int, _ total: Int) -> some View {
+        LabeledContent {
+            Text(verbatim: "\(done)/\(total)").monospacedDigit()
+        } label: {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(title)
+            }
+        }
+        Button("停止") { model.shared.formats.stop() }
     }
 }
 

@@ -196,6 +196,60 @@ final class ListEditingTests: XCTestCase {
         ])
     }
 
+    /// 回车刚开出来、还没写字的一项，底下缩进着的是上一项的：缩进时只动它自己，正好和它们同级。写了字的照旧带着子项走。
+    func testTabOnAnUnwrittenItemLeavesTheLinesBelowAlone() {
+        for (below, indent) in [("    - 子", "    "), ("  - 子", "  "), ("\t- 子", "\t"), ("   - 子", "   "), ("    - [x] 子", "    ")] {
+            let opened = "- 父\n- |\n\(below)"
+            check(.enter, [("- 父|\n\(below)", opened)])
+            check(.tab, [(opened, "- 父\n\(indent)- |\n\(below)")])
+            tapBullet(opened, ["- 父\n\(indent)- |\n\(below)"])
+        }
+        check(.tab, [
+            ("1. 父\n2. |\n   - 子", "1. 父\n   2. |\n   - 子"), ("- [ ] 父\n- [ ] |\n    - [ ] 子", "- [ ] 父\n    - [ ] |\n    - [ ] 子"),
+            ("> - 父\n> - |\n>   - 子", "> - 父\n>   - |\n>   - 子"), ("- 父\n- 新|\n    - 子", "- 父\n    - 新|\n        - 子"),
+        ])
+    }
+
+    /// 缩进多少照这个列表里已有的，用不用 Tab 字符也是。编号底下照着缩还不够的，缩到正文底下。
+    func testTabFollowsTheIndentationAlreadyInUse() {
+        check(.tab, [
+            ("- 甲\n    - 子\n- 乙|", "- 甲\n    - 子\n    - 乙|"), ("- 甲\n    - 子\n    - 乙|", "- 甲\n    - 子\n        - 乙|"),
+            ("- 甲\n- 乙|\n- 丙\n    - 子", "- 甲\n    - 乙|\n- 丙\n    - 子"), ("- 甲\n    - 子\n\n正文\n\n- 乙\n- 丙|", "- 甲\n    - 子\n\n正文\n\n- 乙\n    - 丙|"),
+            ("1. 甲\n   - 子\n\n正文\n\n- 乙\n- 丙|", "1. 甲\n   - 子\n\n正文\n\n- 乙\n  - 丙|"), ("- 甲\n    - 子\n\n正文\n\n100. 乙\n101. 丙|", "- 甲\n    - 子\n\n正文\n\n100. 乙\n     101. 丙|"),
+        ])
+    }
+
+    /// 接在一段字下面、还没写字的列表项，编辑区照列表项显示，上面那一段不变成标题：照标准（GitHub、预览）`- ` 是标题的下划线，`* `、`1. ` 只是字。
+    /// 光写一个标记、还没打空格的是字；两个以上的 `-` 是真的下划线。预期照 VS Code 的 Markdown 编辑器的说明（README，editing presentation）。
+    func testAnUnwrittenItemLooksLikeAnItem() {
+        func looks(_ text: String) -> [String] {
+            var index = ParagraphIndex(text: text), start = 0
+            return text.components(separatedBy: "\n").map { line in
+                let length = line.utf16.count + (start + line.utf16.count < text.utf16.count ? 1 : 0)
+                defer { start += length }
+                switch index.parsedParagraph(text: (text as NSString).substring(with: NSRange(location: start, length: length)), at: start).blockKind {
+                case .paragraph: return "字"
+                case .listItem: return "项"
+                case .blockquote: return "引"
+                case .heading(let level, _, _): return "题\(level)"
+                case .setextUnderline: return "线"
+                case .codeBlock: return "码"
+                case .thematicBreak: return "隔"
+                }
+            }
+        }
+        for (text, expected) in [
+            ("- 父\n  - ", "项项"), ("- 父\n    - \n    - 子", "项项项"), ("- 父\n  - \n      - 子", "项项项"), ("1. 父\n   - ", "项项"), ("- 父\n  * ", "项项"),
+            ("一段\n- ", "字项"), ("一段\n* ", "字项"), ("一段\n+\t", "字项"), ("一段\n1. ", "字项"), ("> 一段\n> - ", "引项"), ("一段\n- \n\n下一段", "字项字字"),
+            ("一段\n-", "字字"), ("一段\n*", "字字"), ("一段\n2. ", "字字"), ("一段\n--", "题2线"), ("一段\n---", "题2线"), ("一段\n=", "题1线"), ("一段\n- 字", "字项"),
+        ] { XCTAssertEqual(looks(text).joined(), expected, text.debugDescription) }
+        // 预览、大纲照标准
+        XCTAssertEqual(OutlineScanner.headings(in: "一段\n- ").map(\.title), ["一段"])
+        // 点格式栏时拿同一种口径比，文稿里有这样的一项也照样加粗
+        let (text, selection) = FormatBar.read("一段\n- \n\n«重点»")
+        XCTAssertEqual(FormatBar.press(.strong, on: text, selecting: selection)?.text, "一段\n- \n\n**重点**")
+    }
+
     /// 每个列表的第一项：顶格的可以缩两格，已经缩进过的不再动。
     func testTabOnTheFirstItem() {
         check(.tab, [
@@ -242,7 +296,7 @@ final class ListEditingTests: XCTestCase {
         var current = marked
         for (index, after) in expected.enumerated() {
             let (text, selection) = unmark(current)
-            current = result(of: ListEditing.cycleBullet(in: text, selection: selection), in: text)
+            current = ListEditing.cycleBullet(in: text, selection: selection).map { result(of: $0, in: text) } ?? "不动"
             XCTAssertEqual(current, after, "\(marked)，第\(index + 1)下", file: file, line: line)
         }
     }
@@ -305,10 +359,9 @@ final class ListEditingTests: XCTestCase {
         tapBullet("> 甲|", ["- 甲|"])
     }
 
-    /// 光标停在标记里也一样，恢复以后落在字的前面。选中好几行时只动头一行。
+    /// 光标停在标记里也一样，恢复以后落在字的前面。
     func testBulletButtonWithTheCaretInTheMarker() {
         tapBullet("|- 甲", ["  |- 甲", "|甲"])
         tapBullet("- 甲\n -| 乙", ["- 甲\n  -| 乙", "- 甲\n|乙"])
-        tapBullet("- 甲|甲\n- 乙|乙", ["  - 甲|甲\n- 乙|乙"])
     }
 }

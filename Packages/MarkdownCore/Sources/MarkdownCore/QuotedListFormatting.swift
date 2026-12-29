@@ -8,15 +8,18 @@
 import Foundation
 
 public enum QuotedListFormatting {
-    /// 找不到上次打开的文稿轻提示：去重排序；2 篇用「和」，3 篇及以上列出前两篇并写明总数。
+    /// 找不到上次打开的文稿轻提示：去重排序。
     public static func missingDocuments(_ names: [String]) -> String? {
-        let unique = Set(names).sorted()
-        guard !unique.isEmpty else { return nil }
-        let list = switch unique.count {
-        case 1: "“\(unique[0])”"
-        case 2: "“\(unique[0])”和“\(unique[1])”"
-        default: "“\(unique[0])”“\(unique[1])”等\(unique.count)篇文稿"
+        documents(Set(names).sorted()).map { "找不到上次打开的\($0)，可能已被移动或删除" }
+    }
+
+    /// 说的是哪几篇：2 篇用「和」，3 篇及以上列出前两篇并写明总数。一篇都没有为空。
+    public static func documents(_ names: [String]) -> String? {
+        switch names.count {
+        case 0: nil
+        case 1: "“\(names[0])”"
+        case 2: "“\(names[0])”和“\(names[1])”"
+        default: "“\(names[0])”“\(names[1])”等\(names.count)篇文稿"
         }
-        return "找不到上次打开的\(list)，可能已被移动或删除"
     }
 }

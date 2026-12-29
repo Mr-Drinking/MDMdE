@@ -940,10 +940,10 @@ public final class PreferencesSyncEngine {
         switch field {
         case .showsLineNumbers, .usesOLEDBlack, .alwaysShowTabStripOnWide, .opensInPreview:
             return cloudStore.bool(forKey: key).map(SyncedPreferenceValue.bool)
-        case .fontSizeOffset, .maxLineWidth:
+        case .fontSizeOffset, .maxLineWidth, .headingDepth, .bulletDepth:
             return cloudStore.double(forKey: key).map(SyncedPreferenceValue.double)
         case .themeRaw, .previewModeRaw, .navBehaviorRaw, .fileTreeOpenBehaviorRaw,
-             .imagePasteFormatRaw, .defaultCreateLocationRaw, .copyPathStyleRaw:
+             .imagePasteFormatRaw, .defaultCreateLocationRaw, .copyPathStyleRaw, .listBulletRaw, .listIndentationRaw:
             return cloudStore.string(forKey: key).map(SyncedPreferenceValue.string)
         }
     }

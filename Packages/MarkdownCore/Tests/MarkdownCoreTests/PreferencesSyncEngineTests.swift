@@ -543,10 +543,10 @@ final class PreferencesSyncEngineTests: XCTestCase {
 /// 多台设备随机操作，随机插入故障，每一步后检查 R1 的六条不变量。失败时打印种子和步骤，能单独重放。
 final class PreferencesSyncRandomSequenceTests: XCTestCase {
     private static let accounts = ["甲", "乙"]
-    private static let limits = PreferencesSyncEngine.Limits(favorites: 8, keys: 24, massDeletion: 3)
+    private static let limits = PreferencesSyncEngine.Limits(favorites: 8, keys: 28, massDeletion: 3)
     /// 服务器的上限和一台设备的预算一样：几台设备同时新增时服务器会拒一部分。设备本机缓存的上限稍宽，偶尔被挤到只剩一个空位。
-    private static let hardLimit = 24
-    private static let localLimit = 26
+    private static let hardLimit = 28
+    private static let localLimit = 30
 
     /// `MDMDE_SYNC_SEQUENCES=n` 改组数，`MDMDE_SYNC_SEED=种子` 只重放这一组并打印每一步。
     func testRandomSequencesKeepTheInvariants() {

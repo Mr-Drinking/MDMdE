@@ -207,17 +207,19 @@ final class DamagedDocumentSessionTests: XCTestCase {
 
     /// 同一份旧备份的第二个入口：重启时 iCloud 不正常，先恢复成冻结页，之后点「重新载入」。
     func testFrozenBackupOfMojibakeEntersConflictOnReload() async throws {
-        let account = Data("account-A".utf8), generation = UUID()
-        pool.backupOrigin = { _, url in BackupOrigin(url: url, fileID: url.path, account: account, generation: generation) }
+        let account = Data("account-A".utf8), container = UUID()
+        pool.backupOrigin = { _, url in BackupOrigin(url: url, fileID: url.path, account: account, generation: container) }
         for (index, (original, name, resumes)) in [(damaged(), "UTF-16", false), (gb18030, "GB18030", true)].enumerated() {
             let path: WorkspacePath = "iCloud://坏稿\(index).md", url = URL(fileURLWithPath: "/cloud/坏稿\(index).md")
             files.install(original, at: url)
             let draft = SessionBackup(
                 id: UUID(), revision: 3, text: "备份里的字\n", logicalPath: path,
-                origin: BackupOrigin(url: url, fileID: url.path, account: account, generation: generation),
+                origin: BackupOrigin(url: url, fileID: url.path, account: account, generation: container),
                 fingerprint: SessionBackup.digest(original), legacyEncoding: name, detached: false, tabIDs: []
             )
-            pool.freezeICloudSessions(generation: UInt64(index + 1), oldRoot: URL(fileURLWithPath: "/cloud"), activeTabSessionIDs: [])
+            files.iCloudFreeze = ICloudFreezeMachine()
+            let generation = files.iCloudFreeze.apply(.unavailable(.notSignedIn)).generation
+            pool.freezeICloudSessions(generation: generation, oldRoot: URL(fileURLWithPath: "/cloud"), activeTabSessionIDs: [])
             let session = try XCTUnwrap(pool.restore(draft, at: url) {
                 DocumentSessionCore(
                     id: draft.id, logicalPath: path, document: MemoryDocument(fileURL: url, files: self.files),
@@ -227,7 +229,7 @@ final class DamagedDocumentSessionTests: XCTestCase {
             await session.waitForOpening()
             XCTAssertTrue(session.isFrozen)
             let outcomes = await pool.reloadFrozenICloudSessions(
-                expectedGeneration: UInt64(index + 1), accountChanged: false,
+                expectedGeneration: generation, accountChanged: false,
                 resolveTargetResult: { _ in .ready(url) }, isStillNormal: { true },
                 makeFreshDocument: { _, url in (MemoryDocument(fileURL: url, files: self.files), self.files) }
             )

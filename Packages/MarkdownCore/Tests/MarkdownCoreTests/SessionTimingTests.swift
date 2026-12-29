@@ -59,7 +59,7 @@ final class SessionTimingTests: XCTestCase {
         for draft in [a, b] { draft.applyExternalBatchReplacement(draft.logicalPath.address) }
 
         let frozen = w.pool.freezeICloudSessions(
-            generation: 1,
+            generation: w.files.iCloudFreeze.apply(.identityChanged(currentAccount: nil)).generation,
             oldRoot: URL(fileURLWithPath: "/cloud"),
             activeTabSessionIDs: [a.id, b.id]
         )

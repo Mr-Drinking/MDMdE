@@ -17,6 +17,15 @@ extension SessionPool {
     }
 }
 
+extension WorkspaceStore {
+    /// 直接让 iCloud 失联：和 App 一样先记下冻结，再撤索引，容器地址也取不到了。连打开着的文稿一起冻结的，用同步服务送信号。
+    func loseICloud() {
+        _ = applyICloudFreezeSignal(.unavailable(.containerUnavailable))
+        withdrawICloudIndex()
+        setICloudStateWhileFrozen(.unavailable(.containerUnavailable), announcedGeneration: iCloudImportFence.generation)
+    }
+}
+
 /// 只放在内存里的偏好，每条用例一份，彼此不沾。
 /// 不用 `UserDefaults(suiteName:)`：模拟器的偏好服务给每个名字留着一个打开的目录，到重启模拟器才放，
 /// 攒到两百多个就再也写不进，整套连跑时排在后面的用例会失败，单独跑又都能过。

@@ -1888,7 +1888,7 @@ extension DocumentSessionTests {
         let session = await openSession(url, path: "iCloud://笔记/审计.md")
         session.applyExternalBatchReplacement("保留")
         let hidden = ICloudPlaceholder.placeholderURL(forRealURL: url)
-        try await WorkspaceStore.coordinatedMoveItem(from: url, to: hidden)
+        try await WorkspaceStore.coordinatedMoveItem(from: url, to: hidden) { true }
         try await waitUntil { session.isCheckingExternalRemoval }
         try await Task.sleep(for: .milliseconds(150))
         XCTAssertTrue(session.document.isWriteBlocked)
@@ -1896,7 +1896,7 @@ extension DocumentSessionTests {
         let paused = await session.flushSaveIfNeeded()
         XCTAssertFalse(paused)
         XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8), "原文。\n")
-        try await WorkspaceStore.coordinatedMoveItem(from: hidden, to: url)
+        try await WorkspaceStore.coordinatedMoveItem(from: hidden, to: url) { true }
         try await waitUntil { session.canEdit && !session.document.isWriteBlocked }
         let saved = await session.flushSaveIfNeeded()
         XCTAssertTrue(saved)

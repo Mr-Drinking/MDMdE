@@ -16,6 +16,7 @@ final class MemoryFolders: SessionWorkspace {
 
     init(files: MemoryFileSystem) { self.files = files }
 
+    var iCloudFreeze: ICloudFreezeMachine { files.iCloudFreeze }
     var externalNames: ExternalFolderNames { ExternalFolderNames(listing: roots.keys) }
 
     func candidateFileAddress(for path: WorkspacePath) -> URL? {

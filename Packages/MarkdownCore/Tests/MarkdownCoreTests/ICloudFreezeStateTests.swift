@@ -13,18 +13,25 @@ final class ICloudFreezeStateTests: XCTestCase {
     private let containerA = "/container-A/Documents"
     private let containerB = "/container-B/Documents"
 
+    /// 这个信号什么都不改，也不要 App 做什么。
+    private func assertIgnored(_ signal: ICloudFreezeSignal, by m: inout ICloudFreezeMachine, _ what: String = "", line: UInt = #line) {
+        let before = m, t = m.apply(signal, hasFrozenItems: true)
+        XCTAssertEqual(m, before, what, line: line)
+        XCTAssertFalse(t.shouldFreezeNow || t.accountOrContainerChanged, what, line: line)
+    }
+
     func testColdStartConnectingToNormalIsNotRecovery() {
         var m = ICloudFreezeMachine()
+        XCTAssertEqual(m.phase, .connecting)
         XCTAssertTrue(m.isColdStartConnecting)
         XCTAssertFalse(m.isFrozen)
         XCTAssertFalse(m.isUsable)
-        XCTAssertEqual(m.health, .abnormal(.connecting))
         XCTAssertTrue(m.isAbnormalIncludingConnecting)
         XCTAssertFalse(m.canReload)
 
         let t = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(t.didBecomeUsable)
         XCTAssertFalse(t.shouldFreezeNow)
+        XCTAssertEqual(m.phase, .normal)
         XCTAssertTrue(m.isUsable)
         XCTAssertFalse(m.isColdStartConnecting)
         XCTAssertFalse(m.isFrozen)
@@ -38,23 +45,20 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertTrue(t.shouldFreezeNow)
         XCTAssertFalse(m.isColdStartConnecting)
         XCTAssertTrue(m.isFrozen)
-        XCTAssertEqual(m.health, .abnormal(.notSignedIn))
+        XCTAssertEqual(m.phase, .frozen(.notSignedIn, accountChanged: false))
         XCTAssertEqual(m.freezeGeneration, 1)
         XCTAssertFalse(m.canReload)
     }
 
     func testAllAbnormalReasonsFreeze() {
-        let reasons: [ICloudAbnormalReason] = [
-            .notSignedIn, .accountChanged, .identityUnreadable, .containerUnavailable,
-        ]
-        for reason in reasons {
+        for reason in [ICloudAbnormalReason.notSignedIn, .identityUnreadable, .containerUnavailable] {
             var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
             XCTAssertTrue(m.isUsable)
 
             let freeze = m.apply(.unavailable(reason), hasFrozenItems: true)
             XCTAssertTrue(freeze.shouldFreezeNow, "\(reason)")
             XCTAssertTrue(m.isFrozen, "\(reason)")
-            XCTAssertEqual(m.health, .abnormal(reason))
+            XCTAssertEqual(m.phase, .frozen(reason, accountChanged: false))
             XCTAssertFalse(m.isUsable)
             XCTAssertGreaterThan(m.freezeGeneration, 0)
         }
@@ -64,23 +68,19 @@ final class ICloudFreezeStateTests: XCTestCase {
         var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
         let off = m.apply(.disabledByUser)
         XCTAssertFalse(off.shouldFreezeNow)
-        XCTAssertTrue(m.isUserDisabled)
+        XCTAssertEqual(m.phase, .off)
         XCTAssertFalse(m.isFrozen)
         XCTAssertFalse(m.canReload)
         XCTAssertFalse(m.isUsable)
 
         // 用户关闭期间系统不可用通知不会进入冻结横幅态
-        let unavail = m.apply(.unavailable(.notSignedIn))
-        XCTAssertTrue(unavail.ignored)
-        XCTAssertFalse(m.isFrozen)
+        assertIgnored(.unavailable(.notSignedIn), by: &m)
 
         // 用户重新开启：进入首次连接，接上不算恢复
         _ = m.apply(.enabledByUser)
-        XCTAssertFalse(m.isUserDisabled)
-        XCTAssertTrue(m.isColdStartConnecting)
+        XCTAssertEqual(m.phase, .connecting)
         XCTAssertFalse(m.isFrozen)
-        let back = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
-        XCTAssertTrue(back.didBecomeUsable)
+        _ = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
         XCTAssertTrue(m.isUsable)
     }
 
@@ -90,14 +90,14 @@ final class ICloudFreezeStateTests: XCTestCase {
         let froze = same.apply(.identityChanged(currentAccount: nil), hasFrozenItems: true)
         XCTAssertTrue(froze.shouldFreezeNow)
         XCTAssertTrue(same.isFrozen)
-        XCTAssertEqual(same.health, .abnormal(.identityUnreadable))
+        XCTAssertEqual(same.phase, .frozen(.identityUnreadable, accountChanged: false))
         XCTAssertEqual(same.confirmedAccount, accountA, "读不到期间不能丢掉已确认账号")
 
         // 即使容器回来时身份仍读不出，也不允许解除异常
         _ = same.apply(.connected(account: nil, containerPath: containerA), hasFrozenItems: true)
         XCTAssertFalse(same.canReload)
         XCTAssertTrue(same.isFrozen)
-        XCTAssertEqual(same.health, .abnormal(.identityUnreadable))
+        XCTAssertEqual(same.phase, .frozen(.identityUnreadable, accountChanged: false))
 
         _ = same.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true)
         let recovered = same.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
@@ -112,9 +112,8 @@ final class ICloudFreezeStateTests: XCTestCase {
 
         let idB = switched.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
         XCTAssertTrue(idB.accountOrContainerChanged)
-        XCTAssertEqual(switched.health, .abnormal(.accountChanged))
+        XCTAssertEqual(switched.phase, .frozen(.accountChanged, accountChanged: true))
         XCTAssertEqual(switched.confirmedAccount, accountB)
-        XCTAssertTrue(switched.accountChangedSinceFreeze)
 
         _ = switched.apply(.connected(account: accountB, containerPath: containerB), hasFrozenItems: true)
         XCTAssertEqual(switched.recoveryKind, .accountChanged)
@@ -128,24 +127,21 @@ final class ICloudFreezeStateTests: XCTestCase {
         XCTAssertTrue(first1.shouldFreezeNow)
         XCTAssertTrue(first1.accountOrContainerChanged)
         let gen1 = m1.freezeGeneration
-        let second1 = m1.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-        XCTAssertFalse(second1.shouldFreezeNow)
-        XCTAssertTrue(second1.ignored)
+        assertIgnored(.identityChanged(currentAccount: accountB), by: &m1)
         XCTAssertEqual(m1.freezeGeneration, gen1)
         XCTAssertTrue(m1.isFrozen)
         XCTAssertEqual(m1.confirmedAccount, accountB)
 
         // 第一条到的时候标识还是原账号：不冻结。变了以后再来一条才冻结。
         var m2 = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        let early = m2.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true)
-        XCTAssertTrue(early.ignored)
+        assertIgnored(.identityChanged(currentAccount: accountA), by: &m2)
         XCTAssertTrue(m2.isUsable)
         let second2 = m2.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
         XCTAssertTrue(second2.shouldFreezeNow)
         XCTAssertTrue(second2.accountOrContainerChanged)
         let gen2 = m2.freezeGeneration
         XCTAssertEqual(m2.confirmedAccount, accountB)
-        XCTAssertTrue(m2.accountChangedSinceFreeze)
+        XCTAssertEqual(m2.phase, .frozen(.accountChanged, accountChanged: true))
 
         // 若未重载前又再次换到第三个账号 C，则再次推进代次
         let third = m2.apply(.identityChanged(currentAccount: accountC), hasFrozenItems: true)
@@ -184,7 +180,7 @@ final class ICloudFreezeStateTests: XCTestCase {
         _ = m.apply(.unavailable(.containerUnavailable), hasFrozenItems: true)
         _ = m.apply(.connecting, hasFrozenItems: true)
         XCTAssertTrue(m.isFrozen)
-        XCTAssertEqual(m.health, .abnormal(.connecting))
+        XCTAssertEqual(m.phase, .frozen(.connecting, accountChanged: false))
         XCTAssertTrue(m.isAbnormalIncludingConnecting)
         XCTAssertFalse(m.canReload)
     }
@@ -194,7 +190,7 @@ final class ICloudFreezeStateTests: XCTestCase {
         _ = m.apply(.unavailable(.notSignedIn), hasFrozenItems: false)
         XCTAssertTrue(m.isFrozen)
         let recovered = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
-        XCTAssertTrue(recovered.didBecomeUsable)
+        XCTAssertFalse(recovered.shouldFreezeNow)
         XCTAssertFalse(m.isFrozen)
         XCTAssertTrue(m.isUsable)
     }
@@ -203,17 +199,16 @@ final class ICloudFreezeStateTests: XCTestCase {
     func testUnconfiguredStandbyAutoEnablesAndFreezesOnSwitchWhileExplicitDisableStaysOff() {
         var standby = ICloudFreezeMachine()
         _ = standby.apply(.unconfiguredStandby)
-        XCTAssertTrue(standby.isUnconfiguredStandby)
-        XCTAssertFalse(standby.isUserDisabled)
+        XCTAssertEqual(standby.phase, .standby)
         XCTAssertFalse(standby.isFrozen)
         XCTAssertFalse(standby.isUsable)
 
         // 待命期忽略不可用与连接中，直到自动探测发现云端文稿并连接
-        XCTAssertTrue(standby.apply(.unavailable(.notSignedIn), hasFrozenItems: false).ignored)
+        assertIgnored(.unavailable(.notSignedIn), by: &standby)
+        assertIgnored(.connecting, by: &standby)
         let autoEnabled = standby.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
-        XCTAssertTrue(autoEnabled.didBecomeUsable)
-        XCTAssertFalse(standby.isUnconfiguredStandby)
-        XCTAssertTrue(standby.isUsable)
+        XCTAssertFalse(autoEnabled.shouldFreezeNow)
+        XCTAssertEqual(standby.phase, .normal)
         XCTAssertEqual(standby.confirmedAccount, accountA)
 
         // 自动开启后收到身份消失与换号均正常冻结
@@ -226,7 +221,7 @@ final class ICloudFreezeStateTests: XCTestCase {
         var standbyKVS = ICloudFreezeMachine()
         _ = standbyKVS.apply(.unconfiguredStandby)
         _ = standbyKVS.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
-        XCTAssertTrue(standbyKVS.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true).ignored)
+        assertIgnored(.identityChanged(currentAccount: accountA), by: &standbyKVS)
         XCTAssertTrue(standbyKVS.isUsable)
         let kvsFroze = standbyKVS.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
         XCTAssertTrue(kvsFroze.shouldFreezeNow)
@@ -235,9 +230,8 @@ final class ICloudFreezeStateTests: XCTestCase {
 
         // 显式关闭的机器收到 .connected 仍保持关闭，绝不自动开启
         var explicitOff = ICloudFreezeMachine(initiallyDisabledByUser: true)
-        let stillOff = explicitOff.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: false)
-        XCTAssertTrue(stillOff.ignored)
-        XCTAssertTrue(explicitOff.isUserDisabled)
+        assertIgnored(.connected(account: accountA, containerPath: containerA), by: &explicitOff)
+        XCTAssertEqual(explicitOff.phase, .off)
         XCTAssertFalse(explicitOff.isUsable)
     }
 
@@ -269,12 +263,7 @@ final class ICloudFreezeStateTests: XCTestCase {
                 XCTAssertTrue(m.finishReload(ticket: ticket))
             }
             XCTAssertTrue(m.isUsable, "\(route)")
-            let generation = m.freezeGeneration
-            for _ in 0..<3 {
-                let late = m.apply(.identityChanged(currentAccount: accountB), hasFrozenItems: true)
-                XCTAssertTrue(late.ignored && !late.shouldFreezeNow && !late.accountOrContainerChanged, "\(route)")
-            }
-            XCTAssertEqual(m.freezeGeneration, generation)
+            for _ in 0..<3 { assertIgnored(.identityChanged(currentAccount: accountB), by: &m, "\(route)") }
             XCTAssertTrue(m.isUsable, "\(route)")
         }
     }
@@ -297,7 +286,7 @@ final class ICloudFreezeStateTests: XCTestCase {
     /// 只来一条换号通知、账号其实没变：不冻结，已经发出的重载凭据也不作废（作者定，2026-12-22）。
     func testNoticeWithUnchangedAccountNeverFreezes() {
         var m = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: containerA)
-        XCTAssertTrue(m.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true).ignored)
+        assertIgnored(.identityChanged(currentAccount: accountA), by: &m)
         XCTAssertTrue(m.isUsable)
         XCTAssertEqual(m.freezeGeneration, 0)
 
@@ -305,7 +294,7 @@ final class ICloudFreezeStateTests: XCTestCase {
         _ = m.apply(.connected(account: accountA, containerPath: containerA), hasFrozenItems: true)
         let ticket = m.beginReload()
         XCTAssertEqual(ticket?.accountChanged, false)
-        XCTAssertTrue(m.apply(.identityChanged(currentAccount: accountA), hasFrozenItems: true).ignored)
+        assertIgnored(.identityChanged(currentAccount: accountA), by: &m)
         XCTAssertTrue(m.finishReload(ticket: ticket!))
 
         // 恢复以后才真的换号：重新冻结，作废已经发出的凭据。

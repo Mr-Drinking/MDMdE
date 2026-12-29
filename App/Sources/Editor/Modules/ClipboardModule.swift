@@ -30,6 +30,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
     private let onSaveAttachment: (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?
     /// 粘贴或拖入图片的保存格式（全局设置）。
     private let imagePasteFormat: () -> ImagePasteFormat
+    /// 此刻编辑的是哪一份文稿。iCloud 冻结以后重新载入，编辑器还是这一个，文稿换成了新的一份，可能已经是另一个账号的。
+    private let currentDocument: () -> AnyObject?
     /// 仅在 UITextPasteDelegate 内部流转的标记，挂在第一张图片 `![](…)` 的 `]` 字符（单字符范围，不在首尾）上；绝不写入文本存储。
     private static let imageAltCaretMarkerKey = NSAttributedString.Key("mdmde.imageAltCaretMarker")
     /// 同样只在内部流转：这段链接是哪一次粘贴里的哪一个附件（`PendingAttachment`）。
@@ -53,12 +55,17 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         /// 拖进来的不记，插在 UIKit 给的位置；整篇重新载入以后对不上，也不记了，插在此刻的光标处。
         var place: PastePlace?
         var kind = AttachmentMarkup.Kind.file
+        private let document: AnyObject?
         private weak var module: ClipboardModule?
 
         init(_ module: ClipboardModule, place: PastePlace?) {
             self.module = module
             self.place = place
+            document = module.currentDocument()
         }
+
+        /// 编辑器里还是粘贴时的那一份文稿。不是了就不能往它的文件夹里存，也不能往里插。
+        var belongsHere: Bool { module.map { $0.currentDocument() === document } == true }
 
         isolated deinit { module?.finishSaving(id) }
     }
@@ -73,7 +80,8 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         onDidProgrammaticEdit: @escaping () -> Void,
         onShowToast: ((String) -> Void)?,
         onSaveAttachment: @escaping (URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?,
-        imagePasteFormat: @escaping () -> ImagePasteFormat = { .original }
+        imagePasteFormat: @escaping () -> ImagePasteFormat = { .original },
+        currentDocument: @escaping () -> AnyObject? = { nil }
     ) {
         self.textView = textView
         self.showsLineNumbers = preferences.showsLineNumbers
@@ -81,6 +89,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         self.onShowToast = onShowToast
         self.onSaveAttachment = onSaveAttachment
         self.imagePasteFormat = imagePasteFormat
+        self.currentDocument = currentDocument
         super.init()
     }
 
@@ -179,9 +188,9 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             }
             // 原文件名：拖放时提供方会带；经过剪贴板就没了，只剩文件地址里的名字（「文件」里拷贝的文件）
             let fileURLName = provider.suggestedName == nil && isFileReference ? await Self.loadFileURLName(from: provider) : nil
-            // 读取和转码的时候文稿可能已经不能编辑，或者编辑器已经拆掉：链接插不进去，就不往文件夹里存。
+            // 读取和转码的时候文稿可能已经不能编辑、换成了另一份，或者编辑器已经拆掉：链接插不进去，就不往文件夹里存。
             // 只是切到别的标签页的不算，编辑器还留着，照样存、照样插。
-            guard let textView = self.textView, textView.isEditable, textView.pasteDelegate === self else {
+            guard let textView = self.textView, textView.isEditable, textView.pasteDelegate === self, pending.belongsHere else {
                 self.onShowToast?(Self.refusedMessage(for: kind))
                 item.setNoResult()
                 return
@@ -241,7 +250,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         let plainText = attributedString.string
         guard let textView, !plainText.isEmpty else { return textRange }
         // UIKit 给的是此刻的选区。粘贴以后用户动过的（接着写、选了别处），回到粘贴的地方插，什么都不换掉，此刻的选区也不动
-        if let place = attachments.first?.place?.range, place != textView.primarySelectedRange, textView.isEditable {
+        if let place = attachments.first?.place?.range, place != textView.primarySelectedRange, canInsert(attachments, in: textView) {
             if textView.markedTextRange != nil {
                 heldByComposition.append((plainText, attachments))
             } else {
@@ -250,7 +259,7 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
             return keepSelectionAfterPaste(in: textView) ?? textRange
         }
         defer { finishSaving(attachments) }
-        guard textView.isEditable else {
+        guard canInsert(attachments, in: textView) else {
             reportNotInserted(attachments)
             return textRange
         }
@@ -292,10 +301,14 @@ final class ClipboardModule: NSObject, EditorModule, UITextPasteDelegate {
         return textRange
     }
 
+    private func canInsert(_ attachments: [PendingAttachment], in textView: EditorTextView) -> Bool {
+        textView.isEditable && attachments.allSatisfy(\.belongsHere)
+    }
+
     /// 插在粘贴的地方，用户此刻的选区留在原来的字上。
     private func insert(_ text: String, of attachments: [PendingAttachment], in textView: EditorTextView) {
         defer { finishSaving(attachments) }
-        guard textView.isEditable else { return reportNotInserted(attachments) }
+        guard canInsert(attachments, in: textView) else { return reportNotInserted(attachments) }
         let selection = textView.primarySelectedRange
         let offset = min(NSMaxRange(attachments.first?.place?.range ?? selection), textView.textStorage.length)
         guard let start = textView.position(from: textView.beginningOfDocument, offset: offset),

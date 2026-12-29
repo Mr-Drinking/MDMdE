@@ -85,12 +85,12 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         let before = contents(of: stuck)
         let lock = try await holdCopyDirectory(stuck)
         let tasks = (0..<ProcessInfo.processInfo.activeProcessorCount * 4).map { index in
-            Task { try await WorkspaceStore.coordinatedCreateFile(Data(), to: stuck.appending(path: "\(index).md")) }
+            Task { try await WorkspaceStore.coordinatedCreateFile(Data(), to: stuck.appending(path: "\(index).md")) { true } }
         }
         try await Task.sleep(for: .milliseconds(150))
         let start = ContinuousClock.now
         await Task.detached {}.value
-        try await WorkspaceStore.coordinatedCreateFile(Data("在".utf8), to: free.appending(path: "新.md"))
+        try await WorkspaceStore.coordinatedCreateFile(Data("在".utf8), to: free.appending(path: "新.md")) { true }
         XCTAssertLessThan(start.duration(to: .now), .seconds(2), "卡住的操作占满了线程")
         XCTAssertEqual(contents(of: stuck), before)
         for task in tasks { task.cancel() }
@@ -169,7 +169,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         NSFileCoordinator.addFilePresenter(presenter)
         defer { NSFileCoordinator.removeFilePresenter(presenter) }
         do {
-            try await WorkspaceStore.coordinatedMoveItem(from: source, to: taken)
+            try await WorkspaceStore.coordinatedMoveItem(from: source, to: taken) { true }
             XCTFail("目标已有同名文件，不该移动成功")
         } catch {}
         try await waitForCoordination(of: area)
@@ -177,7 +177,7 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         XCTAssertEqual(contents(of: area), ["稿.md": "原文\n", "占着.md": "别人的\n"])
 
         let target = area.appending(path: "新名.md")
-        try await WorkspaceStore.coordinatedMoveItem(from: source, to: target)
+        try await WorkspaceStore.coordinatedMoveItem(from: source, to: target) { true }
         try await waitForCoordination(of: area)
         XCTAssertEqual(presenter.moves.map(\.lastPathComponent), ["新名.md"])
     }
@@ -264,22 +264,22 @@ final class FileCoordinationIntegrationTests: XCTestCase {
         let exists: @Sendable (URL, String) -> Bool = { FileManager.default.fileExists(atPath: $0.appending(path: $1).path) }
         return [
             Operation(name: "新建文稿") {
-                try await WorkspaceStore.coordinatedCreateFile(Data("新".utf8), to: $0.appending(path: "新.md"))
+                try await WorkspaceStore.coordinatedCreateFile(Data("新".utf8), to: $0.appending(path: "新.md")) { true }
             } isDone: { exists($0, "新.md") },
             Operation(name: "新建文件夹") {
-                try await WorkspaceStore.coordinatedCreateDirectory(at: $0.appending(path: "新文件夹"))
+                try await WorkspaceStore.coordinatedCreateDirectory(at: $0.appending(path: "新文件夹")) { true }
             } isDone: { exists($0, "新文件夹") },
             Operation(name: "改名") {
-                try await WorkspaceStore.coordinatedRenameItem(from: $0.appending(path: "稿.md"), to: $0.appending(path: "改.md"))
+                try await WorkspaceStore.coordinatedRenameItem(from: $0.appending(path: "稿.md"), to: $0.appending(path: "改.md")) { true }
             } isDone: { exists($0, "改.md") && !exists($0, "稿.md") },
             Operation(name: "只改大小写") {
-                try await WorkspaceStore.coordinatedRenameItem(from: $0.appending(path: "Note.md"), to: $0.appending(path: "note.md"))
+                try await WorkspaceStore.coordinatedRenameItem(from: $0.appending(path: "Note.md"), to: $0.appending(path: "note.md")) { true }
             } isDone: { (try? FileManager.default.contentsOfDirectory(atPath: $0.path))?.contains("note.md") == true },
             Operation(name: "移动") {
-                try await WorkspaceStore.coordinatedMoveItem(from: $0.appending(path: "稿.md"), to: $0.appending(path: "夹/稿.md"))
+                try await WorkspaceStore.coordinatedMoveItem(from: $0.appending(path: "稿.md"), to: $0.appending(path: "夹/稿.md")) { true }
             } isDone: { exists($0, "夹/稿.md") && !exists($0, "稿.md") },
             Operation(name: "拷贝") {
-                try await WorkspaceStore.copySavedItem(from: $0.appending(path: "稿.md"), to: $0.appending(path: "副本.md"))
+                try await WorkspaceStore.copySavedItem(from: $0.appending(path: "稿.md"), to: $0.appending(path: "副本.md")) { true }
             } isDone: { exists($0, "稿.md") && exists($0, "副本.md") },
             Operation(name: "导入") { area in
                 let target = ImportDestinationSnapshot(
@@ -461,7 +461,7 @@ extension FileCoordinationIntegrationTests {
         for arrived in [".新.md.icloud", "新.MD"] {
             let area = try makeArea(in: root, "重名\(arrived)")
             let lock = try await holdCopyDirectory(area)
-            let task = Task { try await WorkspaceStore.coordinatedCreateFile(Data("我的".utf8), to: area.appending(path: "新.md")) }
+            let task = Task { try await WorkspaceStore.coordinatedCreateFile(Data("我的".utf8), to: area.appending(path: "新.md")) { true } }
             try await Task.sleep(for: .milliseconds(80))
             try Data("先到的".utf8).write(to: area.appending(path: arrived))
             let before = contents(of: area)

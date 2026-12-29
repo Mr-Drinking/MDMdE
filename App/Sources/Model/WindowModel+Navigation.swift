@@ -593,11 +593,7 @@ extension WindowModel {
         // 写全的地址，从哪一篇里打开都一样
         if let correction = request.correction { return openMarkdownLink(correction, fromDocument: WorkspacePath(.local), inNewTab: request.openInNewTab) }
         if request.targetsICloud {
-            guard let permit = request.cloudPermit, permit.isCurrent,
-                  store.canUseICloudImportGeneration(permit.generation) else {
-                showToast("iCloud不可用，无法打开链接")
-                return
-            }
+            guard request.cloudPermit?.isCurrent == true else { return showToast("iCloud不可用，无法打开链接") }
         }
         guard let path = request.caseMismatchPath ?? request.suggestedPath else { return }
         if request.caseMismatchPath != nil {

@@ -311,8 +311,8 @@ private final class LaunchRun {
         for part in Part.allCases where faults[part] != nil { try fix(part) }
         if !app.window.acceptsBackups { app.window.presentRecoveredDrafts() }
         log.append("都好了")
-        guard await wait({ !self.app.shared.iCloudFreeze.health.isAbnormal || self.app.shared.isICloudFrozen }) else { return "iCloud一直接不上" }
-        guard await wait({ !self.app.shared.iCloudFreeze.health.isAbnormal }) else { return "iCloud一直不正常" }
+        guard await wait({ self.app.shared.iCloudFreeze.isUsable || self.app.shared.isICloudFrozen }) else { return "iCloud一直接不上" }
+        guard await wait({ self.app.shared.iCloudFreeze.isUsable || self.app.shared.iCloudFreeze.canReload }) else { return "iCloud一直不正常" }
         while app.shared.isICloudFrozen || app.shared.sessions.hasFrozenSessions || app.shared.isReloadingFrozenICloud {
             await app.shared.reloadFrozenICloudSessions()
             if !app.shared.isICloudFrozen, !app.shared.sessions.hasFrozenSessions { break }

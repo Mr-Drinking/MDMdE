@@ -159,4 +159,5 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `LONG_TEXT` | 长文的快写法和原来的逐项一样 | 包：`LongTextComparisonTests` |
 | `TARGET`、`DIALOG_UI` | 回答落在谁身上、真的弹出来 | 模拟器：`WindowDialogTests`、`WindowDialogPresentationTests` |
 | `LAUNCH` | 启动时各份数据的先后 | 模拟器：`LaunchStageSequenceTests` |
+| `PERMIT` | iCloud的许可还作数，就一定还能写 | 模拟器：`ICloudPermitTests.testAValidPermitMeansICloudCanBeWritten` |
 | `MOUNT`、`FOLDER` | 外部文件夹挂载；几个窗口同时打开、重选、移除，外面同时改名 | 模拟器：`ExternalFolderMountTests`、`ExternalFolderSequenceTests` |

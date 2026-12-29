@@ -353,12 +353,13 @@ final class EncodingChoiceTests: XCTestCase {
         let bytes = try Self.bytes("EUC-KR"), origin = BackupOrigin(url: url, fileID: url.path, account: account, generation: generation)
         pool.backupOrigin = { _, _ in origin }
         files.install(bytes, at: url)
-        for (index, confirmed) in [true, nil].enumerated() {
+        for confirmed in [true, nil] {
             let draft = SessionBackup(
                 id: UUID(), revision: 3, text: "备份里的字\n", logicalPath: "iCloud://旧稿.md", origin: origin,
                 fingerprint: SessionBackup.digest(bytes), legacyEncoding: "GB18030", detached: false, tabIDs: [], isEncodingConfirmed: confirmed
             )
-            let generation = UInt64(index + 1)
+            files.iCloudFreeze = ICloudFreezeMachine()
+            let generation = files.iCloudFreeze.apply(.unavailable(.notSignedIn)).generation
             pool = makePool()
             pool.backupOrigin = { _, _ in origin }
             pool.freezeICloudSessions(generation: generation, oldRoot: URL(fileURLWithPath: "/cloud"), activeTabSessionIDs: [])

@@ -231,6 +231,7 @@ extension WorkspaceStore {
     // MARK: - 协调着改磁盘
     // 都经 `FileCoordination`：等访问的时候不占协作线程，还没开始做时取消了就马上返回、磁盘不变，已经在做的做完。
     // 移到「最近删除」、本机和 iCloud 之间移动是系统自己协调（`offPoolUnlessCancelled`），调了就取消不了，等提供器也算在做。
+    // `isCurrent`：现在还能不能写。碰到 iCloud 的交许可的核对，等协调前后各看一次，不作数了报 iCloud 不可用。
     // 协调块里不要再协调（会互相等待），也不要用 `Task.checkCancellation()`（那里不在任务里），用访问上的 `checkCancellation()`。
     // 上面那几个只读的查询在读不出目录时会同步协调着再读一次，在后台用要包在 `FileCoordination.offPool` 里。
 
@@ -259,7 +260,7 @@ extension WorkspaceStore {
     static func coordinatedCreateFile(
         _ data: Data,
         to url: URL,
-        isCurrent: @escaping @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
         try await coordinatedCreateEntry(at: url, isCurrent: isCurrent) { target in
             let item = UnfinishedItem(in: target.deletingLastPathComponent())
@@ -271,7 +272,7 @@ extension WorkspaceStore {
 
     @concurrent
     static func coordinatedCreateDirectory(
-        at url: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
+        at url: URL, isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
         try await coordinatedCreateEntry(at: url, isCurrent: isCurrent) { target in
             try FileManager.default.createDirectory(
@@ -304,7 +305,7 @@ extension WorkspaceStore {
     static func coordinatedRenameItem(
         from srcURL: URL,
         to dstURL: URL,
-        isCurrent: @escaping @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
         guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let isCaseOnly = FileNameCollisionRules.isCaseOnlyChange(
@@ -332,7 +333,7 @@ extension WorkspaceStore {
     /// 经临时名改名。两步在同一次协调里连着做：中间不等、不能取消，也不会遇上冻结，文件不会停在临时名上。
     @concurrent
     static func renameInTwoSteps(
-        from srcURL: URL, through tempName: String, to dstURL: URL, isCurrent: @escaping @Sendable () -> Bool = { true }
+        from srcURL: URL, through tempName: String, to dstURL: URL, isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
         guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(srcURL)
@@ -369,7 +370,7 @@ extension WorkspaceStore {
         from srcURL: URL,
         to dstURL: URL,
         isCaseOnlyRename: Bool = false,
-        isCurrent: @escaping @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
         guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(srcURL)
@@ -405,7 +406,7 @@ extension WorkspaceStore {
         to destination: URL,
         readingOptions: NSFileCoordinator.ReadingOptions = .withoutChanges,
         requiringDownloads: Bool = false,
-        isCurrent: @escaping @Sendable () -> Bool = { true }
+        isCurrent: @escaping @Sendable () -> Bool
     ) async throws {
         guard isCurrent() else { throw FileImportIssue.iCloudUnavailable }
         let access = SecurityScopedFileAccess(source)

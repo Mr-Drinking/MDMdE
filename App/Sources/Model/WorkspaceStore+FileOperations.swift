@@ -77,172 +77,107 @@ extension WorkspaceStore {
         return name
     }
 
+    /// `cloudPermit`：建在 iCloud 里的，点按时签的许可（`iCloudImportPermit(touching:)`）。下面几个都一样。
     func createDocument(
-        in folder: WorkspacePath,
-        named customName: String? = nil,
-        cloudPermit: ICloudImportPermit? = nil
+        in folder: WorkspacePath, named customName: String?, cloudPermit: ICloudImportPermit?
     ) async throws -> WorkspacePath {
+        try Self.checkPermit(cloudPermit, touching: [folder])
         let touched: Set<IndexPart> = [indexPart(of: folder)]
-        let permit: ICloudImportPermit?
-        if folder.isInICloud {
-            let resolved = try cloudPermit ?? iCloudImportPermit()
-            guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.iCloudUnavailable
-            }
-            permit = resolved
-        } else {
-            permit = nil
-        }
         guard let folderURL = creationFolderURL(folder) else { throw CocoaError(.fileNoSuchFile) }
         let name = try await newItemName(customName, in: folderURL, base: "未命名", ext: ".md")
         let targetName = DocumentFileNaming.normalizedNewFileName(name)
-        if folder.names.isEmpty {
-            guard FileTreeCreateRules.isValidAppRootFolderName(targetName, reservedNames: Self.reservedRootFolderNames) else {
-                throw CocoaError(.fileWriteInvalidFileName)
-            }
-        }
+        if folder.names.isEmpty { try validateRootFolderName(targetName) }
         let targetURL = folderURL.appending(path: targetName)
-        let title = (targetName as NSString).deletingPathExtension
-        try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: targetURL) {
-            permit?.isCurrent != false
-        }
+        try await createEmptyDocument(at: targetURL, cloudPermit: cloudPermit)
         let created = CreatedItem(at: targetURL)
-        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-        await rescan(touching: touched)
         let path = folder.appending(targetName)
-        guard permit?.isCurrent != false, url(for: path).map(created.isSame) == true else { throw CocoaError(.fileNoSuchFile) }
+        try await rescanBeforeOpening(in: touched, cloudPermit: cloudPermit)
+        guard url(for: path).map(created.isSame) == true else { throw CocoaError(.fileNoSuchFile) }
         return path
     }
 
-    func createDocumentAtFullLogicalPath(_ fullPath: WorkspacePath, cloudPermit: ICloudImportPermit? = nil) async throws -> WorkspacePath {
+    /// 新文稿里先放一行标题，和文件名一样。
+    private func createEmptyDocument(at url: URL, cloudPermit: ICloudImportPermit?) async throws {
+        let title = url.deletingPathExtension().lastPathComponent
+        try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: url) { cloudPermit?.isCurrent != false }
+    }
+
+    /// 建好以后重新扫描，扫完就要打开。扫的时候换了号，同一个路径已经是新账号里的另一篇，不能打开。
+    private func rescanBeforeOpening(in parts: Set<IndexPart>, cloudPermit: ICloudImportPermit?) async throws {
+        try await Self.whilePermitted(cloudPermit) { await rescan(touching: parts) }
+    }
+
+    func createDocumentAtFullLogicalPath(_ fullPath: WorkspacePath, cloudPermit: ICloudImportPermit?) async throws -> WorkspacePath {
+        try Self.checkPermit(cloudPermit, touching: [fullPath])
         let touched: Set<IndexPart> = [indexPart(of: fullPath)]
-        let isICloud = fullPath.isInICloud
-        let permit = isICloud ? try (cloudPermit ?? iCloudImportPermit()) : nil
-        if let permit, !permit.isCurrent || !canUseICloudImportGeneration(permit.generation) {
-            throw FileImportIssue.iCloudUnavailable
-        }
+        let path = try await placeDocument(at: fullPath, cloudPermit: cloudPermit)
+        try await rescanBeforeOpening(in: touched, cloudPermit: cloudPermit)
+        return path
+    }
 
-        // 直接放在本地或 iCloud 根目录的散文件（如 `Local://草稿.md`、`iCloud://草稿.md`）
+    /// 已经有的交回磁盘上真实的写法，没有的连同中间的文件夹一起建出来。
+    private func placeDocument(at fullPath: WorkspacePath, cloudPermit: ICloudImportPermit?) async throws -> WorkspacePath {
+        // 外部文件夹外面没有地方放
+        guard fullPath.parent != nil || !fullPath.isExternal else { throw CocoaError(.fileNoSuchFile) }
+        let fileName = FileNameCollisionRules.normalizedNFC(fullPath.name)
+        var folder: URL, path: WorkspacePath
         if fullPath.parent == nil {
-            // 外部文件夹外面没有地方放
-            guard !fullPath.isExternal else { throw CocoaError(.fileNoSuchFile) }
-            let fileName = FileNameCollisionRules.normalizedNFC(fullPath.name)
-            guard FileTreeCreateRules.isValidAppRootFolderName(fileName, reservedNames: Self.reservedRootFolderNames) else {
-                throw CocoaError(.fileWriteInvalidFileName)
-            }
-            guard let rootDir = isICloud ? permit?.root : documentsDirectoryURL else {
-                throw CocoaError(.fileNoSuchFile)
-            }
-            if let entry = await Self.findEntry(in: rootDir, matching: fileName) {
-                guard !entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
-                await rescan(touching: touched)
-                guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-                return fullPath.container.appending(entry.name)
-            }
-            let fileURL = rootDir.appending(path: fileName)
-            let title = fileURL.deletingPathExtension().lastPathComponent
-            try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL) {
-                permit?.isCurrent != false
-            }
-            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            await rescan(touching: touched)
-            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            return fullPath.container.appending(fileName)
-        }
-
-        guard let wsRoot = urlByLogicalPath[fullPath.root] else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        let parts = fullPath.names.dropFirst().map(FileNameCollisionRules.normalizedNFC)
-        guard parts.allSatisfy(FileTreeCreateRules.isValidItemName)
-        else { throw CocoaError(.fileWriteInvalidFileName) }
-
-        var currentDir = wsRoot
-        var resolved = fullPath.root
-        for segment in parts.dropLast() {
-            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            if let entry = await Self.findEntry(in: currentDir, matching: segment) {
-                guard entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
-                currentDir = currentDir.appending(path: entry.name)
-                resolved = resolved.appending(entry.name)
-            } else {
-                let nextDir = currentDir.appending(path: segment, directoryHint: .isDirectory)
-                try await Self.coordinatedCreateDirectory(at: nextDir) { permit?.isCurrent != false }
-                currentDir = nextDir
-                resolved = resolved.appending(segment)
+            // 直接放在本地或 iCloud 根目录的散文件（如 `Local://草稿.md`、`iCloud://草稿.md`）
+            try validateRootFolderName(fileName)
+            guard let root = fullPath.isInICloud ? cloudPermit?.root : documentsDirectoryURL else { throw CocoaError(.fileNoSuchFile) }
+            (folder, path) = (root, fullPath.container)
+        } else {
+            guard let root = urlByLogicalPath[fullPath.root] else { throw CocoaError(.fileNoSuchFile) }
+            let parts = fullPath.names.dropFirst().map(FileNameCollisionRules.normalizedNFC)
+            guard parts.allSatisfy(FileTreeCreateRules.isValidItemName) else { throw CocoaError(.fileWriteInvalidFileName) }
+            (folder, path) = (root, fullPath.root)
+            for segment in parts.dropLast() {
+                if let entry = await Self.findEntry(in: folder, matching: segment) {
+                    guard entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
+                    folder = folder.appending(path: entry.name)
+                    path = path.appending(entry.name)
+                } else {
+                    folder = folder.appending(path: segment, directoryHint: .isDirectory)
+                    path = path.appending(segment)
+                    try await Self.coordinatedCreateDirectory(at: folder) { cloudPermit?.isCurrent != false }
+                }
             }
         }
-
-        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-        let fileName = parts.last!
-        if let entry = await Self.findEntry(in: currentDir, matching: fileName) {
+        if let entry = await Self.findEntry(in: folder, matching: fileName) {
             guard !entry.isFolder else { throw CocoaError(.fileWriteFileExists) }
-            await rescan(touching: touched)
-            guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-            return resolved.appending(entry.name)
+            return path.appending(entry.name)
         }
-
-        let fileURL = currentDir.appending(path: fileName)
-        let title = fileURL.deletingPathExtension().lastPathComponent
-        try await Self.coordinatedCreateFile(TextNormalizer.encode("# \(title)\n\n"), to: fileURL) {
-            permit?.isCurrent != false
-        }
-        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-        await rescan(touching: touched)
-        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-        return resolved.appending(fileName)
+        try await createEmptyDocument(at: folder.appending(path: fileName), cloudPermit: cloudPermit)
+        return path.appending(fileName)
     }
 
     func createFolder(
-        in folder: WorkspacePath,
-        named customName: String? = nil,
-        cloudPermit: ICloudImportPermit? = nil
+        in folder: WorkspacePath, named customName: String?, cloudPermit: ICloudImportPermit?
     ) async throws -> WorkspacePath {
+        try Self.checkPermit(cloudPermit, touching: [folder])
         let touched: Set<IndexPart> = [indexPart(of: folder)]
-        let permit: ICloudImportPermit?
-        if folder.isInICloud {
-            let resolved = try cloudPermit ?? iCloudImportPermit()
-            guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.iCloudUnavailable
-            }
-            permit = resolved
-        } else {
-            permit = nil
-        }
         guard let folderURL = creationFolderURL(folder) else { throw CocoaError(.fileNoSuchFile) }
         let targetName = try await newItemName(
             customName, in: folderURL, base: "未命名文件夹", excluding: folder.names.isEmpty ? Self.reservedRootFolderNames : []
         )
         if folder.names.isEmpty { try validateRootFolderName(targetName) }
         let targetURL = folderURL.appending(path: targetName, directoryHint: .isDirectory)
-        try await Self.coordinatedCreateDirectory(at: targetURL) { permit?.isCurrent != false }
+        try await Self.coordinatedCreateDirectory(at: targetURL) { cloudPermit?.isCurrent != false }
         let created = CreatedItem(at: targetURL)
-        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-        await rescan(touching: touched)
         let path = folder.appending(targetName)
-        guard permit?.isCurrent != false,
-              isFolder(path), url(for: path).map(created.isSame) == true
-        else { throw CocoaError(.fileNoSuchFile) }
+        try await rescanBeforeOpening(in: touched, cloudPermit: cloudPermit)
+        guard isFolder(path), url(for: path).map(created.isSame) == true else { throw CocoaError(.fileNoSuchFile) }
         return path
     }
 
     // MARK: - 重新命名
 
-    func rename(path: WorkspacePath, to newNameRaw: String, cloudPermit: ICloudImportPermit? = nil) async throws -> WorkspacePath {
+    func rename(path: WorkspacePath, to newNameRaw: String, cloudPermit: ICloudImportPermit?) async throws -> WorkspacePath {
+        try Self.checkPermit(cloudPermit, touching: [path])
         let touched: Set<IndexPart> = [indexPart(of: path)]
         let newName = FileNameCollisionRules.normalizedNFC(newNameRaw)
         guard FileTreeCreateRules.isValidItemName(newName) else {
             throw CocoaError(.fileWriteInvalidFileName)
-        }
-        let permit: ICloudImportPermit?
-        if path.isInICloud {
-            let resolved = try cloudPermit ?? iCloudImportPermit()
-            guard resolved.isCurrent, canUseICloudImportGeneration(resolved.generation) else {
-                throw FileImportIssue.iCloudUnavailable
-            }
-            permit = resolved
-        } else {
-            permit = nil
         }
         let newPath = path.container.appending(newName)
         if let ws = workspace(at: path), ws.isManagedRootFolder, let srcURL = ws.rootURL {
@@ -255,7 +190,7 @@ extension WorkspaceStore {
             let dstURL = parentDir.appending(path: newName)
             return try await withSuppressedDiff(prefixes: [path, newPath]) {
                 do {
-                    try await Self.coordinatedRenameItem(from: srcURL, to: dstURL) { permit?.isCurrent != false }
+                    try await Self.coordinatedRenameItem(from: srcURL, to: dstURL) { cloudPermit?.isCurrent != false }
                 } catch {
                     await rescan(touching: touched)
                     throw error
@@ -273,15 +208,11 @@ extension WorkspaceStore {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
         }
-        let srcURL: URL
-        if isCloudOnlyFile(path) {
-            srcURL = try await ensureDownloaded(path: path)
-        } else {
+        let srcURL = try await Self.whilePermitted(cloudPermit) {
+            if isCloudOnlyFile(path) { return try await ensureDownloaded(path: path) }
             guard let url = urlByLogicalPath[path] else { throw CocoaError(.fileNoSuchFile) }
-            srcURL = url
+            return url
         }
-        guard permit?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
-
         if srcURL.lastPathComponent == newName { return path }
         let parentDir = srcURL.deletingLastPathComponent()
         guard await !Self.hasConflictingEntry(in: parentDir, matching: newName, excludingExact: srcURL.lastPathComponent) else {
@@ -290,7 +221,7 @@ extension WorkspaceStore {
         let dstURL = parentDir.appending(path: newName)
         return try await withSuppressedDiff(prefixes: [path, newPath]) {
             do {
-                try await Self.coordinatedRenameItem(from: srcURL, to: dstURL) { permit?.isCurrent != false }
+                try await Self.coordinatedRenameItem(from: srcURL, to: dstURL) { cloudPermit?.isCurrent != false }
             } catch {
                 await rescan(touching: touched)
                 throw error
@@ -318,14 +249,11 @@ extension WorkspaceStore {
         }
     }
 
+    /// `targets`：提问那一刻各是哪一个。没认下来的不删，不在这里现认：现认的可能已经换过了。
     func trashOrDelete(
-        paths: [WorkspacePath], permanently: Bool = false, confirmed: [WorkspacePath: DeleteTarget]? = nil
+        paths: [WorkspacePath], permanently: Bool, confirmed targets: [WorkspacePath: DeleteTarget]
     ) async throws -> DeleteResult {
         let touched: Set<IndexPart> = Set(paths.map(indexPart(of:)))
-        var targets = confirmed ?? [:]
-        if confirmed == nil {
-            for path in paths { targets[path] = deleteTarget(for: path) }
-        }
         var result = DeleteResult(deletedPaths: [], needsPermanentConfirmation: [])
         return try await withSuppressedDiff(prefixes: paths) {
             for path in paths {
@@ -349,8 +277,9 @@ extension WorkspaceStore {
                         }
                     }
                 } catch {
+                    let isCloudGone = targets[path]?.cloud?.isCurrent == false
                     if !result.deletedPaths.isEmpty { await rescan(touching: touched) }
-                    throw PartialFileOperationError(completed: result, underlying: error)
+                    throw PartialFileOperationError(completed: result, underlying: isCloudGone ? FileImportIssue.iCloudUnavailable : error)
                 }
                 if isManagedRoot { managedRootFolderWasDeleted(path) }
                 result.deletedPaths.append(path)

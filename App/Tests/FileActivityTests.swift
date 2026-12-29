@@ -171,7 +171,7 @@ final class FileActivityTests: XCTestCase {
         let lock = try await holdCopyDirectory(env.cloud.appending(path: "云夹"))
         env.window.rename(path: "iCloud://云夹/云稿.md", to: "改了.md")
         try await waitUntil { !env.window.fileActivities(on: "iCloud://云夹/云稿.md").isEmpty }
-        env.store.setICloudFrozen(true)
+        env.store.loseICloud()
         let activity = try XCTUnwrap(env.window.fileActivities(on: "iCloud://云夹/云稿.md").first, "变灰的那一行也要能取消")
         env.window.shared.fileActivities.cancel(activity)
         lock.signal()

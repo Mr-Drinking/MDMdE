@@ -54,7 +54,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
             ("另存副本", {
                 _ = try await CoordinatedSessionFiles().writeCopy(big, in: folder, base: "副本", ext: ".md", createDirectory: false, guarding: nil)
             }),
-            ("新建", { try await WorkspaceStore.coordinatedCreateFile(big, to: folder.appending(path: "新.md")) }),
+            ("新建", { try await WorkspaceStore.coordinatedCreateFile(big, to: folder.appending(path: "新.md")) { true } }),
         ]
         for (name, write) in writes {
             let failed = await withFileSizeLimit(1 << 20) { await Task { try await write() }.result }
@@ -261,7 +261,7 @@ final class UnfinishedFileOperationTests: XCTestCase {
             action(window)
             try await Task.sleep(for: .milliseconds(200))
             XCTAssertNil(window.pendingErrorAlert, name)
-            env.store.setICloudFrozen(true)
+            env.store.loseICloud()
             lock.signal()
             try await waitUntil(name) { window.pendingErrorAlert != nil }
             let alert = try XCTUnwrap(window.pendingErrorAlert, name)

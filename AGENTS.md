@@ -175,10 +175,10 @@ cd spikes/06-device-bench && xcodegen generate && xcodebuild -scheme DeviceBench
   有删除、同名替换或新建云端默认文件夹的提问时，按钮捕获当次请求，操作前复核目标身份或连接代次。
 - 提示框、文件选择器、快速查看一律经`WindowModel.ask`排队，由`DialogPresenter`在自己的窗口里弹，不用SwiftUI的`.alert`、`.confirmationDialog`、`.fileImporter`、`.quickLookPreview`；
   后台出的错不弹框，经`SharedAppStore.report`进横幅（ADR-007「弹窗和横幅」）。
-- iCloud异常（未登录、系统关云盘、换号、账号标识读不出、容器不可用）走`MarkdownCore.ICloudFreezeMachine`与`SessionPool.freezeICloudSessions`同步整块冻结：
+- iCloud异常（未登录、系统关云盘、换号、账号标识读不出、容器不可用）时同步整块冻结。冻没冻只记一份，在`WorkspaceStore.iCloudFreeze`（`MarkdownCore.ICloudFreezeMachine`），会话池、界面都来读，不另存。
   在第一次`await`之前永久锁死旧`UIDocument`、解绑路径、保留所有iCloud页只读、撤下「斟酌笔记」询问并改由`WorkspaceStore.frozenICloudTree`灰显文件树；恢复后不自动解冻，等用户点「重新载入」统一换用全新`UIDocument`按「本地备份与恢复」核对（ADR-007「iCloud整块冻结与恢复」）。
-  换号只看读到的账号，通知只是提醒去核对，不配对、不等待。冻结代次和`iCloudImportFence`要等通知到了才推进，身份可能先变：iCloud里每个写入点在写之前另外核对实时身份（`ICloudAccountCheck`），
-  按钮和选择器在发起时绑定许可。
+  换号只看读到的账号，通知只是提醒去核对，不配对、不等待。冻结代次和`iCloudImportFence`要等通知到了才推进，身份可能先变：iCloud里每个写入点在写之前另外核对实时身份（`ICloudAccountCheck`）。
+  文件操作凭点按那一刻签的许可（`ICloudImportPermit`），一路传到写盘；没带的入口直接拒绝，不补签。许可只在入口、写盘、打开前看，中间要等的步骤用`whilePermitted`包着，别处不再加检查（ADR-007「iCloud的写入许可」）。
 - 文稿重载与脏状态统一用 `DocumentSaveSnapshot.sameText` 按 UTF-8 字节比较。个人收藏存成条目（位置、是不是文件夹、收藏时间，iCloud 条目另记账号，
   `MarkdownCore.FavoriteEntry`），按收藏时间排；设置与收藏同步每项一个 KVS 键，编排在 `MarkdownCore.PreferencesSyncEngine`，App 只做接线。
   合并前查前提（账号、云端标记、本机读得出），基线只记读回一致的，先删后加、按全部键数核对上限；读不出不当成空（ADR-007「设置与收藏同步」）。

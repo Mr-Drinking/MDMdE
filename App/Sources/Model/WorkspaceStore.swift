@@ -138,11 +138,14 @@ final class WorkspaceStore {
         }
     }
 
-    /// R11 整块冻结态：冻结时实时索引中移除全部 iCloud 项（阻断读写、搜索与文件操作），
-    /// 另存一份只读快照供文件树灰显。
-    private(set) var isICloudFrozen = false
-    private(set) var frozenICloudTree: FrozenICloudTreeSnapshot?
-    @ObservationIgnored private var lastNonEmptyICloudTree: FrozenICloudTreeSnapshot?
+    /// iCloud 冻没冻、接上没有（R11）。只记在这一处，会话池、共享状态和界面都来读，不另存。
+    /// 信号由 `SharedAppStore` 送进来，冻结时要锁会话、撤索引，也由它按先后来调；没有它的时候（只测存储）算正常。
+    private(set) var iCloudFreeze = ICloudFreezeMachine(initiallyNormal: true)
+    var isICloudFrozen: Bool { iCloudFreeze.isFrozen }
+    /// 冻结期间实时索引里没有 iCloud 的，文件树照冻结前最后的样子灰着。
+    var frozenICloudTree: FrozenICloudTreeSnapshot? { isICloudFrozen ? lastICloudTree : nil }
+    /// 正常时最近一次列出来的 iCloud 部分，空的为 nil。冻结期间不动。
+    @ObservationIgnored private var lastICloudTree: FrozenICloudTreeSnapshot?
     var hasFrozenICloudTree: Bool { frozenICloudTree.map { !$0.isEmpty } ?? false }
 
     /// 最近一次接上过的专属 iCloud 容器 Documents 地址：冻结或不可用期间 `iCloudState` 变为 `.unavailable` 时
@@ -558,10 +561,13 @@ final class WorkspaceStore {
         rootLooseFilesBySection = [.local: localPart.looseFiles, .iCloud: iCloudPart?.looseFiles ?? []].filter { !$0.value.isEmpty }
         guard !isICloudFrozen else { return }
         if iCloudState == .disabledByUser {
-            lastNonEmptyICloudTree = nil
-        } else if iCloudState.isAvailable, indexedICloudDocumentsURL != nil {
-            let captured = captureLiveICloudTreeSnapshot()
-            lastNonEmptyICloudTree = captured.isEmpty ? nil : captured
+            lastICloudTree = nil
+        } else if let part = iCloudPart, iCloudState.isAvailable, indexedICloudDocumentsURL != nil {
+            let tree = FrozenICloudTreeSnapshot(
+                workspaces: workspaces.filter(\.isICloud), folders: part.index.folders, files: part.index.files,
+                childPaths: part.index.childPaths, rootLooseFiles: part.looseFiles
+            )
+            lastICloudTree = tree.isEmpty ? nil : tree
         }
     }
 
@@ -778,37 +784,30 @@ final class WorkspaceStore {
             && !iCloudImportsSuspended && iCloudImportFence.generation == generation
     }
 
-    private func captureLiveICloudTreeSnapshot() -> FrozenICloudTreeSnapshot {
-        FrozenICloudTreeSnapshot(
-            workspaces: workspaces.filter(\.isICloud),
-            folders: iCloudPart?.index.folders ?? [],
-            files: iCloudPart?.index.files ?? [],
-            childPaths: iCloudPart?.index.childPaths ?? [:],
-            rootLooseFiles: iCloudPart?.looseFiles ?? []
-        )
+    /// App 启动时按存下的开关、账号重新开始。
+    func startICloudFreeze(_ machine: ICloudFreezeMachine) { iCloudFreeze = machine }
+
+    /// 送一个信号进去。返回里说要冻结的，调用方先锁会话，再调 `withdrawICloudIndex`。
+    func applyICloudFreezeSignal(_ signal: ICloudFreezeSignal, hasFrozenItems: Bool = false) -> ICloudFreezeTransition {
+        iCloudFreeze.apply(signal, hasFrozenItems: hasFrozenItems)
     }
 
-    /// 同步切入或解除 R11 iCloud 冻结：冻结时立刻保留一份只读快照供灰显，并从实时索引移除全部 iCloud 项且作废在途下载与扫描。
-    func setICloudFrozen(_ frozen: Bool) {
-        if frozen {
-            if !isICloudFrozen {
-                let live = captureLiveICloudTreeSnapshot()
-                let chosen = live.isEmpty ? lastNonEmptyICloudTree : live
-                if let chosen, !chosen.isEmpty {
-                    frozenICloudTree = chosen
-                }
-            }
-            isICloudFrozen = true
-            _ = beginICloudImportTransition()
-            // 从实时索引里拿掉；正在扫的那一次不作数，等着它的人放行
-            applyICloudPart(nil, documents: nil)
-            composeIndex()
-            announceIndex()
-            scans.request(.iCloud)
-        } else {
-            isICloudFrozen = false
-            frozenICloudTree = nil
-        }
+    /// 冻结着的页都重新载入好了，或者最后一个也关掉了：解除冻结。凭据发出以后又冻结过的返回 false。
+    func endICloudFreeze(_ ticket: ICloudFreezeMachine.ReloadTicket) -> Bool {
+        guard iCloudFreeze.finishReload(ticket: ticket) else { return false }
+        // 记着的是旧账号的，新账号还没扫出来又冻结的话，不能拿它来灰着列
+        if ticket.accountChanged { lastICloudTree = nil }
+        return true
+    }
+
+    /// 冻结时同步调，在会话锁好以后：从实时索引里拿掉全部 iCloud 项（阻断读写、搜索与文件操作），在途的下载、扫描和许可当场作废。
+    func withdrawICloudIndex() {
+        beginICloudImportTransition()
+        // 正在扫的那一次不作数，等着它的人放行
+        applyICloudPart(nil, documents: nil)
+        composeIndex()
+        announceIndex()
+        scans.request(.iCloud)
     }
 
     /// 冻结期间仅更新底层容器可用性（例如回到 `.available` 等待用户点「重新载入」），不解除冻结也不写进实时索引。
@@ -832,11 +831,7 @@ final class WorkspaceStore {
         if let docsURL = state.documentsURL {
             lastKnownICloudDocumentsDirectoryURL = docsURL
         }
-        if state == .disabledByUser {
-            lastNonEmptyICloudTree = nil
-            frozenICloudTree = nil
-            isICloudFrozen = false
-        }
+        if state == .disabledByUser { lastICloudTree = nil }
         // 状态已经换上。导入也会等同一轮扫描，不能依赖两个等待者恢复的次序。
         // 更新旧状态时仍要挡住已收到、尚未处理的新一代通知。
         if let generation, pendingICloudImportGeneration == generation {

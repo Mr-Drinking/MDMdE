@@ -85,8 +85,8 @@ extension WorkspaceStore {
         let ownCloud = isOwnICloudContainerURL(url)
         if ownCloud && !isICloudContainerAvailable { throw ICloudDriveDisabledError.file }
         let sourceCloud = ownCloud ? try iCloudImportPermit() : nil
-        let startingCloudGeneration = pickerTarget == nil && defaultLocation == .iCloud && acceptsNewICloudItems
-            ? iCloudImportFence.generation : nil
+        // 落点和许可现在就定，等完再定的话，中间换了号就落进新账号。用不上的（已经在工作区里）定不下来也不要紧
+        let chosen = Result { try pickerTarget ?? importDestinationSnapshot(toolbarDestination(for: defaultLocation)) }
         let sourceKey = Self.incomingPathKey(url)
         var delivery = inbox
         if delivery == nil && isInboxItem(url) {
@@ -104,21 +104,16 @@ extension WorkspaceStore {
             return .inPlace(path: path, cloud: sourceCloud)
         }
 
-        if let generation = startingCloudGeneration, !canUseICloudImportGeneration(generation) {
-            throw FileImportIssue.iCloudUnavailable
-        }
-        // 选择器发起时定下的云端落点：换号或冻结以后不再拷进去。已在工作区里的文稿上面已经原地打开。
-        if let cloud = pickerTarget?.cloud, !cloud.isCurrent || !canUseICloudImportGeneration(cloud.generation) {
-            throw FileImportIssue.iCloudUnavailable
-        }
-        let destination = pickerTarget?.destination ?? toolbarDestination(for: defaultLocation)
+        // 换号或冻结以后不再拷进去。已在工作区里的文稿上面已经原地打开。
+        let target = try chosen.get()
+        guard target.cloud?.isCurrent != false else { throw FileImportIssue.iCloudUnavailable }
         let sourceIdentity = delivery?.identity ?? ImportDiskIdentity(at: url)
         if let pending = pendingIncomingCopies[sourceKey] {
             // 同一交付的回调可复用已复制的结果。选择器主动重试、来源改写或换了目标时重新导入。
             if let delivery, delivery == pending.inbox { return .copy(pending) }
             if delivery == nil, pending.inbox == nil, !fromPicker,
                let sourceIdentity, sourceIdentity == pending.sourceIdentity,
-               pending.target.destination == destination, pending.target.cloud?.isCurrent != false,
+               pending.target.destination == target.destination, pending.target.cloud?.isCurrent != false,
                pending.diskItem.sourceCloud?.isCurrent != false {
                 return .copy(pending.asReused())
             }
@@ -129,7 +124,6 @@ extension WorkspaceStore {
            marker.source == delivery.identity, marker.digest == delivery.digest {
             throw FileImportIssue.copiedButNotOpened(marker.copiedName)
         }
-        let target = try pickerTarget ?? importDestinationSnapshot(destination)
         // 直接复制符号链接会使稿件仍指向原件。对未索引的文件链接只取所指向的普通文件。
         let source: URL
         if (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true {
@@ -155,7 +149,7 @@ extension WorkspaceStore {
             )
             inboxCopyMarkers = markers
         }
-        await rescan(touching: [indexPart(of: destination)])
+        await rescan(touching: [indexPart(of: target.destination)])
         return .copy(pending)
     }
 

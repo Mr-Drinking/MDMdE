@@ -82,7 +82,7 @@ struct CoordinatedSessionFiles: SessionFileSystem {
     }
 
     func move(from source: URL, to target: URL) async throws {
-        try await WorkspaceStore.coordinatedMoveItem(from: source, to: target)
+        try await WorkspaceStore.coordinatedMoveItem(from: source, to: target) { true }
     }
 
     func move(from source: URL, to target: URL, isCurrent: @escaping @Sendable () -> Bool) async throws {

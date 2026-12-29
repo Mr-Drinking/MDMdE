@@ -467,9 +467,9 @@ final class AttachmentPasteTests: XCTestCase {
     }
 }
 
-/// 图片要等测试放行才读得出来的粘贴项。
+/// 图片要等测试放行才读得出来的粘贴项（`ICloudFreezeIntegrationTests` 也用）。
 @MainActor
-private final class SlowPasteItem: NSObject, UITextPasteItem {
+final class SlowPasteItem: NSObject, UITextPasteItem {
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
         private var completion: ((Data?, (any Error)?) -> Void)?

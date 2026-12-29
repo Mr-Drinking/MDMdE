@@ -202,8 +202,6 @@ final class DocumentSession: DocumentSessionCore {
     /// 串行化同一会话内的并发附件落盘（如同时粘贴多张截屏），避免同秒内竞态生成相同文件名或重复建目录。
     @ObservationIgnored private var pendingAttachmentSave: Task<Void, Never>?
     @ObservationIgnored private let cloudAccountCheck: (() -> ICloudAccountCheck)?
-    /// 附件落盘前签发云端写入许可（冻结或换号时同步失效）。
-    @ObservationIgnored private let cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)?
 
     init(
         id: SessionID = SessionID(),
@@ -213,7 +211,6 @@ final class DocumentSession: DocumentSessionCore {
         isCloudOnlyProvider: ((WorkspacePath) -> Bool)? = nil,
         downloadCloudFile: ((WorkspacePath) async throws -> URL)? = nil,
         cloudAccountCheck: (() -> ICloudAccountCheck)? = nil,
-        cloudAttachmentPermitProvider: (() -> ICloudImportPermit?)? = nil,
         preferences: EditorPreferences,
         onOpenLink: @escaping OpenLink,
         onShowToast: @escaping (String) -> Void,
@@ -228,7 +225,6 @@ final class DocumentSession: DocumentSessionCore {
         self.isCloudOnlyInStore = isCloudOnlyProvider ?? { _ in false }
         self.downloadCloudFile = downloadCloudFile
         self.cloudAccountCheck = cloudAccountCheck
-        self.cloudAttachmentPermitProvider = cloudAttachmentPermitProvider
         self.defaultPreferences = preferences
         self.onOpenLink = onOpenLink
         self.onShowToast = onShowToast
@@ -491,6 +487,7 @@ final class DocumentSession: DocumentSessionCore {
         controller.imagePasteFormat = { [weak self] in
             self?.imagePasteFormat() ?? .original
         }
+        controller.currentDocument = { [weak self] in self?.document }
         controller.onTopLineChanged = { [weak self] line in
             guard let self else { return }
             self.windows[windowID]?.liveTopLine = line
@@ -673,6 +670,9 @@ final class DocumentSession: DocumentSessionCore {
     /// 把粘贴或拖入的原件（粘贴模块拷在临时目录里的那份）挪进附件文件夹，返回插进文稿的相对路径和存下来的文件名。
     /// 有原文件名就沿用，重名时加序号（`MarkdownCore.AttachmentMarkup.fileName`）。附件文件夹的位置和名字按所在根文件夹的设置
     /// （`MarkdownCore.AssetFolderRules`）：逻辑路径少一段，磁盘上就往上一级。没存成返回 nil，那时已经告诉用户原因。
+    ///
+    /// 能不能写看文稿自己的写入检查，和存正文一样，在等之前取：iCloud 冻结时这份文稿永久锁写，重新载入换的是新的一份，
+    /// 等完再取就拿到新账号那一份的。
     private func saveAttachment(
         fileAt source: URL,
         suggestedName: String?,
@@ -735,23 +735,10 @@ final class DocumentSession: DocumentSessionCore {
         }
 
         let previousSave = pendingAttachmentSave
+        let permitsWrite = document.backgroundWriteCheck
         let saveTask = Task<AttachmentSaveOutcome, Never> {
             await previousSave?.value
-            guard self.canEdit, !self.isCheckingExternalRemoval else { return .cancelled }
-            let doc = self.document
-            let isCloud = logicalPath.isInICloud || doc.cloudDocument
-            let cloudPermit: ICloudImportPermit?
-            if isCloud, let permitProvider = self.cloudAttachmentPermitProvider {
-                guard let permit = permitProvider() else { return .cancelled }
-                cloudPermit = permit
-            } else {
-                cloudPermit = nil
-            }
-            let docWriteCheck = doc.backgroundWriteCheck
-            let permitsWrite: @Sendable () -> Bool = {
-                docWriteCheck() && cloudPermit?.isCurrent != false
-            }
-            guard permitsWrite() else { return .cancelled }
+            guard self.canEdit, !self.isCheckingExternalRemoval, permitsWrite() else { return .cancelled }
             @Sendable func ancestorDirectory(levelsUp: Int) -> URL {
                 var folder = documentFolder
                 for _ in 0..<levelsUp { folder = folder.deletingLastPathComponent() }
@@ -783,13 +770,11 @@ final class DocumentSession: DocumentSessionCore {
                     }
                     targetFolderName = existing
                 } else {
-                    guard permitsWrite() else { return .cancelled }
                     targetFolderName = choice.folderName
                     let newDir = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
                     // 不连上级一起建：等的时候整个文件夹被挪走了的话，会在原址又造一个只有附件的文件夹
                     guard (try? fm.createDirectory(at: newDir, withIntermediateDirectories: false)) != nil else { return .failed }
                 }
-                guard permitsWrite() else { return .cancelled }
                 let directory = coordinatedParent.appending(path: targetFolderName, directoryHint: .isDirectory)
                 let fileName = WorkspaceStore.uniqueFileNameUnCoordinated(
                     in: directory, base: name.base, ext: name.ext.isEmpty ? "" : ".\(name.ext)", separator: "-"
@@ -798,9 +783,11 @@ final class DocumentSession: DocumentSessionCore {
                 defer { item.discard() }
                 // 优先直接挪过去（视频可能很大）；跨卷、外接盘或第三方 FileProvider 拒绝 moveItem 时回退 copyItem
                 guard (try? fm.moveItem(at: source, to: item.url)) != nil
-                    || (try? fm.copyItem(at: source, to: item.url)) != nil,
-                    (try? item.finish(as: fileName)) != nil
+                    || (try? fm.copyItem(at: source, to: item.url)) != nil
                 else { return .failed }
+                // 大视频拷得久，这中间可能换了号
+                guard permitsWrite() else { return .cancelled }
+                guard (try? item.finish(as: fileName)) != nil else { return .failed }
                 return .saved(SavedAttachment(
                     linkPath: AssetFolderRules.linkPath(levelsUp: choice.levelsUp, folderName: targetFolderName, fileName: fileName),
                     fileName: fileName

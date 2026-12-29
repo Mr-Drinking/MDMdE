@@ -84,9 +84,6 @@ final class DocumentSessionPool: SessionPool<DocumentSession> {
                     }
                 },
                 cloudAccountCheck: store?.cloudAccountCheck,
-                cloudAttachmentPermitProvider: store.map { store in
-                    { [weak store] in try? store?.iCloudImportPermit() }
-                },
                 preferences: preferences,
                 onOpenLink: onOpenLink,
                 onShowToast: onShowToast,

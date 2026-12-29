@@ -5,9 +5,11 @@
 import Foundation
 import Observation
 
-/// 池只读取工作区的路径映射。文件索引、占位符和下载仍归工作区管理。
+/// 池只读取工作区的路径映射和 iCloud 冻没冻。文件索引、占位符和下载仍归工作区管理。
 @MainActor
 public protocol SessionWorkspace: AnyObject {
+    /// iCloud 冻没冻、接上没有。只记在工作区里，池不另存。
+    var iCloudFreeze: ICloudFreezeMachine { get }
     /// 外部文件夹各叫什么，写报错用。
     var externalNames: ExternalFolderNames { get }
     func url(for path: WorkspacePath) -> URL?
@@ -262,7 +264,8 @@ open class SessionPool<Session: DocumentSessionCore> {
     public func restore(_ draft: SessionBackup, at url: URL?, create: () -> Session) -> Session? {
         guard sessions[draft.id] == nil else { return nil }
         let path = draft.logicalPath
-        let shouldRestoreFrozen = !draft.detached && path.isInICloud && isICloudFrozen
+        let freeze = !draft.detached && path.isInICloud ? store?.iCloudFreeze : nil
+        let shouldRestoreFrozen = freeze?.isFrozen == true
         let current = url.flatMap { backupOrigin?(path, $0) }
         let attach = !shouldRestoreFrozen && !draft.detached && draft.origin.sameLocation(current)
             && !isBusy(path) && sessionIDByPath[path] == nil && existingSession(for: path) == nil
@@ -270,8 +273,8 @@ open class SessionPool<Session: DocumentSessionCore> {
         guard created.id == draft.id, created.logicalPath == path else { return nil }
         created.pendingRecovery = draft
         created.backing.chosenEncoding = draft.confirmedEncoding
-        if shouldRestoreFrozen {
-            created.freeze(generation: max(freezeGeneration, 1))
+        if let freeze, shouldRestoreFrozen {
+            created.freeze(generation: freeze.freezeGeneration)
         } else if !attach {
             created.detach(.deletedRemotely)
         }
@@ -493,9 +496,8 @@ open class SessionPool<Session: DocumentSessionCore> {
     }
 
     private var fileOperations: [UUID: FileOperationProtection] = [:]
-    public private(set) var isICloudFrozen = false
-    public private(set) var isICloudColdStartConnecting = false
-    public private(set) var freezeGeneration: UInt64 = 0
+    public var isICloudFrozen: Bool { store?.iCloudFreeze.isFrozen == true }
+    /// 冻结时的容器。逻辑路径不在 iCloud 里、文件却在它里面的，也不能动。
     private var frozenICloudRoot: URL?
     @ObservationIgnored private var activeFrozenReload: (generation: UInt64, task: Task<[SessionID: DocumentSessionCore.ReloadFrozenOutcome], Never>)?
     public var isReloadingFrozenICloud: Bool { activeFrozenReload != nil }
@@ -505,36 +507,20 @@ open class SessionPool<Session: DocumentSessionCore> {
     public var hasFrozenSessions: Bool { sessions.values.contains { !$0.isClosed && $0.isFrozen } }
     public func frozenSessionIDs() -> Set<SessionID> { Set(sessions.values.filter { !$0.isClosed && $0.isFrozen }.map(\.id)) }
 
-    public func setICloudColdStartConnecting(_ connecting: Bool) {
-        isICloudColdStartConnecting = connecting
-    }
-
-    public func clearICloudFreezeIfNoFrozenSessions() {
-        guard !hasFrozenSessions, activeFrozenReload == nil else { return }
-        isICloudFrozen = false
-        frozenICloudRoot = nil
-    }
-
     /// 同步冻结全部 iCloud 会话：写盘立刻锁死、从路径槽位解绑、有改动者立即写本地备份；
-    /// 没有标签页指着也没有改动的干净会话随后关闭，有改动的留在会话池里。
+    /// 没有标签页指着也没有改动的干净会话随后关闭，有改动的留在会话池里。`generation` 是状态机这次冻结的代次。
     @discardableResult
     public func freezeICloudSessions(
         generation: UInt64,
         oldRoot: URL?,
         activeTabSessionIDs: Set<SessionID> = []
     ) -> Set<SessionID> {
-        isICloudFrozen = true
-        isICloudColdStartConnecting = false
-        if generation > freezeGeneration {
-            freezeGeneration = generation
-        }
         // 正在进行的重载当场作废，不等停在协调上的那篇：恢复以后马上能再点「重新载入」。
         activeFrozenReload = nil
         for step in frozenReloadSteps { step.finish(.stayedFrozen) }
         if let oldRoot {
             frozenICloudRoot = oldRoot
         }
-        let effectiveGeneration = max(freezeGeneration, 1)
         var frozenIDs: Set<SessionID> = []
         var unreferencedCleanIDs: [SessionID] = []
         for session in Array(sessions.values) {
@@ -549,7 +535,7 @@ open class SessionPool<Session: DocumentSessionCore> {
                         || files.isSameOrDescendant(session.fileURL, of: $0)
                 } == true
             guard isICloud else { continue }
-            let didFreeze = session.freeze(generation: effectiveGeneration)
+            let didFreeze = session.freeze(generation: generation)
             unbind(session)
             guard didFreeze else { continue }
             frozenIDs.insert(session.id)
@@ -607,18 +593,10 @@ open class SessionPool<Session: DocumentSessionCore> {
         let frozenSessions = sessions.values
             .filter { !$0.isClosed && $0.isFrozen && $0.frozenGeneration == expectedGeneration }
             .sorted { $0.logicalPath < $1.logicalPath }
-        let stillNormal: () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return isStillNormal() && self.freezeGeneration == expectedGeneration
-        }
-
-        guard !frozenSessions.isEmpty else {
-            liftFreezeAfterReload(outcomes: [:], stillNormal: stillNormal)
-            return [:]
-        }
+        guard !frozenSessions.isEmpty else { return [:] }
 
         // 阶段 1：各篇一起打开、暂存，都不写盘。每篇有时限，互不等待。
-        var preparedOutcomes = await runFrozenReloadStep(on: frozenSessions, stillNormal: stillNormal) { [weak self] session, step in
+        var preparedOutcomes = await runFrozenReloadStep(on: frozenSessions, stillNormal: isStillNormal) { [weak self] session, step in
             await session.prepareUnfreezeAndReload(
                 expectedGeneration: expectedGeneration,
                 target: resolveTargetResult(session),
@@ -630,15 +608,15 @@ open class SessionPool<Session: DocumentSessionCore> {
         }
 
         // 阶段 2：等待别的文稿打开时原件可能又改过，全部打开以后各篇重新协调读取。
-        if !preparedOutcomes.values.contains(.stayedFrozen), stillNormal() {
+        if !preparedOutcomes.values.contains(.stayedFrozen), isStillNormal() {
             let staged = frozenSessions.filter { preparedOutcomes[$0.id] == nil }
-            let verified = await runFrozenReloadStep(on: staged, stillNormal: stillNormal) { session, step in
+            let verified = await runFrozenReloadStep(on: staged, stillNormal: isStillNormal) { session, step in
                 await session.verifyStagedReload(expectedGeneration: expectedGeneration, step: step)
             }
             preparedOutcomes.merge(verified) { _, new in new }
         }
         let batchAborted = preparedOutcomes.values.contains(.stayedFrozen)
-        guard !batchAborted, stillNormal() else {
+        guard !batchAborted, isStillNormal() else {
             for session in frozenSessions {
                 session.abortStagedReload(expectedGeneration: expectedGeneration)
                 preparedOutcomes[session.id] = session.isClosed ? .skipped : .stayedFrozen
@@ -686,16 +664,7 @@ open class SessionPool<Session: DocumentSessionCore> {
             removeClosedSession(session)
             Task { await session.completeClosingWithoutSaving() }
         }
-        liftFreezeAfterReload(outcomes: outcomes, stillNormal: stillNormal)
         return outcomes
-    }
-
-    private func liftFreezeAfterReload(
-        outcomes: [SessionID: DocumentSessionCore.ReloadFrozenOutcome], stillNormal: () -> Bool
-    ) {
-        guard stillNormal(), frozenSessionIDs().allSatisfy({ outcomes[$0] == .temporarilyUnavailable }) else { return }
-        isICloudFrozen = false
-        frozenICloudRoot = nil
     }
 
     /// 各篇同时做同一步，全部有了结果才返回。返回值里没有的那几篇已暂存好，等下一步。
@@ -730,7 +699,8 @@ open class SessionPool<Session: DocumentSessionCore> {
         let target = store?.candidateFileAddress(for: path)
         if let id = sessionIDByPath[path], sessions[id]?.isClosed == true { return true }
         if includingAncestors, hasClosingBoundSession(matching: path, target: target) { return true }
-        let blockICloud = isICloudColdStartConnecting || activeFrozenReload != nil || (isICloudFrozen && !allowingFrozenICloud)
+        let isConnecting = store?.iCloudFreeze.isColdStartConnecting == true
+        let blockICloud = isConnecting || activeFrozenReload != nil || isICloudFrozen && !allowingFrozenICloud
         if blockICloud {
             if path.isInICloud { return true }
             if let frozenICloudRoot, let target,

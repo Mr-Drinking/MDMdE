@@ -183,7 +183,7 @@ struct FileTreePanel: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
-                .disabled(model.shared.isReloadingFrozenICloud)
+                .disabled(model.shared.isICloudReloadDisabled)
             }
             .selectionDisabled(true)
         } else {

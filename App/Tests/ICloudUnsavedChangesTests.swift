@@ -92,9 +92,13 @@ final class ICloudUnsavedChangesTests: XCTestCase {
         return Device(containerURL: containerURL, containerBox: box, token: token, store: store, iCloudSync: iCloudSync, shared: shared, window: window)
     }
 
+    /// 退出再打开：全是新的，只接着磁盘上的文件、偏好和备份，iCloud 还是退出时的样子。
     private func reopen(_ device: Device, id: SessionID, expectFrozen: Bool = false) async throws -> DocumentSession {
         await device.shared.sessions.backups?.drain()
-        let next = SharedAppStore(store: device.store, defaults: device.store.defaults, backupDirectory: device.backups)
+        let store = WorkspaceStore(
+            defaults: device.store.defaults, documentsDirectoryURL: device.store.documentsDirectoryURL, initialICloudState: device.store.iCloudState
+        )
+        let next = SharedAppStore(store: store, defaults: store.defaults, backupDirectory: device.backups)
         let window = WindowModel(shared: next, isPrimaryWindow: true)
         try await waitUntil { next.sessions.session(id: id)?.isLoaded == true }
         let restored = try XCTUnwrap(next.sessions.session(id: id))
@@ -759,6 +763,8 @@ extension ICloudUnsavedChangesTests {
         let (store, shared, win) = (device.store, device.shared, device.window)
         shared.defaultCreateLocation = .iCloud
         try FileManager.default.removeItem(at: store.builtInRootURL)
+        // 本机还有别的文稿：全空的话，再打开 App 时会重新建默认文件夹
+        try Data("别的\n".utf8).write(to: store.documentsDirectoryURL.appending(path: "别的.md"))
         await store.rescanAllWorkspacesAsync()
         XCTAssertFalse(store.hasDefaultWorkspace)
 

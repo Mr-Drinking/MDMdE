@@ -213,7 +213,7 @@ private struct ICloudSettings: View {
                 Button("重新载入iCloud") {
                     Task { await model.shared.reloadFrozenICloudSessions() }
                 }
-                .disabled(model.shared.isReloadingFrozenICloud)
+                .disabled(model.shared.isICloudReloadDisabled)
             }
             Toggle("使用iCloud云盘", isOn: Binding(
                 get: { model.isICloudDriveEnabled && canToggleICloudDrive },

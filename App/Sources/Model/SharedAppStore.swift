@@ -40,10 +40,12 @@ final class SharedAppStore {
         store.iCloudState
     }
 
-    /// R11 App 级 iCloud 冻结状态机：收拢「正常 / 不正常（含连接中）」、双换号信号去重、恢复待重载与待显示横幅。
-    private(set) var iCloudFreeze: ICloudFreezeMachine
+    /// iCloud 冻没冻、接上没有，只记在工作区里。
+    var iCloudFreeze: ICloudFreezeMachine { store.iCloudFreeze }
     /// 正在执行用户触发的「重新载入」（防止重复点击或中途关闭 iCloud 云盘）。
     private(set) var isReloadingFrozenICloud = false
+    /// 「重新载入」现在点不了：已经在载入，或者正在关 iCloud 云盘。
+    var isICloudReloadDisabled: Bool { isReloadingFrozenICloud || isDisablingICloudDrive }
     @ObservationIgnored private var activeReload: (id: UUID, task: Task<Void, Never>)?
     /// 重载时等云端文稿下载的总时限。到时限还没下来的那几篇留作冻结，其余照常放行；系统在后台接着下，可再点一次。
     @ObservationIgnored var reloadDownloadLimit: Duration = .seconds(30)
@@ -361,29 +363,21 @@ final class SharedAppStore {
         let persistedAccount = defaults.data(forKey: ICloudSyncService.lastIdentityTokenDefaultsKey)
         let isExplicitlyDisabled = (resolvedStore.iCloudState == .disabledByUser)
             && (resolvedICloudSync?.hasExplicitUserPreference != false)
-        var initialFreeze = ICloudFreezeMachine(
+        resolvedStore.startICloudFreeze(ICloudFreezeMachine(
             initiallyDisabledByUser: isExplicitlyDisabled,
             initiallyNormal: resolvedStore.iCloudState.isAvailable,
             confirmedAccount: persistedAccount,
             lastContainerPath: resolvedStore.iCloudDocumentsDirectoryURL?.path,
             requiresReadableIdentity: resolvedICloudSync != nil
-        )
-        if resolvedStore.iCloudState == .disabledByUser && !isExplicitlyDisabled {
-            _ = initialFreeze.apply(.unconfiguredStandby)
+        ))
+        // 还没有会话和索引，冻结的话没有别的要做
+        switch resolvedStore.iCloudState {
+        case .disabledByUser where !isExplicitlyDisabled, .unavailable where resolvedICloudSync?.hasExplicitUserPreference == false:
+            _ = resolvedStore.applyICloudFreezeSignal(.unconfiguredStandby)
+        case .unavailable(let reason):
+            _ = resolvedStore.applyICloudFreezeSignal(.unavailable(reason == .notSignedIn ? .notSignedIn : .containerUnavailable))
+        case .loading, .available, .disabledByUser: break
         }
-        if case .unavailable = resolvedStore.iCloudState, resolvedICloudSync?.hasExplicitUserPreference == false {
-            _ = initialFreeze.apply(.unconfiguredStandby)
-        } else if case .unavailable(let reason) = resolvedStore.iCloudState {
-            let mapped: ICloudAbnormalReason = (reason == .notSignedIn) ? .notSignedIn : .containerUnavailable
-            _ = initialFreeze.apply(.unavailable(mapped), hasFrozenItems: false)
-            resolvedStore.setICloudFrozen(true)
-            self.sessions.freezeICloudSessions(
-                generation: initialFreeze.freezeGeneration, oldRoot: nil, activeTabSessionIDs: []
-            )
-        } else {
-            self.sessions.setICloudColdStartConnecting(initialFreeze.isColdStartConnecting)
-        }
-        self.iCloudFreeze = initialFreeze
         self.syncsPreferencesWithICloud = resolvedPrefSync?.isEnabled
             ?? (defaults.object(forKey: CloudPreferencesSync.syncEnabledDefaultsKey) as? Bool ?? false)
 
@@ -639,7 +633,7 @@ final class SharedAppStore {
             || !store.workspaces.filter(\.isICloud).isEmpty
             || !store.rootLooseFiles(in: .iCloud).isEmpty
         let previousAccount = iCloudFreeze.confirmedAccount
-        let transition = iCloudFreeze.apply(signal, hasFrozenItems: hasItems)
+        let transition = store.applyICloudFreezeSignal(signal, hasFrozenItems: hasItems)
         if transition.accountOrContainerChanged {
             advanceBackupGeneration()
         }
@@ -648,13 +642,13 @@ final class SharedAppStore {
             if uncheckedParts[.iCloud] == .leftFromLastRun { uncheckedParts[.iCloud] = nil }
             abandonActiveReload()
             invalidateDefaultFolderQuestion()
-            // 先冻结会话再换索引：索引一换，等着 iCloud 的备份马上会接回来，那时会话池要已经知道是冻结，不然就恢复成和原件断开的了
+            // 先锁会话再撤索引：索引一换，各处马上来核对，那时还开着的 iCloud 会话都要已经锁好
             sessions.freezeICloudSessions(
                 generation: transition.generation,
                 oldRoot: store.iCloudDocumentsDirectoryURL,
                 activeTabSessionIDs: activeTabSessionIDs()
             )
-            store.setICloudFrozen(true)
+            store.withdrawICloudIndex()
             for win in registeredWindows {
                 win.dismissICloudEditingModalsOnFreeze()
             }
@@ -666,22 +660,7 @@ final class SharedAppStore {
             discardICloudThumbnails()
             sessions.forgetRecords(matching: \.isInICloud)
         }
-        // 空容器换址时同一信号需要先锁旧容器，再启用新容器。
-        if transition.didBecomeUsable {
-            sessions.setICloudColdStartConnecting(false)
-            sessions.clearICloudFreezeIfNoFrozenSessions()
-            if store.isICloudFrozen {
-                store.setICloudFrozen(false)
-            }
-        } else if case .disabledByUser = signal {
-            abandonActiveReload()
-            sessions.setICloudColdStartConnecting(false)
-            sessions.clearICloudFreezeIfNoFrozenSessions()
-        } else if case .unconfiguredStandby = signal {
-            sessions.setICloudColdStartConnecting(false)
-            sessions.clearICloudFreezeIfNoFrozenSessions()
-            if store.isICloudFrozen { store.setICloudFrozen(false) }
-        }
+        if signal == .disabledByUser { abandonActiveReload() }
         return transition
     }
 
@@ -696,6 +675,8 @@ final class SharedAppStore {
     /// 多窗口同时点击共用同一次重载；若重载前或途中 iCloud 再次不正常，保持冻结；
     /// 个别文稿暂时载入不了（没下载完、停在文件协调上、云端还没有）时，保留该会话与备份待重试，其余文稿先行恢复可用。
     func reloadFrozenICloudSessions() async {
+        // 重新载入会换一代，正关到一半的 iCloud 云盘就作废了
+        guard !isDisablingICloudDrive else { return }
         if let activeReload {
             await activeReload.task.value
             return
@@ -707,7 +688,7 @@ final class SharedAppStore {
             isRetryOnly = false
         } else if iCloudFreeze.isUsable, sessions.hasFrozenSessions {
             ticket = ICloudFreezeMachine.ReloadTicket(
-                generation: sessions.freezeGeneration,
+                generation: iCloudFreeze.freezeGeneration,
                 account: iCloudFreeze.confirmedAccount,
                 accountChanged: false
             )
@@ -790,12 +771,11 @@ final class SharedAppStore {
             return
         }
 
-        guard iCloudFreeze.finishReload(ticket: ticket) else { return }
+        guard store.endICloudFreeze(ticket) else { return }
         endReload(id)
 
         let generation = store.beginICloudImportTransition()
         let oldRoots = Set(store.workspaces.map(\.path))
-        store.setICloudFrozen(false)
         await store.updateICloudState(.available(documentsURL: docsURL), announcedGeneration: generation)
         guard !isICloudFrozen, store.isCurrentICloudImportGeneration(generation) else { return }
         applyLatestICloudMetadata()
@@ -865,9 +845,7 @@ final class SharedAppStore {
         guard !isDisablingICloudDrive else { return }
         asksAboutDefaultFolderOnNextConnection = true
         uncheckedParts[.iCloud] = .leftFromLastRun
-        _ = iCloudFreeze.apply(.enabledByUser)
-        store.setICloudFrozen(false)
-        sessions.setICloudColdStartConnecting(true)
+        _ = store.applyICloudFreezeSignal(.enabledByUser)
         if let iCloudSync {
             iCloudSync.setUserEnabled(true)
         }
@@ -963,12 +941,10 @@ final class SharedAppStore {
                     // 开关关掉了：还没问的、正在问的「斟酌笔记」都不用问了（修复重构计划 3E-6 第 5 件）
                     asksAboutDefaultFolderOnNextConnection = false
                     defaultFolderQuestionID = nil
-                    _ = iCloudFreeze.apply(.disabledByUser)
-                    store.setICloudFrozen(false)
-                    sessions.clearICloudFreezeIfNoFrozenSessions()
-                    sessions.setICloudColdStartConnecting(false)
                     await store.evictLocalICloudCopies(explicitDirectory: evictTargetURL)
+                    // 回收的时候换了号、断开了，就不关了。这以后才告诉状态机关了：早说的话，没关成它也当成关着，再断开、换号都不冻结
                     guard store.isCurrentICloudImportGeneration(closingGeneration) else { return }
+                    _ = store.applyICloudFreezeSignal(.disabledByUser)
                     clearLocalICloudContainerReferences(roots: pathsToClose)
                     if let iCloudSync {
                         iCloudSync.setUserEnabled(false)
@@ -1231,7 +1207,7 @@ final class SharedAppStore {
 
     func handleAppDidBecomeActive() {
         iCloudSync?.resumeMonitoring()
-        if isICloudFrozen && iCloudFreeze.health.isAbnormal {
+        if iCloudFreeze.isAbnormal {
             iCloudSync?.refreshContainer(reportUnchanged: true)
         }
         if syncsPreferencesWithICloud {
@@ -1416,15 +1392,12 @@ final class SharedAppStore {
             guard let self else { return false }
             return !registeredWindows.contains { win in win.tabs.contains { win.existingSession(for: $0)?.id == id } }
         }
-        if iCloudFreeze.canReload && !hasFrozenICloudItems && !isReloadingFrozenICloud {
-            if iCloudFreeze.liftFreezeIfEmpty(hasFrozenItems: false) {
-                store.setICloudFrozen(false)
-                sessions.clearICloudFreezeIfNoFrozenSessions()
-                Task { @MainActor [weak self] in
-                    await self?.store.rescan(.iCloud)
-                    self?.applyLatestICloudMetadata()
-                    self?.refreshFavoriteList()
-                }
+        // 恢复以后最后一个冻结着的页也关掉了：没有要重新载入的，直接解除冻结
+        if !isReloadingFrozenICloud, let ticket = iCloudFreeze.beginReload(), !hasFrozenICloudItems, store.endICloudFreeze(ticket) {
+            Task { @MainActor [weak self] in
+                await self?.store.rescan(.iCloud)
+                self?.applyLatestICloudMetadata()
+                self?.refreshFavoriteList()
             }
         }
     }

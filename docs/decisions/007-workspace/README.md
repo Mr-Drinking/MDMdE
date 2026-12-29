@@ -16,7 +16,7 @@
 | [icloud-and-sync.md](icloud-and-sync.md) | 专属iCloud容器、开关、「斟酌笔记」、与Git互斥、设置与收藏同步、收藏的显示 |
 | [index-and-mounts.md](index-and-mounts.md) | 文件索引怎么分份扫描、什么时候换上，启动时各份数据怎么等、什么时候才能清理记录，外部文件夹的挂载表 |
 | [data-safety.md](data-safety.md) | 读写用户数据的六条总则，失败情况表、故障注入和随机序列怎么写 |
-| [code-conventions.md](code-conventions.md) | `WorkspaceStore`、文件协调、同步状态表、会话按窗口的状态、预览前端的资源布局等 |
+| [code-conventions.md](code-conventions.md) | `WorkspaceStore`、文件协调、iCloud的写入许可和冻结状态、会话按窗口的状态、预览前端的资源布局等 |
 
 ## 重构编号
 

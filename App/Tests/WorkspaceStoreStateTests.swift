@@ -10,6 +10,28 @@ import XCTest
 
 @MainActor
 final class WorkspaceStoreStateTests: XCTestCase {
+    // MARK: - iCloud 冻结时灰着的文件树
+
+    /// 重新载入以后第一次扫描还没回来又冻结：还是原来的账号，照旧灰着列；换了账号的，不能拿旧账号的来列。
+    func testFrozenTreeAfterAnotherFreezeBelongsToTheAccount() async throws {
+        for account in ["甲", "乙"] {
+            let env = try makeEnvironment(), store = makeStore(env)
+            store.startICloudFreeze(ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: Data("甲".utf8), lastContainerPath: "容器"))
+            _ = try await store.createFolder(in: WorkspacePath(.iCloud), named: "项目")
+            XCTAssertNil(store.frozenICloudTree, "没冻结时不给")
+            store.loseICloud()
+            XCTAssertEqual(store.displayedWorkspaces(in: .iCloud).map(\.path), ["iCloud://项目"])
+            store.loseICloud()
+            XCTAssertEqual(store.displayedWorkspaces(in: .iCloud).map(\.path), ["iCloud://项目"], "再撤一次索引，不能被空的盖掉")
+
+            _ = store.applyICloudFreezeSignal(.connected(account: Data(account.utf8), containerPath: "容器"), hasFrozenItems: true)
+            XCTAssertTrue(store.endICloudFreeze(try XCTUnwrap(store.iCloudFreeze.beginReload())))
+            XCTAssertTrue(store.displayedWorkspaces(in: .iCloud).isEmpty)
+            store.loseICloud()
+            XCTAssertEqual(store.displayedWorkspaces(in: .iCloud).map(\.path), account == "甲" ? ["iCloud://项目"] : [], account)
+        }
+    }
+
     // MARK: - 根文件夹的 ID 和附件设置
 
     func testRenamingRootFolderKeepsItsIDAndAssetSetting() async throws {

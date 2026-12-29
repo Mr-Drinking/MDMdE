@@ -96,6 +96,8 @@ final class EditorViewController: UIViewController,
     var onSaveAttachment: ((URL, String?, AttachmentMarkup.Kind) async -> SavedAttachment?)?
     /// 粘贴或拖入图片的保存格式（全局设置，默认原图）
     var imagePasteFormat: (() -> ImagePasteFormat)?
+    /// 此刻编辑的是哪一份文稿（`ClipboardModule`）
+    var currentDocument: (() -> AnyObject?)?
     /// 写链接写到这里时，该列出哪些文件、标题
     var linkCompletionItems: ((LinkCompletion.Place) -> LinkCompletionItems)?
     /// 正在写的是哪一篇，写给人看的那一种
@@ -323,7 +325,8 @@ final class EditorViewController: UIViewController,
             onDidProgrammaticEdit: { [weak self] in self?.didEditForUser() },
             onShowToast: { [weak self] msg in self?.onShowToast?(msg) },
             onSaveAttachment: { [weak self] url, name, kind in await self?.onSaveAttachment?(url, name, kind) },
-            imagePasteFormat: { [weak self] in self?.imagePasteFormat?() ?? .original }
+            imagePasteFormat: { [weak self] in self?.imagePasteFormat?() ?? .original },
+            currentDocument: { [weak self] in self?.currentDocument?() }
         )
         linkActionModule = LinkActionModule(
             structure: structureModule,
@@ -725,6 +728,7 @@ final class EditorViewController: UIViewController,
         // onShowToast 留着：拆的时候还在读的图片粘贴不进来了，要告诉用户
         onSaveAttachment = nil
         imagePasteFormat = nil
+        currentDocument = nil
         linkCompletionItems = nil
         shownPath = nil
         onTopLineChanged = nil

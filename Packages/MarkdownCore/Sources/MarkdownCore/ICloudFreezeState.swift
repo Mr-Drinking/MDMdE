@@ -19,15 +19,6 @@ public enum ICloudAbnormalReason: Equatable, Hashable, Sendable {
     case containerUnavailable
 }
 
-/// App 级 iCloud 健康状态：只有「正常」与「不正常（附原因）」两种。
-public enum ICloudHealth: Equatable, Hashable, Sendable {
-    case normal
-    case abnormal(ICloudAbnormalReason)
-
-    public var isNormal: Bool { self == .normal }
-    public var isAbnormal: Bool { !isNormal }
-}
-
 /// 冻结恢复时的账号性质（决定第五节第 7、10 条，第九节第 1 条）。
 public enum ICloudRecoveryKind: Equatable, Hashable, Sendable {
     /// 同一 Apple 账号恢复正常。
@@ -58,33 +49,30 @@ public enum ICloudFreezeSignal: Equatable, Sendable {
 /// 一次信号处理后的动作指令，由 App 接线同步执行（在任何 await 之前）。
 public struct ICloudFreezeTransition: Equatable, Sendable {
     /// 本次信号触发了新的同步冻结（需立刻锁写 iCloud 会话、取消下载、撤下默认文件夹询问）。
-    public let shouldFreezeNow: Bool
+    /// 没有要等用户重新载入的页时，锁完旧容器马上就能用新的：这一项为真，状态机也已经是正常。
+    public var shouldFreezeNow = false
     /// 换了 Apple 账号或容器路径变了：需要推进跨启动的备份容器代次。
-    public let accountOrContainerChanged: Bool
-    /// 冻结已经解除（例如无冻结页时自动解冻，或首次冷启动正常接上）。
-    public let didBecomeUsable: Bool
-    /// 本次信号属于重复的换号信号或无变化波动，调用方无需重复处理。
-    public let ignored: Bool
+    public var accountOrContainerChanged = false
     /// 当前冻结代次。
-    public let generation: UInt64
-
-    public init(
-        shouldFreezeNow: Bool = false,
-        accountOrContainerChanged: Bool = false,
-        didBecomeUsable: Bool = false,
-        ignored: Bool = false,
-        generation: UInt64
-    ) {
-        self.shouldFreezeNow = shouldFreezeNow
-        self.accountOrContainerChanged = accountOrContainerChanged
-        self.didBecomeUsable = didBecomeUsable
-        self.ignored = ignored
-        self.generation = generation
-    }
+    public var generation: UInt64
 }
 
-/// App 级 iCloud 冻结与恢复纯逻辑状态机（R11）。
+/// App 级 iCloud 冻结与恢复纯逻辑状态机（R11）。整个 App 只有一份，在工作区里（`SessionWorkspace.iCloudFreeze`），别处都来读，不另存。
 public struct ICloudFreezeMachine: Equatable, Sendable {
+    public enum Phase: Equatable, Sendable {
+        /// 用户关掉了「使用iCloud云盘」。
+        case off
+        /// 没做过选择，也没探测到云端文稿：静默待命，以后自动开启直接进入正常。
+        case standby
+        /// 刚启动、刚打开开关，还没接上过。不算冻结，接上就能用，不用点「重新载入」。
+        case connecting
+        case normal
+        /// 冻结着，iCloud 还不正常。`accountChanged`：这次冻结以来换过账号。
+        case frozen(ICloudAbnormalReason, accountChanged: Bool)
+        /// 冻结着，iCloud 已经恢复，等用户点「重新载入」。
+        case recovered(ICloudRecoveryKind)
+    }
+
     public struct ReloadTicket: Equatable, Sendable {
         public let generation: UInt64
         public let account: Data?
@@ -97,18 +85,11 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         }
     }
 
-    public private(set) var health: ICloudHealth
-    public private(set) var isUserDisabled: Bool
-    /// 未做过手动选择且探测为空时的静默待命态（区分于用户显式关闭）。
-    public private(set) var isUnconfiguredStandby: Bool = false
-    public private(set) var isColdStartConnecting: Bool
-    public private(set) var isFrozen: Bool
+    public private(set) var phase: Phase
     public private(set) var freezeGeneration: UInt64 = 0
+    /// 最近一次读出来的账号。读不出期间留着，读回来才分得清是恢复还是换号。
     public private(set) var confirmedAccount: Data?
-    public private(set) var lastContainerPath: String?
-    public private(set) var recoveryKind: ICloudRecoveryKind?
-    public private(set) var accountChangedSinceFreeze: Bool = false
-
+    private var lastContainerPath: String?
     private let requiresReadableIdentity: Bool
 
     public init(
@@ -118,278 +99,120 @@ public struct ICloudFreezeMachine: Equatable, Sendable {
         lastContainerPath: String? = nil,
         requiresReadableIdentity: Bool = true
     ) {
-        self.isUserDisabled = initiallyDisabledByUser
-        self.isColdStartConnecting = !initiallyDisabledByUser && !initiallyNormal
-        self.isFrozen = false
-        self.health = initiallyNormal ? .normal : .abnormal(.connecting)
-        self.confirmedAccount = confirmedAccount.flatMap { $0.isEmpty ? nil : $0 }
+        phase = initiallyDisabledByUser ? .off : initiallyNormal ? .normal : .connecting
+        self.confirmedAccount = Self.normalizedAccount(confirmedAccount)
         self.lastContainerPath = lastContainerPath
         self.requiresReadableIdentity = requiresReadableIdentity
     }
 
-    public var isUsable: Bool { !isUserDisabled && !isUnconfiguredStandby && !isColdStartConnecting && !isFrozen && health.isNormal }
-    public var canReload: Bool { !isUserDisabled && !isUnconfiguredStandby && isFrozen && health.isNormal }
-    public var isAbnormalIncludingConnecting: Bool { !isUserDisabled && !isUnconfiguredStandby && health.isAbnormal }
+    public var isUsable: Bool { phase == .normal }
+    public var isColdStartConnecting: Bool { phase == .connecting }
+    public var isFrozen: Bool { isAbnormal || canReload }
+    public var canReload: Bool { recoveryKind != nil }
+    public var recoveryKind: ICloudRecoveryKind? { if case .recovered(let kind) = phase { kind } else { nil } }
+    /// 冻结着，还没恢复。
+    public var isAbnormal: Bool { if case .frozen = phase { true } else { false } }
+    public var isAbnormalIncludingConnecting: Bool { isAbnormal || isColdStartConnecting }
 
-    private static func normalizedAccount(_ data: Data?) -> Data? {
-        guard let data, !data.isEmpty else { return nil }
-        return data
-    }
-
-    private mutating func enterAbnormal(
-        _ reason: ICloudAbnormalReason,
-        accountOrContainerChanged: Bool = false,
-        forceAdvance: Bool = false
-    ) -> ICloudFreezeTransition {
-        let wasFrozenAndAbnormal = isFrozen && health.isAbnormal
-        isColdStartConnecting = false
-        isFrozen = true
-        health = .abnormal(reason)
-        recoveryKind = nil
-        if !wasFrozenAndAbnormal || forceAdvance {
-            freezeGeneration &+= 1
-            return ICloudFreezeTransition(
-                shouldFreezeNow: true,
-                accountOrContainerChanged: accountOrContainerChanged,
-                generation: freezeGeneration
-            )
+    /// 这次冻结以来换过账号。
+    private var accountChangedSinceFreeze: Bool {
+        switch phase {
+        case .frozen(_, let accountChanged): accountChanged
+        case .recovered(let kind): kind == .accountChanged
+        case .off, .standby, .connecting, .normal: false
         }
-        return ICloudFreezeTransition(
-            shouldFreezeNow: false,
-            accountOrContainerChanged: accountOrContainerChanged,
-            ignored: false,
-            generation: freezeGeneration
-        )
     }
 
+    private var unchanged: ICloudFreezeTransition { ICloudFreezeTransition(generation: freezeGeneration) }
+
+    private static func normalizedAccount(_ data: Data?) -> Data? { data?.isEmpty == false ? data : nil }
+
+    /// iCloud 不正常了。关着的、待命的不冻结；已经冻结着、还没恢复的只换原因，换了账号才再冻结一次。
+    private mutating func freeze(_ reason: ICloudAbnormalReason, accountChanged: Bool = false) -> ICloudFreezeTransition {
+        guard phase != .off, phase != .standby else { return unchanged }
+        let isNew = !isAbnormal || accountChanged
+        phase = .frozen(reason, accountChanged: accountChanged || accountChangedSinceFreeze)
+        if isNew { freezeGeneration &+= 1 }
+        return ICloudFreezeTransition(shouldFreezeNow: isNew, accountOrContainerChanged: accountChanged, generation: freezeGeneration)
+    }
+
+    /// `hasFrozenItems`：有没有要等用户点「重新载入」的页、灰着的文件树。没有的话，恢复了直接可用。
     public mutating func apply(_ signal: ICloudFreezeSignal, hasFrozenItems: Bool = false) -> ICloudFreezeTransition {
         switch signal {
         case .disabledByUser:
-            isUserDisabled = true
-            isUnconfiguredStandby = false
-            isColdStartConnecting = false
-            isFrozen = false
-            health = .abnormal(.notSignedIn)
-            recoveryKind = nil
-            accountChangedSinceFreeze = false
-            lastContainerPath = nil
-            return ICloudFreezeTransition(generation: freezeGeneration)
+            (phase, lastContainerPath) = (.off, nil)
+            return unchanged
 
         case .unconfiguredStandby:
-            isUserDisabled = false
-            isUnconfiguredStandby = true
-            isColdStartConnecting = false
-            isFrozen = false
-            health = .abnormal(.notSignedIn)
-            recoveryKind = nil
-            accountChangedSinceFreeze = false
-            lastContainerPath = nil
-            return ICloudFreezeTransition(generation: freezeGeneration)
+            (phase, lastContainerPath) = (.standby, nil)
+            return unchanged
 
         case .enabledByUser:
-            isUserDisabled = false
-            isUnconfiguredStandby = false
-            isColdStartConnecting = true
-            isFrozen = false
-            health = .abnormal(.connecting)
-            recoveryKind = nil
-            accountChangedSinceFreeze = false
-            return ICloudFreezeTransition(generation: freezeGeneration)
+            phase = .connecting
+            return unchanged
 
         case .connecting:
-            guard !isUserDisabled, !isUnconfiguredStandby else {
-                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-            }
-            if isColdStartConnecting {
-                health = .abnormal(.connecting)
-                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-            }
-            if isFrozen {
-                let wasRecovered = health.isNormal
-                health = .abnormal(.connecting)
-                recoveryKind = nil
-                if wasRecovered {
-                    freezeGeneration &+= 1
-                    return ICloudFreezeTransition(shouldFreezeNow: true, generation: freezeGeneration)
-                }
-                return ICloudFreezeTransition(ignored: false, generation: freezeGeneration)
-            }
-            return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
+            // 恢复了还没重新载入又断开的，要重新冻结。正常时短暂重新探测不算。
+            return isFrozen ? freeze(.connecting) : unchanged
 
         case .unavailable(let reason):
-            guard !isUserDisabled, !isUnconfiguredStandby else {
-                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-            }
-            if reason == .accountChanged {
-                accountChangedSinceFreeze = true
-            }
-            return enterAbnormal(
-                reason,
-                accountOrContainerChanged: reason == .accountChanged,
-                forceAdvance: reason == .accountChanged
-            )
+            return freeze(reason)
 
-        case .identityChanged(let rawAccount):
-            guard let current = Self.normalizedAccount(rawAccount) else {
-                // 身份暂缺仍保留已确认账号，供读回时分辨是恢复还是换号。
-                guard !isUserDisabled, !isUnconfiguredStandby else {
-                    return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-                }
-                return enterAbnormal(.identityUnreadable)
-            }
+        case .identityChanged(let account):
+            guard let current = Self.normalizedAccount(account) else { return freeze(.identityUnreadable) }
             guard let confirmed = confirmedAccount else {
                 confirmedAccount = current
-                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
+                return unchanged
             }
             if SyncAccountIdentity.isSame(confirmed, current) {
-                // 账号没变：重复的、晚到的通知都到这里，不冻结也不推进代次。
-                if isFrozen, health == .abnormal(.identityUnreadable) {
-                    health = .abnormal(.connecting)
-                    return ICloudFreezeTransition(ignored: false, generation: freezeGeneration)
-                }
-                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
+                // 账号没变：重复的、晚到的通知都到这里，不冻结也不推进代次。读回来了的，等重新接上容器。
+                if case .frozen(.identityUnreadable, _) = phase { return freeze(.connecting) }
+                return unchanged
             }
-            // 读到了与已确认不同的账号：换号。
             confirmedAccount = current
-            if isUserDisabled || isUnconfiguredStandby {
-                return ICloudFreezeTransition(accountOrContainerChanged: true, ignored: true, generation: freezeGeneration)
+            guard phase != .off, phase != .standby else {
+                return ICloudFreezeTransition(accountOrContainerChanged: true, generation: freezeGeneration)
             }
-            accountChangedSinceFreeze = true
-            return enterAbnormal(.accountChanged, accountOrContainerChanged: true, forceAdvance: true)
+            return freeze(.accountChanged, accountChanged: true)
 
-        case .connected(let rawAccount, let containerPath):
-            guard !isUserDisabled else {
-                return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-            }
-            let current = Self.normalizedAccount(rawAccount)
-            if isUnconfiguredStandby {
-                if requiresReadableIdentity && current == nil {
-                    return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-                }
-                var switched = false
-                if let current {
-                    if let confirmed = confirmedAccount, !SyncAccountIdentity.isSame(confirmed, current) {
-                        switched = true
-                    }
-                    confirmedAccount = current
-                }
-                let containerChanged = lastContainerPath != nil && lastContainerPath != containerPath
-                isUnconfiguredStandby = false
-                isColdStartConnecting = false
-                isFrozen = false
-                health = .normal
-                recoveryKind = nil
-                accountChangedSinceFreeze = false
-                lastContainerPath = containerPath
-                return ICloudFreezeTransition(
-                    accountOrContainerChanged: switched || containerChanged,
-                    didBecomeUsable: true,
-                    generation: freezeGeneration
-                )
-            }
-            if requiresReadableIdentity && current == nil {
-                // 决定五7：即使容器地址存在，只要身份标识读不出就仍处于冻结。
-                return enterAbnormal(.identityUnreadable)
-            }
+        case .connected(let account, let containerPath):
+            guard phase != .off else { return unchanged }
+            let current = Self.normalizedAccount(account)
+            // 决定五7：容器地址有了，身份标识读不出仍然算不正常。
+            if requiresReadableIdentity, current == nil { return freeze(.identityUnreadable) }
             var switched = accountChangedSinceFreeze
             if let current {
-                if let confirmed = confirmedAccount, !SyncAccountIdentity.isSame(confirmed, current) {
-                    switched = true
-                }
+                if let confirmedAccount, !SyncAccountIdentity.isSame(confirmedAccount, current) { switched = true }
                 confirmedAccount = current
             }
-            let containerChanged = lastContainerPath != nil && lastContainerPath != containerPath
+            let changed = switched || lastContainerPath.map { $0 != containerPath } == true
             lastContainerPath = containerPath
 
-            // 冷启动首次正常接上（且没有换号）：不算恢复，直接可用。
-            if isColdStartConnecting && !isFrozen && !switched {
-                isColdStartConnecting = false
-                isFrozen = false
-                health = .normal
-                recoveryKind = nil
-                accountChangedSinceFreeze = false
-                return ICloudFreezeTransition(
-                    accountOrContainerChanged: containerChanged,
-                    didBecomeUsable: true,
-                    generation: freezeGeneration
-                )
+            // 旧容器里的页还没锁过：正常着突然换了账号、换了容器，或者冷启动才发现换了号、又已经有 iCloud 的页。
+            let freezesNow: Bool
+            switch phase {
+            case .normal:
+                guard changed else { return unchanged }
+                freezesNow = true
+            case .connecting: freezesNow = switched && hasFrozenItems
+            case .off, .standby, .frozen, .recovered: freezesNow = false
             }
-
-            // 原本就是正常态：只有账号或容器意外变化时才冻结。
-            if !isFrozen && !isColdStartConnecting && health.isNormal {
-                guard switched || containerChanged else {
-                    return ICloudFreezeTransition(ignored: true, generation: freezeGeneration)
-                }
-                freezeGeneration &+= 1
-                if hasFrozenItems {
-                    isFrozen = true
-                    health = .normal
-                    accountChangedSinceFreeze = switched
-                    recoveryKind = switched ? .accountChanged : .sameAccount
-                    return ICloudFreezeTransition(
-                        shouldFreezeNow: true,
-                        accountOrContainerChanged: true,
-                        generation: freezeGeneration
-                    )
-                }
-                return ICloudFreezeTransition(
-                    shouldFreezeNow: true,
-                    accountOrContainerChanged: true,
-                    didBecomeUsable: true,
-                    generation: freezeGeneration
-                )
-            }
-
-            // 冻结中（或冷启动即检测到换号）回到正常。
-            isColdStartConnecting = false
-            health = .normal
-            accountChangedSinceFreeze = switched
-            if hasFrozenItems {
-                // 冷启动就发现换了号时还没冻结过，要连同会话和文件树一起冻，不能只有状态机记着冻结。
-                let entersFreeze = !isFrozen
-                if entersFreeze { freezeGeneration &+= 1 }
-                isFrozen = true
-                recoveryKind = switched ? .accountChanged : .sameAccount
-                return ICloudFreezeTransition(
-                    shouldFreezeNow: entersFreeze,
-                    accountOrContainerChanged: switched || containerChanged,
-                    generation: freezeGeneration
-                )
-            }
-            isFrozen = false
-            recoveryKind = nil
-            accountChangedSinceFreeze = false
-            return ICloudFreezeTransition(
-                accountOrContainerChanged: switched || containerChanged,
-                didBecomeUsable: true,
-                generation: freezeGeneration
-            )
+            if freezesNow { freezeGeneration &+= 1 }
+            let waitsForReload = hasFrozenItems && (freezesNow || isFrozen)
+            phase = waitsForReload ? .recovered(switched ? .accountChanged : .sameAccount) : .normal
+            return ICloudFreezeTransition(shouldFreezeNow: freezesNow, accountOrContainerChanged: changed, generation: freezeGeneration)
         }
     }
 
     public func beginReload() -> ReloadTicket? {
-        guard canReload else { return nil }
-        return ReloadTicket(
-            generation: freezeGeneration,
-            account: confirmedAccount,
-            accountChanged: accountChangedSinceFreeze
-        )
+        guard let recoveryKind else { return nil }
+        return ReloadTicket(generation: freezeGeneration, account: confirmedAccount, accountChanged: recoveryKind == .accountChanged)
     }
 
+    /// 冻结着的页都处理完了，或者最后一个也关掉了：解除冻结。`ticket` 以后又冻结过的不算。
     public mutating func finishReload(ticket: ReloadTicket) -> Bool {
         guard canReload, ticket.generation == freezeGeneration else { return false }
-        isFrozen = false
-        recoveryKind = nil
-        accountChangedSinceFreeze = false
-        return true
-    }
-
-    /// 恢复后若最后一个冻结页已被用户关闭，自动解除整块冻结。
-    public mutating func liftFreezeIfEmpty(hasFrozenItems: Bool) -> Bool {
-        guard canReload, !hasFrozenItems else { return false }
-        isFrozen = false
-        recoveryKind = nil
-        accountChangedSinceFreeze = false
+        phase = .normal
         return true
     }
 }

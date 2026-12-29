@@ -81,7 +81,7 @@ struct DocumentTabView: View {
                             Task { await model.shared.reloadFrozenICloudSessions() }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(model.shared.isReloadingFrozenICloud)
+                        .disabled(model.shared.isICloudReloadDisabled)
                     }
                 case .iCloudUnavailable:
                     ContentUnavailableView(
@@ -559,7 +559,7 @@ private struct DocumentSessionContentView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isReloading)
+                .disabled(model.shared.isICloudReloadDisabled)
             }
         }
     }
@@ -719,7 +719,7 @@ struct ICloudRecoveryBannerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            .disabled(model.shared.isReloadingFrozenICloud)
+            .disabled(model.shared.isICloudReloadDisabled)
         }
     }
 }

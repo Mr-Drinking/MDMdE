@@ -346,7 +346,7 @@ extension SessionTimingTests {
                     case 4 where !draft.isDetached && !draft.isFrozen:
                         trace.record("冻结")
                         w.pool.freezeICloudSessions(
-                            generation: w.pool.freezeGeneration &+ 1,
+                            generation: w.files.iCloudFreeze.apply(.unavailable(.notSignedIn)).generation,
                             oldRoot: nil,
                             activeTabSessionIDs: visible.contains(true) ? [draft.id] : []
                         )

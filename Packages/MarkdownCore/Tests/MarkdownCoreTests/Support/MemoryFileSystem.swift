@@ -119,6 +119,8 @@ final class MemoryFileSystem: SessionFileSystem {
     private var histories: [String: [HistoryEntry]] = [:]
     private var revision = 0
     var cloudAvailable = true
+    /// 工作区记的 iCloud 冻没冻，会话池来读。平时接着，要冻结的用例自己送信号。
+    var iCloudFreeze = ICloudFreezeMachine(initiallyNormal: true)
     var writeFailure: Failure?
     var moveFailure: Failure?
     var readFailure: Failure?

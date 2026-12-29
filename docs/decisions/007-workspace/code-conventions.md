@@ -18,11 +18,24 @@
 - **取消**：还没轮到就取消，马上返回`CancellationError`，磁盘没动；已经在执行的做完，照实返回结果。块不在任务里跑，`Task.checkCancellation()`在里面不起作用，用`grant.checkCancellation()`。取消不是失败，不能接着走失败的后路（比如当成移不进「最近删除」，去问要不要永久删除）。用户取消一整笔文件操作见[进度和取消](file-operations.md#进度和取消)。
 - **成批在后台读的带上`lane`**（在哪一份索引里，`IndexPart.readingLane`；外部文件夹按编号，停住的那个移除以后，后来的可能还叫这个名字），每一处各排一条队列，一条最多8个线程。盘停住时读到一半的取消不了、一直占着线程：不分开的话，搜索一次、打开一次「链接与引用」就能把专用队列占满，保存、新建也排不进去。`WorkspaceStore.loadText`读很多篇时都带。
 - **不能半途停的标`cancellable: false`**：写副本、冲突写入与清理、附件落盘。会话读盘能取消，但只由会话自己取消，见[外部修改](sessions-and-saving.md#外部修改)。要连着做的几步放进同一次协调，不分几次等：经临时名改名用`grant.moveItem(from:through:to:)`。
-- 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。iCloud的许可作废了，开始前、几步之间、等协调时发现的都报`FileImportIssue.iCloudUnavailable`，不报成取消。
+- 等待期间条件会变（换号、冻结、目标换了），写之前在块里再核对一次；只用`grant.urls`里的地址。协调着写的函数都要给`isCurrent`，没有默认放行；碰到iCloud的交[许可](#icloud的写入许可)的核对。
 - 移动用`grant.moveItem`：`willMoveTo`、移动、`didMoveTo`按这个先后，移动失败不发`didMoveTo`。系统头文件写明`willMoveTo`在iOS上不起作用，照着配对写着没有坏处。
 - 只有同步写法、或者可能一直不回的系统调用（`setUbiquitous`、`trashItem`、取iCloud容器地址、扫目录）用`FileCoordination.offPool`挪到另一条专用队列，执行期间取消不了。前两个会改磁盘，用`offPoolUnlessCancelled`：还没开始就取消了便不做；开始以后由系统自己协调，等提供器也算在做。它们外面仍不包协调（见[文件操作](file-operations.md#删除)）。
 - **主线程上不协调，也不列目录。** 没打开的文稿取正文用`WorkspaceStore.loadText`，在后台看很多篇用`SharedAppStore.documentTexts(of:)`加`MarkdownCore.DocumentSweep`；打开着的用编辑器里的字，不去协调着读它：那会逼着它先存盘。查重名、取名用`findEntry`、`hasConflictingEntry`、`findUniqueFileName`，移进iCloud以前找`.git`用`rejectGitRepositories`，都在后台；命名框里的建议名照索引算，真正建的时候再判重。`directoryEntryNames`在主线程上调会触发断言。主线程停没停住用`MainThreadTests`量。
 - 时序用包里的`FileCoordinationTests`（真协调器、假协调器和随机交错，`MDMDE_COORDINATION_SEED`、`MDMDE_COORDINATION_SEQUENCES`），各个文件操作的接线用`FileCoordinationIntegrationTests`。iCloud和第三方提供器响应慢时的表现真机**未验证**。
+
+## iCloud的写入许可
+
+动iCloud里的文件（写进去、移走、拷出来、删除）都凭`ICloudImportPermit`。它记着签的时候是哪个账号、哪个容器、第几代，`isCurrent`现看。
+
+- **点按的那一刻签，一路传到写盘。** 轮到再签，认的可能已经是另一个账号，旧请求就写进新账号了。所以存储层的入口没带许可直接拒绝，不补签；删除没认下目标的也不删。
+  - 窗口层经`WindowModel.run(_:on:touching:)`签。命名框、找不到链接的询问弹出时签，带在请求里。导入的落点（`importDestinationSnapshot`）弹出选择器时定，来源（`importSources`）选好时定，系统交来的开始导入时一起定，许可带在里面。
+  - 附件不另签，跟着文稿走：贴的时候记住是哪一份`UIDocument`，存和插都认它。冻结时它永久锁写，重新载入换的是新的一份。
+- **只看许可就够，只在三处看。** 冻结、断开、重新连接、关iCloud云盘，都在同一拍里换代次（`iCloudImportFence`），不用再问工作区现在能不能写。以后给`canUseICloudImportGeneration`加条件，变成不能写的那一拍也要换代次。
+  - 三处是：入口；写盘，等协调前后各一次，拷贝的改成正式名字以前再一次；扫描完、交回去打开或提问以前，因为扫的时候换了号，同一个路径已经是另一篇。
+  - 中间要等的步骤（下载、查重名、扫描）用`WorkspaceStore.whilePermitted`包着：等完不作数了，不管那一步报什么，都报`FileImportIssue.iCloudUnavailable`，不报成取消、文件不存在。改过磁盘的步骤不能包，不然做成的那一项没人知道。
+  - 关稿的时候冻结了，报的是位置变了，`WindowModel.run`凭`with:`里的许可换成同一句。被没存的字挡下的、做了一半的、拷好了没打开的不换，自己说得更清楚。
+- 用例：从点按到打开、代次守没守住在`ICloudPermitTests`（随机序列`PERMIT`）；等协调时换号，在`ICloudFreezeIntegrationTests.testEveryCloudWriteStopsWhenTheAccountChangesWhileWaiting`，加了写入点就在那张表里加一行。
 
 ## iCloud的同步状态
 
@@ -30,15 +43,17 @@
 - 又有一种消息会影响同步状态（比如上传的经过），给状态表加方法，末尾调`rebuildFolderSummary()`，并加进`ICloudItemStatusTableTests.testSummaryMatchesFilesAfterAnySequenceOfChanges`的随机操作里。不要在`WorkspaceStore`里另存一份表。
 - 并发下载的去重是`InFlightDownloads`（类，留在App里）：同一路径的请求搭在进行中的那一次上，等待的人各自可取消，一个不剩才取消底层任务。`Observer`只对算数的那一次按固定先后发通知（成功或失败，然后结束），接通知的代码不要自己判断是不是被顶掉了。只要文件、不改状态的用`download(path:operation:)`：冻结后的重新载入、预览里的图片和视频。
 - 索引里的文件要按需下载，调`WorkspaceStore.ensureDownloaded`，不直接调注入的`downloadUbiquitousItem`：绕过去的下载状态表不知道，徽标不变，两个人也不会共用一次。
-- `MarkdownCore.ICloudFreezeMachine`（值类型，`Packages/MarkdownCore/Sources/MarkdownCore/ICloudFreezeState.swift`）管理App级iCloud健康度、冻结代次、换号判断与已确认账号保留，由`SharedAppStore`在收到任何信号时零`await`同步驱动。冻结期间`WorkspaceStore.setICloudFrozen(true)`保留一份只读快照`frozenICloudTree`供文件树展示（`displayedWorkspaces`、`displayedChildren`、`displayedRootLooseFiles`），同时从实时索引移除全部iCloud项并凭`lastKnownICloudDocumentsDirectoryURL`继续拦截自家容器文件导入。
-- `ICloudFreezeStateTests.swift`与`SessionFreezeTests.swift`覆盖纯逻辑状态机、会话冻结/全新`UIDocument`重载核对及故障注入随机交错序列（含`holdCoordination()`，用`MDMDE_FREEZE_SEED`重放、`MDMDE_FREEZE_SEQUENCES`调组数）；App层接线由`ICloudFreezeIntegrationTests.swift`与`ICloudUnsavedChangesTests.swift`验证。
+- **iCloud冻没冻、接上没有，整个App只有一份**：`WorkspaceStore.iCloudFreeze`（`MarkdownCore.ICloudFreezeMachine`，值类型，只记一个阶段`Phase`）。会话池经`SessionWorkspace.iCloudFreeze`来读（协议里不给默认实现，漏写了编译不过），`SharedAppStore`和界面转读，都不另存。灰着的文件树`frozenICloudTree`也是算出来的：冻结着，就给最近一次列出来的iCloud部分。
+  - 信号由`SharedAppStore.applyICloudFreezeSignal`零`await`送进去。返回`shouldFreezeNow`的，当场先锁会话（`SessionPool.freezeICloudSessions`），再撤索引、换代次（`WorkspaceStore.withdrawICloudIndex`）。不能看`isFrozen`：没有页要等重新载入时，锁完旧容器马上就是正常。
+  - 解冻只翻这一份（`endICloudFreeze`）。冻结期间凭`lastKnownICloudDocumentsDirectoryURL`继续拦截自家容器文件导入。
+  - 状态机、会话的冻结和重新载入在`ICloudFreezeStateTests`、`SessionFreezeTests`里测（随机序列`FREEZE`），App的接线在`ICloudFreezeIntegrationTests`、`ICloudUnsavedChangesTests`。
 - **未验证**：`iCloudItems`是一个被观察的属性，实时元数据每报一次，读过它的文件行都会重新求值。真机批量下载时文件面板卡的话先看这里（改法：拆成两个属性，或者让状态表自己是`@Observable`的类）。
 
 ## 会话和会话池
 
-- `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、冻结、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护与iCloud整块冻结/统一重载。两者显式隔离在主线程，包不依赖UIKit。
+- `MarkdownCore/Sessions/`里的`DocumentSessionCore`管正文、编辑版本、保存、重载、冲突副本、冻结、断开和关闭。`SessionPool`管会话身份、路径索引、缓存、文件操作保护，冻结时锁会话、统一重载。两者显式隔离在主线程，包不依赖UIKit。
 - App的`DocumentSession`接编辑器、窗口回调、系统冲突版本和安全作用域。`DocumentSessionPool`负责创建会话、读写视口偏好和重试云端下载。`WindowModel`提供本批要关的页和其他页仍引用的会话。会话状态与关闭条件见[会话去留](sessions-and-saving.md#会话去留)。
-- `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。`DocumentWriteState`用`Synchronization.Mutex`保护写盘开关、移动序号和已保存快照。移动编号和删除锁在呈现者回调入口生效，锁内不做文件读写。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询。定时保存、备份延时、预览刷新和副本时间戳用`SessionClock`。
+- `MarkdownDocument`实现`SessionDocument`和`SessionFileEvents`，原件仍由`UIDocument`打开、保存和关闭。`DocumentWriteState`用`Synchronization.Mutex`保护写盘开关、移动序号和已保存快照。移动编号和删除锁在呈现者回调入口生效，锁内不做文件读写。`CoordinatedSessionFiles`实现`SessionFileSystem`，负责协调读取、文件信息与指纹、新建副本和移动。`SessionWorkspace`提供工作区的地址查询和iCloud冻没冻。定时保存、备份延时、预览刷新和副本时间戳用`SessionClock`。
 - `SessionBackups`按取快照顺序安排读写，`BackupDirectory`负责应用私有目录，`SharedAppStore+Backups`提供来源、窗口与提示。备份时序和模拟重启用`SessionBackupTests`，系统接线用`BackupRecoveryTests`。
 - 时序回归用`SessionTimingTests`，在`MarkdownCoreTests/Support/`用`MemoryDocument`、`MemoryFileSystem`和`ManualSessionClock`控制读写和通知顺序。多设备同步用`FakeDevice`，随机序列共用`SequenceRun`和`SeededGenerator`。协调器、编辑器与系统文稿的配合另在模拟器跑`MDMdEModelTests`。
 - 随机序列不能每步都等上一步做完：用`holdCoordination()`把读写挂在协调区外、`advance(by:waiting: false)`推进时钟，在等待中途插入输入、外部修改和故障（`testRandomInterleavedSessionSequences`；外部文件夹换了地方、两行并成一行时的在途操作用`FolderInterleavingTests`）。`MemoryFileSystem.history(at:)`按先后记着谁写了什么、会话读进了什么，用来检查有没有盖掉没读到的修改。

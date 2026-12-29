@@ -72,6 +72,17 @@ final class SessionFreezeTests: XCTestCase {
             return session
         }
 
+        /// 和 App 一样的先后：工作区先记下冻结，会话池再锁。
+        func loseICloud(tabs: Set<SessionID> = []) {
+            let freeze = files.iCloudFreeze.apply(.unavailable(.containerUnavailable))
+            pool.freezeICloudSessions(generation: freeze.generation, oldRoot: cloudRoot, activeTabSessionIDs: tabs)
+        }
+
+        /// iCloud 恢复了，等用户点「重新载入」。
+        func recoverICloud() {
+            _ = files.iCloudFreeze.apply(.connected(account: currentAccount, containerPath: cloudRoot.path), hasFrozenItems: true)
+        }
+
         func makeFresh(_ url: URL) -> (document: any SessionDocument, files: any SessionFileSystem) {
             freshDocumentCount += 1
             return (makeDocument(url, cloud: true), files)
@@ -192,7 +203,6 @@ final class SessionFreezeTests: XCTestCase {
         // 干净没了：会话关闭并移出池，界面按找不到处理
         XCTAssertTrue(cleanGone.isClosed)
         XCTAssertNil(w.pool.session(id: cleanGone.id))
-        XCTAssertFalse(w.pool.isICloudFrozen)
     }
 
     // 失败情况 5：冻结期间进程被结束，重启时 iCloud 仍不正常则冻结着显示，恢复后再按 R3 核对
@@ -200,7 +210,7 @@ final class SessionFreezeTests: XCTestCase {
         let w1 = CloudWorld(account: accountA)
         let draft = try await w1.open("甲", cloud: true, text: "原文\n")
         draft.applyExternalBatchReplacement("崩溃前的字")
-        w1.pool.freezeICloudSessions(generation: 1, oldRoot: w1.cloudRoot, activeTabSessionIDs: [draft.id])
+        w1.loseICloud(tabs: [draft.id])
         await w1.backups.drain()
         let savedBackup = try XCTUnwrap(w1.disk.drafts[draft.id])
         XCTAssertFalse(savedBackup.detached, "冻结稿备份不是永久断开")
@@ -208,7 +218,8 @@ final class SessionFreezeTests: XCTestCase {
         // 模拟进程重启：iCloud 仍然异常（冻结）
         let w2 = CloudWorld(account: nil, files: w1.files)
         w2.backupGeneration = w1.backupGeneration
-        w2.pool.freezeICloudSessions(generation: 1, oldRoot: w1.cloudRoot, activeTabSessionIDs: [])
+        w2.files.iCloudFreeze = ICloudFreezeMachine()
+        w2.loseICloud()
         let restored = try XCTUnwrap(w2.pool.restore(savedBackup, at: nil) {
             let doc = MemoryDocument(fileURL: savedBackup.origin.url, files: w2.files)
             return DocumentSessionCore(id: savedBackup.id, logicalPath: savedBackup.logicalPath,
@@ -237,6 +248,22 @@ final class SessionFreezeTests: XCTestCase {
         let flushed = await restored.flushSaveIfNeeded()
         XCTAssertTrue(flushed)
         XCTAssertEqual(w2.files.text(at: savedBackup.origin.url), "崩溃前的字\n")
+    }
+
+    /// 没有页要等重新载入时，同一个信号里锁旧容器、用新容器：旧的那一篇锁住，别的 iCloud 文稿照常打得开，不会整块停在冻结。
+    func testLockingTheOldContainerDoesNotBlockTheNewOne() async throws {
+        let w = CloudWorld(account: accountA)
+        w.files.iCloudFreeze = ICloudFreezeMachine(initiallyNormal: true, confirmedAccount: accountA, lastContainerPath: "/旧容器")
+        let old = try await w.open("旧稿")
+        old.applyExternalBatchReplacement("没存的字")
+        let moved = w.files.iCloudFreeze.apply(.connected(account: accountA, containerPath: "/新容器"), hasFrozenItems: false)
+        XCTAssertTrue(moved.shouldFreezeNow && w.files.iCloudFreeze.isUsable)
+        w.pool.freezeICloudSessions(generation: moved.generation, oldRoot: w.cloudRoot, activeTabSessionIDs: [])
+        XCTAssertTrue(old.isFrozen && old.backing.isWriteLockedPermanently)
+        XCTAssertFalse(w.pool.isBusy("iCloud://新稿.md"))
+        let fresh = try await w.open("新稿")
+        XCTAssertTrue(fresh.canEdit)
+        XCTAssertEqual(old.currentText, "没存的字")
     }
 
     // 失败情况 6：冻结期间关页（有未存改动需要补救，没有改动直接关；另存同版后直接关）
@@ -330,7 +357,7 @@ final class SessionFreezeTests: XCTestCase {
         let w = CloudWorld(account: accountA)
         let draft = try await w.open("甲", cloud: true, text: "原文\n")
         draft.applyExternalBatchReplacement("改动")
-        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [draft.id])
+        w.loseICloud(tabs: [draft.id])
 
         // 情形 A：调用时已不正常
         let immediate = await w.pool.reloadFrozenICloudSessions(
@@ -345,6 +372,7 @@ final class SessionFreezeTests: XCTestCase {
         XCTAssertTrue(w.pool.isICloudFrozen)
 
         // 情形 B：重新打开新 UIDocument 的协调等待途中再次冻结
+        w.recoverICloud()
         let barrier = w.files.suspendCoordination()
         var normal = true
         let reloadTask = try await barrier.start {
@@ -357,7 +385,7 @@ final class SessionFreezeTests: XCTestCase {
             )
         }
         normal = false
-        w.pool.freezeICloudSessions(generation: 2, oldRoot: w.cloudRoot, activeTabSessionIDs: [draft.id])
+        w.loseICloud(tabs: [draft.id])
         barrier.release()
         let midOutcomes = try await reloadTask.value
         XCTAssertEqual(midOutcomes[draft.id], .stayedFrozen)
@@ -542,11 +570,16 @@ final class SessionFreezeTests: XCTestCase {
             w.files.install("A-甲-初稿\n", at: urlA)
             w.files.install("A-乙-初稿\n", at: urlB)
 
-            var machine = ICloudFreezeMachine(
+            w.files.iCloudFreeze = ICloudFreezeMachine(
                 initiallyNormal: true,
                 confirmedAccount: accountA,
                 lastContainerPath: w.cloudRoot.path
             )
+            // 和 App 一样只有一份，会话池也读它
+            var machine: ICloudFreezeMachine {
+                get { w.files.iCloudFreeze }
+                set { w.files.iCloudFreeze = newValue }
+            }
             let sA = try await w.open("甲", cloud: true)
             let sB = try await w.open("乙", cloud: true)
             let local = try await w.open("本机", cloud: false, text: "本机初稿\n")
@@ -750,7 +783,6 @@ final class SessionFreezeTests: XCTestCase {
                     let hasItems = sessions.contains { !$0.isClosed }
                     let tr = machine.apply(.connected(account: w.currentAccount, containerPath: w.cloudRoot.path), hasFrozenItems: hasItems)
                     syncFreezeIfNeeded(tr)
-                    if tr.didBecomeUsable { w.pool.clearICloudFreezeIfNoFrozenSessions() }
                 case 9:
                     // 用户点「重新载入」（可能在协调挂起、或中途又异常/输入时）
                     trace.record("步\(step) 点重新载入(canReload=\(machine.canReload))")
@@ -910,7 +942,6 @@ final class SessionFreezeTests: XCTestCase {
                 .connected(account: w.currentAccount, containerPath: w.cloudRoot.path), hasFrozenItems: sessions.contains { !$0.isClosed }
             )
             syncFreezeIfNeeded(settle)
-            if settle.didBecomeUsable { w.pool.clearICloudFreezeIfNoFrozenSessions() }
             let reloadsNow = machine.isFrozen
             if reloadsNow {
                 guard let ticket = machine.beginReload() else {
@@ -936,13 +967,13 @@ final class SessionFreezeTests: XCTestCase {
             if !waiting.isEmpty {
                 for s in waiting where !w.files.fileExists(at: s.originalURL) { w.files.install("同步回来\n", at: s.originalURL) }
                 _ = await w.pool.reloadFrozenICloudSessions(
-                    expectedGeneration: w.pool.freezeGeneration, accountChanged: false,
+                    expectedGeneration: machine.freezeGeneration, accountChanged: false,
                     resolveTargetResult: { .ready($0.originalURL) }, isStillNormal: { machine.isUsable },
                     makeFreshDocument: { _, url in w.makeFresh(url) }
                 )
                 if waiting.contains(where: \.isFrozen) { return XCTFail(trace.failure("收尾：原件回来以后仍接不上")) }
             }
-            if !machine.isUsable || w.pool.isICloudFrozen {
+            if !machine.isUsable {
                 return XCTFail(trace.failure("收尾：重新载入后iCloud仍不可用"))
             }
             if let msg = await checkInvariants(stepLabel: "收尾重载后", verifyBackups: false) {
@@ -1103,7 +1134,8 @@ extension SessionFreezeTests {
         let b = try await w.open("b")
         a.applyExternalBatchReplacement("第一篇")
         b.applyExternalBatchReplacement("第二篇")
-        w.pool.freezeICloudSessions(generation: 1, oldRoot: w.cloudRoot, activeTabSessionIDs: [a.id, b.id])
+        w.loseICloud(tabs: [a.id, b.id])
+        w.recoverICloud()
         let gate = w.files.suspendCoordination()
         // 只把第二篇的读盘交给被挂起的协调器。
         let other = MemoryFileSystem()
@@ -1118,7 +1150,7 @@ extension SessionFreezeTests {
         }
         XCTAssertTrue(w.pool.isICloudFrozen)
         await w.files.clock.advance(by: 2100)
-        w.pool.freezeICloudSessions(generation: 2, oldRoot: w.cloudRoot, activeTabSessionIDs: [a.id, b.id])
+        w.loseICloud(tabs: [a.id, b.id])
         gate.release()
         _ = try await task.value
         XCTAssertTrue(a.isFrozen && b.isFrozen)
@@ -1144,7 +1176,6 @@ extension SessionFreezeTests {
         )
         XCTAssertEqual(first[ready.id], .resumedDirty)
         XCTAssertEqual(first[timedOut.id], .temporarilyUnavailable)
-        XCTAssertFalse(w.pool.isICloudFrozen, "单篇暂时下载失败不应拖死其余正常文稿")
         XCTAssertTrue(ready.canEdit)
         XCTAssertTrue(timedOut.isFrozen)
         XCTAssertFalse(timedOut.isDetached)
@@ -1346,7 +1377,6 @@ extension SessionFreezeTests {
             XCTAssertEqual(outcomes[stuck.id], .temporarilyUnavailable)
             XCTAssertTrue(ready.canEdit)
             XCTAssertTrue(stuck.isFrozen)
-            XCTAssertFalse(w.pool.isICloudFrozen)
             XCTAssertFalse(w.pool.isReloadingFrozenICloud)
 
             // 协调还没回来：另存不排在它后面

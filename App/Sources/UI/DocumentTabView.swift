@@ -601,7 +601,7 @@ private struct DocumentSessionContentView: View {
 
     private var externalConflictBanner: some View {
         let wording = DocumentBannerWording.externalConflict
-        return BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill") {
+        return BannerCard(tint: .orange, symbol: "exclamationmark.triangle.fill", hasMenu: !session.conflictVersions.isEmpty) {
             Text(session.showsRecoveryNotice ? "恢复了未保存的更改" : wording.title)
                 .font(.subheadline.weight(.semibold))
             Text(session.showsRecoveryNotice ? "原文件已在别处更改。解决冲突后可继续编辑。" : wording.message)
@@ -650,7 +650,7 @@ private struct DocumentSessionContentView: View {
         }
         if session.encoding.isSelectable {
             let isSure = session.encoding.legacyName != nil
-            BannerCard(tint: isSure ? .blue : .orange, symbol: isSure ? "lock.fill" : "exclamationmark.triangle.fill") { text } actions: {
+            BannerCard(tint: isSure ? .blue : .orange, symbol: isSure ? "lock.fill" : "exclamationmark.triangle.fill", hasMenu: true) { text } actions: {
                 EncodingMenu(session: session)
                 if session.encoding.shownAs != nil {
                     Button("转为UTF-8并编辑…") {
@@ -734,6 +734,8 @@ nonisolated struct PageCardInset: PreferenceKey {
 struct BannerCard<Content: View, Actions: View>: View {
     let tint: Color
     let symbol: String
+    /// 卡片上有菜单。菜单弹出来盖着卡片的那一截，在可交互的玻璃上点不中，所以这种卡片按下去没有响应
+    var hasMenu = false
     var onClose: (() -> Void)?
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
@@ -776,8 +778,7 @@ struct BannerCard<Content: View, Actions: View>: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(14)
         .frame(maxWidth: 640)
-        // 不用`.interactive()`：卡片上的菜单（编码、选择版本）弹出来盖着卡片的那一截，会点不中
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .glassEffect(hasMenu ? .regular : .regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .accessibilityElement(children: .contain)
     }
 }

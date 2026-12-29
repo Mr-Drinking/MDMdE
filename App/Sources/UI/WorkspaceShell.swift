@@ -1116,7 +1116,6 @@ struct ToastPill: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .glassEffect(.regular, in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
             // 字多的时候也不顶到屏幕边，和横幅、卡片一样宽
             .padding(.horizontal, 12)
             // 两秒就收，旁白来不及点到它，出来就念

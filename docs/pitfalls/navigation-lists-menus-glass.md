@@ -9,6 +9,9 @@
 - `.contextMenu` 挂在 `glassEffect` 里面时，菜单预览只有里面的内容，没有玻璃。贴着屏幕顶边的预览会被系统往下挪出边距，
   玻璃留在原地，内容就和玻璃分开了（地址栏：iPhone 竖屏约 16pt，iPad 全屏约 22pt，iOS 27.2 模拟器）。菜单要挂在玻璃外面。
   这时玻璃里如果包着 UIKit 输入框，点它没反应，所以输入框要叠在玻璃上面的一层，不放进菜单范围（`AddressCapsule`）。
+- 几块玻璃放进一个`GlassEffectContainer`，玻璃就由容器来画，不在各自的视图里了。其中带`.contextMenu`的那一块，菜单挂在玻璃外面也抬不起来：长按时灰在原处，只多一圈影子
+  （iPad，iOS 27.3模拟器，整排顶栏放进容器时的地址胶囊）。所以顶栏（`CompactTopBar`、`WideTopBar`）不套容器：苹果建议套，取背景从4次减到1次，抵不过这一条。
+  只套不带菜单的左边两块，长按正常，可只少取1次，不值得。
 - 玻璃取的背景包括垫在它下面的一切，同一个`GlassEffectContainer`里先画的也算，把底和玻璃放进一个容器挡不住（iOS 27.3模拟器）。
   标签条的胶囊下面是灰的轨道，普通玻璃在浅色下偏灰（正中242，Safari是253）、深色下偏亮（82，Safari是66），用`.tint`补（`TabStripStyle.glass`）。
 - 导航栈里的内容不想给主屏指示条留底部安全区时，`.ignoresSafeArea(.container, edges: .bottom)` 要挂在导航栈里面（`safeAreaBar` 之后）：
@@ -48,7 +51,7 @@
   和上面的`listRowBackground`、`selectionDisabled`是同一类：往`DisclosureGroup`本身上挂行修饰符，先想想子行会不会也得到一份。
   测试要数按钮个数，取`firstMatch`发现不了（`testSwipeButtonsBelongToTheSwipedRow`、`testRootFolderSwipeButtonStaysOnItsOwnRow`）。
 - 卡片整块带`.glassEffect(.regular.interactive(), …)`、里面放`Menu`时，菜单弹出来盖着卡片的那一截点不中，没盖着的正常（iOS 27.3模拟器）。
-  放菜单的卡片用`.regular`（`BannerCard`）。
+  放菜单的卡片用`.regular`（`BannerCard`的`hasMenu`），别的照样有响应。
 - `List` 的 `.swipeActions` 里，点了以后还要弹确认框、不一定真删的按钮，不能给 `role: .destructive`。带这个角色时，SwiftUI 认定按钮的动作会当场删掉这一行的数据：它在调用动作**之前**先对底下的 `UICollectionView` 做一次删行的批量更新（调用栈里是 `UISwipeOccurrence` → `UIContextualAction` 的处理闭包 → `UICollectionViewListCoordinatorBase.destructiveAction(collectionView:indexPath:useOnDelete:)` → `performBatchUpdates`）。数据没变，集合视图就比 SwiftUI 的数据少一行：确认框开着的时候，同一节末尾的那一行不见了；确认后真的删掉这一行，就抛 `NSInternalInconsistencyException`，崩在 `-[UICollectionView _Bug_Detected_In_Client_Of_UICollectionView_Invalid_Number_Of_Items_In_Section:]`（「更新前 6 行、更新后 6 行、删 1 行」）。在 iPad 边栏的文件列表上查实（iOS 27.3 模拟器，`testRenameRightAfterCreateKeepsLatestText`）：带角色的构建 5 轮全崩，给 `performBatchUpdates` 挂日志探针能看到动作之前那次删行；去掉角色后 5 轮全过，那次删行也没有了。崩不崩还看时序：同一份带角色的代码配早先那版用例，约 15 轮只崩 1 次，有几轮确认框弹出时行数又对上了，怎么对上的没查明。iPhone 上没崩过，没单独查；真机未验证。要红色就用 `.tint(.red)`（`FileTreeView.swift` 里的 `ConfirmedDeleteSwipeButton`）。长按菜单里的 `.destructive` 只管颜色，不受影响。
 - 侧边栏样式的列表里，`Section(isExpanded:content:header:)`的标题上挂`.contextMenu`不生效：长按被当成点按，分区收起来（iOS 27.3模拟器）。
   要在标题上给菜单，放一个`Menu`按钮；它和收起分区的点按互不影响，点按区用`.contentShape(Rectangle().inset(by:))`往外放大。

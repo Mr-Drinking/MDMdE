@@ -15,6 +15,7 @@ struct TabStripView: View {
     @Environment(WindowModel.self) private var model
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     /// 上一次排好时有几个标签页
     @State private var settledCount = 0
@@ -24,7 +25,8 @@ struct TabStripView: View {
     var body: some View {
         let tabs = model.tabs
         let style = TabStripStyle(
-            isCompact: verticalSizeClass == .compact, isDark: colorScheme == .dark, page: model.pageBackground(of: model.currentTab)
+            isCompact: verticalSizeClass == .compact, isDark: colorScheme == .dark, isHighContrast: contrast == .increased,
+            page: model.pageBackground(of: model.currentTab)
         )
 
         GeometryReader { geometry in
@@ -91,6 +93,8 @@ private struct TabStripStyle {
     /// 横屏手机，矮一档
     let isCompact: Bool
     let isDark: Bool
+    /// 系统开着「增强对比度」
+    var isHighContrast = false
     /// 当前页的底色
     let page: Color
 
@@ -106,8 +110,11 @@ private struct TabStripStyle {
     var font: Font { .system(size: isCompact ? 12 : 13, weight: .medium) }
     var closeFont: Font { .system(size: isCompact ? 12.5 : 13.5, weight: .medium) }
 
-    /// 轨道是页面底色压深（深色时提亮）一层，不透明：顶栏悬在正文上面，透得过去的话字叠着字。
-    var track: Color { page.mix(with: .primary, by: isDark ? 0.12 : 0.09, in: .device) }
+    /// 轨道是页面底色压深（深色时提亮）一层，不透明：顶栏悬在正文上面，透得过去的话字叠着字。「增强对比度」时再多压一点，同Safari。
+    var track: Color {
+        let amount = isHighContrast ? (isDark ? 0.18 : 0.15) : (isDark ? 0.12 : 0.09)
+        return page.mix(with: .primary, by: amount, in: .device)
+    }
     var pressed: Color { track.mix(with: .primary, by: isDark ? 0.06 : 0.09, in: .device) }
     /// 按住的灰底外圈的浅边，深色时没有
     var pressedEdge: Color { .white.opacity(isDark ? 0 : 0.28) }

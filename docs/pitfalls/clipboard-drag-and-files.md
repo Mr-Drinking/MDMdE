@@ -58,12 +58,16 @@
 - **不要自己调 `UIDocument.revert(toContentsOf:)`。** 别的程序协调着写完文件，`UIDocument` 会自己重读；回到前台时，磁盘的修改时间和它记的
   `fileModificationDate` 不一样，也会自己重读。同一篇同时有两次打开或重读，就抛 `NSInternalInconsistencyException`
   （「attempt to open or a revert document that already has an open or revert operation in flight」），Swift 里接不住，进程退出
-  （TestFlight 构建 50～52，iOS 27.4；iOS 27.3 模拟器复现，`testReloadWhileSystemRereadIsInFlight`）。有没有正在读没有公开接口可查，
-  要最新的内容就自己协调着读。
+  （TestFlight 构建 50～52，iOS 27.4；iOS 27.3 模拟器复现，`testReloadWhileSystemRereadIsInFlight`）。要最新的内容就自己协调着读。
+  它自己重读走的是`revert(toContentsOf:completionHandler:)`，再到`open(completionHandler:)`，都是公开的，子类覆盖了就知道有没有正在读（iOS 27.3 模拟器）；
+  非要重新打开的，等那一次读完（`MarkdownDocument.openOriginal`）。
+- `open()`读完内容以后，结果要再过几毫秒到半秒才回来，这一段里文稿已经开着，收得到通知，也会自己重读。打开时记的`fileModificationDate`
+  是读到的那一版的，读完以后别处再存不会跟着变，和`contentModificationDateKey`逐位相等（iOS 27.3 模拟器）；要知道读完以后改没改过，拿它和磁盘比。
 - `UIDocument` 自己重读时（iOS 27.3 反汇编，有测试名的另在模拟器上试过）：
   - 不看有没有没存的字。`load(fromContents:)` 之后先清掉改动标记，再放开编辑。编辑器里还有没存的字，要在 `enableEditing()` 里补标，
     不然系统的自动保存当成没有改动，不写盘却报成功（`testSystemRereadKeepsUnsavedTextMarkedForAutosave`）。
   - 写 `fileModificationDate` 只能免掉回前台那一次，挡不住别的程序写完以后的那一次；保存也不看它。
+  - 已经开着又叫`open()`，会再读一遍，等于自己叫它重读，同样会撞上。再打开以前先看`documentState`是不是`.closed`。
   - 重读失败会把文稿变成已关闭，也不放开编辑。对已关闭的文稿再调 `close`，完成回调不会来，关之前先看 `documentState`。
 - `UIDocument` 的 `.inConflict` 就是「有没有未解决的冲突版本」这次查询的结果，在后台晚一拍更新：冲突版本刚清完时它可能还是真的
   （iOS 27.3 反汇编，真的 iCloud 冲突上未验证）。要判断就直接查 `NSFileVersion.unresolvedConflictVersionsOfItem(at:)`。

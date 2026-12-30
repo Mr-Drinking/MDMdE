@@ -115,19 +115,26 @@ final class FolderRelocationTests: XCTestCase {
 
     // MARK: - 两行并成一行
 
-    /// 并过去的那一小会儿列表里查不到原来那一行，正好在核对原件（别处刚原子替换过）的会停住。跟过去以后马上接着核对，不等下一次巡检。
+    /// 并过去的那一小会儿列表里查不到原来那一行，正好在核对原件、又看不到原件的会停住。跟过去以后马上接着核对，不等下一次巡检：
+    /// 原件回来了的读进新内容，真没了的断开。
     func testCheckPausedByTheMergeContinuesRightAfter() async throws {
+        for isBack in [true, false] { try await checkPausedByTheMerge(isBack: isBack) }
+    }
+
+    private func checkPausedByTheMerge(isBack: Bool) async throws {
         let w = World(["External://资料 2": "/外/二"])
         let doc = try await w.open("External://资料 2/稿.md")
         let url = doc.fileURL
         w.mounts.roots = ["External://资料": "/外/二"]
         try w.files.deleteExternally(at: url)
-        w.files.install("别处存的\n", at: url)
         await w.clock.advance(by: 110)
-        XCTAssertTrue(doc.isCheckingExternalRemoval, "那一行查不到，先停着")
+        XCTAssertTrue(doc.isCheckingExternalRemoval, "那一行查不到，原件也看不到，先停着")
+        if isBack { w.files.install("别处存的\n", at: url) } else { w.files.install("别的一篇\n", at: url.deletingLastPathComponent().appending(path: "注.md")) }
         w.pool.externalFoldersDidChange(merged: ["External://资料 2": "External://资料"])
         w.pool.retryRemovalChecks()
         XCTAssertFalse(doc.isCheckingExternalRemoval)
+        XCTAssertEqual(doc.logicalPath, "External://资料/稿.md")
+        guard isBack else { return XCTAssertTrue(doc.isDetached, "列表里查得到那个文件夹了，原件确实没了") }
         XCTAssertFalse(doc.backing.isWriteBlocked)
         await doc.waitForChecks()
         XCTAssertEqual(doc.currentText, "别处存的\n", "接着读进别处存的内容")

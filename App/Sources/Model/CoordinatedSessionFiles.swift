@@ -49,8 +49,9 @@ struct CoordinatedSessionFiles: SessionFileSystem {
 
     func read(at url: URL, version: Bool) async throws -> SessionFileContents {
         try await FileCoordination.coordinate([.reading(url, version ? [] : .withoutChanges)], presenter: presenter) { grant in
-            let data = try Data(contentsOf: grant.urls[0])
-            return SessionFileContents(data: data, modDate: MarkdownDocument.contentModificationDate(of: grant.urls[0]))
+            // 先看时间再读内容：不经协调的写入可能夹在中间，反过来就把旧内容配上了新时间，以后巡检认不出
+            let modDate = MarkdownDocument.contentModificationDate(of: grant.urls[0])
+            return SessionFileContents(data: try Data(contentsOf: grant.urls[0]), modDate: modDate)
         }
     }
 

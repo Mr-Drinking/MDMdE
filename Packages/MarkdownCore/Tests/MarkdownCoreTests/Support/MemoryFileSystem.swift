@@ -202,11 +202,12 @@ final class MemoryFileSystem: SessionFileSystem {
         for observer in changeObservers { observer(url) }
     }
 
-    /// 模拟保留原修改时间（同时间戳）的外部改写，不主动发通知。
-    func writeExternallyPreservingTimestamp(_ text: String, at url: URL) {
+    /// 模拟保留原修改时间（同时间戳）的外部改写，默认不发通知。
+    func writeExternallyPreservingTimestamp(_ text: String, at url: URL, notifies: Bool = false) {
         let existingDate = entries[key(url)]?.date ?? Date(timeIntervalSince1970: Double(revision))
         entries[key(url)] = Entry(url: url, data: Data(text.utf8), date: existingDate, placeholder: false)
         histories[key(url), default: []].append(.external(text))
+        if notifies { for observer in changeObservers { observer(url) } }
     }
 
     func enqueueEvent(_ action: @escaping @MainActor () -> Void) {
@@ -230,7 +231,13 @@ final class MemoryFileSystem: SessionFileSystem {
 
     var inaccessibleParentURLs: Set<URL> = []
 
-    func fileExists(at url: URL) -> Bool { entries[key(url)] != nil }
+    /// 在拔着的盘上：看不见，也读不到、写不进。
+    var unpluggedFolders: Set<String> = []
+    private func isUnplugged(_ url: URL) -> Bool {
+        unpluggedFolders.contains { isSameOrDescendant(url, of: URL(fileURLWithPath: $0)) }
+    }
+
+    func fileExists(at url: URL) -> Bool { entries[key(url)] != nil && !isUnplugged(url) }
     func isPlaceholder(at url: URL) -> Bool { entries[key(url)]?.placeholder == true }
     func isParentAccessible(for url: URL) -> Bool {
         let parent = key(url.deletingLastPathComponent())
@@ -246,13 +253,18 @@ final class MemoryFileSystem: SessionFileSystem {
     private func entry(at url: URL) throws -> Entry {
         try checkAccess(url)
         if let readFailure { throw readFailure }
-        guard let entry = entries[key(url)] else { throw Failure.missing }
+        guard let entry = entries[key(url)], !isUnplugged(url) else { throw Failure.missing }
         return entry
     }
 
     func modificationDate(at url: URL) -> Date? { try? entry(at: url).date }
 
+    private var readCounts: [String: Int] = [:]
+    /// 协调着读了几次，系统文稿自己读的也算。
+    func reads(at url: URL) -> Int { readCounts[key(url)] ?? 0 }
+
     func read(at url: URL, version: Bool = false) async throws -> SessionFileContents {
+        readCounts[key(url), default: 0] += 1
         try await coordinateCancellably()
         let entry = try entry(at: url)
         if let contentFailure { throw contentFailure }

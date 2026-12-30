@@ -786,6 +786,75 @@ final class DocumentSessionTests: XCTestCase {
         XCTAssertTrue(closed)
     }
 
+    /// 系统文稿读完、打开的结果还没回到会话，这时别处存了一次，没有通知：载入以后要认得出，不能把新的修改时间记成读过的。
+    /// 靠的是`UIDocument`打开时记的`fileModificationDate`就是它读到的那一版的。
+    func testWriteRightAfterOpeningHasReadIsPickedUp() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(url)
+        var wroteBeforeLoading: Bool?
+        let forward = session.document.onStateChanged
+        session.document.onStateChanged = { [unowned session] state in
+            forward?(state)
+            guard wroteBeforeLoading == nil, session.document.hasOpened, !state.contains(.closed) else { return }
+            wroteBeforeLoading = !session.isLoaded
+            // 不经协调的写入，系统过一秒左右也会来通知。摘掉，只留修改时间这一条路，和不送通知的地方一样
+            session.document.onPresentedItemDidChange = nil
+            session.document.onExternalReload = nil
+            try? self.replaceDiskText("别处改的。\n", at: url)
+        }
+        await session.startOpening(snapshot: nil).value
+        XCTAssertEqual(wroteBeforeLoading, true, "没有赶在载入以前，这条用例什么也没测")
+        try await waitUntil("跟上别处改的") { session.currentText == "别处改的。\n" }
+        XCTAssertFalse(session.hasExternalConflict)
+        XCTAssertFalse(session.hasUnsavedChanges)
+        _ = await session.closeDocument()
+    }
+
+    /// 打开到一半离开，修剪轮到了又点回来：系统文稿已经开着，不能再打开一次，它自己正在重读时撞上就退出（用例会连测试进程一起崩）。
+    func testReturningToAHalfOpenedDocumentWhileTheSystemRereads() async throws {
+        let env = try makeWindowEnvironment("half-opened")
+        var hits = 0
+        for round in 0..<10 {
+            let path = try await env.store.createDocument(in: WorkspaceStore.defaultWorkspacePath, named: "半开\(round).md")
+            let url = try XCTUnwrap(env.store.url(for: path))
+            let session = try XCTUnwrap(env.win.documentSession(for: path))
+            env.win.sessions.pruneUnused(keeping: [], activeWindowIDs: [])
+            while !session.document.hasOpened { await Task.yield() }
+            try replaceDiskText("别处改的。\n", at: url)
+            XCTAssertTrue(env.win.documentSession(for: path) === session)
+            // 打开一结束，系统就自己重读
+            let reread = SystemReread(session.document)
+            while session.document.isOriginalClosed { await Task.yield() }
+            if !session.isLoaded { hits += 1 }
+            reread.start()
+            try await waitUntil("第\(round)遍的系统重读") { reread.finished != nil }
+            try await waitUntil("第\(round)遍跟上") { session.isLoaded && session.currentText == "别处改的。\n" }
+            XCTAssertFalse(session.hasExternalConflict)
+            session.applyExternalBatchReplacement("接着写。")
+            let saved = await session.flushSaveIfNeeded()
+            XCTAssertTrue(saved)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "接着写。\n")
+        }
+        XCTAssertGreaterThan(hits, 0, "一次也没有赶在载入以前，这条用例什么也没测")
+    }
+
+    /// 关稿没关成、马上重新打开时，系统自己的重读可能还没完：等它读完再打开，不能撞上。
+    func testOpeningWaitsForTheSystemRereadInFlight() async throws {
+        let (directory, url) = try makeDocument()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let document = MarkdownDocument(fileURL: url)
+        let isOpen = await document.openOriginal()
+        XCTAssertTrue(isOpen)
+        let reread = SystemReread(document)
+        reread.start()
+        XCTAssertNil(reread.finished)
+        let isReopened = await document.openOriginal()
+        XCTAssertTrue(isReopened)
+        XCTAssertEqual(reread.finished, true, "没有等系统读完")
+        _ = await document.closeOriginal()
+    }
+
     /// 同上，「重新载入磁盘版本」收尾要再读一遍原件，系统的重读赶在那一刻开始。
     func testReloadingInConflictWhileSystemRereadIsInFlight() async throws {
         let (directory, url) = try makeDocument()
@@ -1514,16 +1583,26 @@ final class DocumentSessionTests: XCTestCase {
         assetSetting: AssetFolderSetting? = .standard,
         onShowToast: @escaping (String) -> Void = { _ in }
     ) async -> DocumentSession {
-        let session = DocumentSession(
+        let session = makeSession(url, path: path, assetSetting: assetSetting, onShowToast: onShowToast)
+        await session.startOpening(snapshot: nil).value
+        XCTAssertTrue(session.isLoaded)
+        return session
+    }
+
+    /// 还没开始打开的会话。
+    private func makeSession(
+        _ url: URL,
+        path: WorkspacePath = "笔记/审计.md",
+        assetSetting: AssetFolderSetting? = .standard,
+        onShowToast: @escaping (String) -> Void = { _ in }
+    ) -> DocumentSession {
+        DocumentSession(
             logicalPath: path, fileURL: url,
             preferences: EditorPreferences(), onOpenLink: { _, _, _ in }, onShowToast: onShowToast,
             onSaveError: { XCTFail($0.message) },
             assetFolderSetting: { _ in assetSetting },
             onFilesChanged: {}
         )
-        await session.startOpening(snapshot: nil).value
-        XCTAssertTrue(session.isLoaded)
-        return session
     }
 
     private func replaceDiskText(_ text: String, at url: URL) throws {

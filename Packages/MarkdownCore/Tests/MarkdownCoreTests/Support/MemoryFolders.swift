@@ -11,8 +11,10 @@ import Foundation
 final class MemoryFolders: SessionWorkspace {
     let files: MemoryFileSystem
     var roots: [WorkspacePath: String] = [:]
-    /// 盘拔着的目录：索引里是空的，根目录也看不见。
-    var unplugged: Set<String> = []
+    /// 盘拔着的目录：索引里是空的，根目录和里面的文件也看不见。
+    var unplugged: Set<String> = [] {
+        didSet { files.unpluggedFolders = unplugged }
+    }
 
     init(files: MemoryFileSystem) { self.files = files }
 

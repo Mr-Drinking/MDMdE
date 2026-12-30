@@ -115,6 +115,19 @@ final class MemoryDocument: SessionDocument {
     private var hasOpened = false
 
     func openOriginal() async -> Bool {
+        if !isOriginalClosed { opensWhileOpen += 1 }
+        guard await readForOpening() else { return false }
+        onOpened?()
+        await beforeOpenCompletes()
+        return true
+    }
+
+    /// 真的`UIDocument`交完内容以后，打开的结果要再过几毫秒到半秒才回到会话。这一段里它已经开着：收得到通知，也会自己重读。
+    var beforeOpenCompletes: () async -> Void = {}
+    /// 已经开着又叫它打开的次数。平时会再读一遍，撞上它自己重读就抛异常，用例核对一次也没有。
+    private(set) var opensWhileOpen = 0
+
+    private func readForOpening() async -> Bool {
         guard beginReading() else { return false }
         defer { isReading = false }
         guard let disk = try? await files.read(at: fileURL) else { return false }
@@ -126,7 +139,6 @@ final class MemoryDocument: SessionDocument {
             hasOpened = true
             acceptDiskContents(DecodedDocumentText(decoding: disk.data, preferring: chosenEncoding))
         }
-        onOpened?()
         return true
     }
 
@@ -183,10 +195,13 @@ final class MemoryDocument: SessionDocument {
 
     var onOpened: (() -> Void)?
     var beforeClose: (() -> Void)?
+    /// 关上要让出主线程，关上以前照样收得到通知。
+    var beforeCloseCompletes: () async -> Void = {}
     var closeSucceeds = true
 
     func closeOriginal() async -> Bool {
         beforeClose?()
+        await beforeCloseCompletes()
         isOriginalClosed = true
         return closeSucceeds
     }

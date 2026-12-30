@@ -567,8 +567,8 @@ open class DocumentSessionCore {
         doc.textProvider = { [weak self] in self?.latestTextSnapshot() }
         doc.onExternalReload = { [weak self] decoded in
             guard let self, ObjectIdentifier(self.backing as AnyObject) == docID else { return }
-            // 没有操作在途就当场换上：系统这时还没放开编辑，用户不会在旧文上接着写。
-            if readingOriginal || !operations.isBusy { handleExternalReload(decoded) }
+            // 没有操作在途就当场换上：系统这时还没放开编辑，用户不会在旧文上接着写。还没载入的没有字可比，修剪占着队列也收下。
+            if readingOriginal || !isLoaded || !operations.isBusy { handleExternalReload(decoded) }
             // 系统自行重读和我们的检查谁先读完没有定数，交来的可能已经过期：再排一次检查，最后以磁盘为准。
             if !readingOriginal { scheduleExternalModificationCheck(force: true) }
         }
@@ -1011,8 +1011,10 @@ open class DocumentSessionCore {
     func retryRemovalCheck() {
         guard state.checkingRemoval, externalCheckTimer == nil, !isClosed, !isDetached, !isFrozen,
               latestHandledEventSequence == backing.latestPresentedEvent,
-              isCloudUnavailableForSession?() != true,
-              isWorkspaceInaccessible?(logicalPath) != true else { return }
+              isCloudUnavailableForSession?() != true else { return }
+        // 说原件没了、移走了，要等文件夹扫到、列得出。原件就在原来的地址上是当场看到的，不用等：
+        // 够不够得到看的是上一次扫描，文件夹恢复以后不一定再扫，一直等着就什么通知都不读，也存不进。
+        guard isWorkspaceInaccessible?(logicalPath) != true || isOriginalInPlace else { return }
         // 只改写法的移动通知可能被随后的删除通知盖过（只处理最新一条）。呈现者已在新写法上，这里补上，
         // 否则下面按原地址核对永远对不上，会话一直停在核对中、不能保存也没有横幅。
         if state.pendingMoveSequence == nil, !backing.isWriteLockedPermanently,
@@ -1047,6 +1049,13 @@ open class DocumentSessionCore {
         } else {
             finishRemoval(movedTo: nil)
         }
+    }
+
+    /// 没有移动过，原来的地址上看得到正文。
+    private var isOriginalInPlace: Bool {
+        state.pendingMoveSequence == nil && !backing.isWriteLockedPermanently
+            && PathIdentity.equalsDiskURL(originalURL, fileURL, caseSensitive: true)
+            && files.isParentAccessible(for: originalURL) && files.fileExists(at: originalURL) && !files.isPlaceholder(at: originalURL)
     }
 
     private func resumeAfterVerification(checkDisk: Bool = true) {
@@ -1143,9 +1152,9 @@ open class DocumentSessionCore {
             guard !isClosed, !state.closing, !isFrozen else { return }
         }
 
-        knownDiskModificationDate = currentDiskModificationDate()
-
-        let success = await backing.openOriginal()
+        // 上次打开到一半离开过，系统文稿可能已经开着，不能再打开一次：撞上它自己重读，App就退出（见`noteAdoptedDiskDate`）。
+        var success = true
+        if backing.isOriginalClosed { success = await backing.openOriginal() }
         guard !isClosed, !state.closing, !isFrozen else { return }
         if success {
             let loaded = backing.text
@@ -1158,13 +1167,20 @@ open class DocumentSessionCore {
             }
             state.load = .loaded
             textRevision += 1
-            knownDiskModificationDate = currentDiskModificationDate()
+            noteOriginalOpened()
             if backing.hasConflictVersions {
                 refreshConflictState()
             }
         } else {
             state.load = .failed("无法读取“\(logicalPath.name)”，请检查文件是否存在或具有访问权限。", download: false)
         }
+    }
+
+    /// 系统文稿打开了，手上是它读到的那一版，记下和那一版一起读的修改时间。读完到这里别处可能又存过，补查一次：
+    /// 途中来过通知的强制读盘（`runScheduledCheck`），没有通知的看时间变没变。
+    private func noteOriginalOpened() {
+        knownDiskModificationDate = backing.fileModificationDate
+        scheduleExternalModificationCheck()
     }
 
     // MARK: - 非 UTF-8 文稿：换编码、转成 UTF-8
@@ -1624,7 +1640,7 @@ open class DocumentSessionCore {
         readingOriginal = true
         defer { readingOriginal = false }
         guard await backing.openOriginal(), !isClosed, !isDetached, !isFrozen else { return }
-        knownDiskModificationDate = currentDiskModificationDate()
+        noteOriginalOpened()
         if hasPendingChanges, !hasExternalConflict {
             backing.noteUserEdit()
             scheduleAutosave()
@@ -1750,7 +1766,8 @@ open class DocumentSessionCore {
             // 开始以后到的请求要另排一轮：这一轮可能已经读过盘。
             scheduledCheck = nil
             let force = scheduledCheckForces
-            scheduledCheckForces = false
+            // 还没载入的查不了，要强制读盘的留到载入以后（`noteOriginalOpened`）
+            if isLoaded { scheduledCheckForces = false }
             await checkInQueue(force: force)
         }
     }
@@ -1825,7 +1842,7 @@ open class DocumentSessionCore {
 
     /// 编辑器换成了磁盘上的这一版：会话和系统文稿都记下它的修改时间。系统文稿回到前台时拿自己记的和磁盘比，不一样就再重读一遍。
     ///
-    /// 不叫系统文稿重读（`UIDocument.revert`）：文件在别处改了以后它会自己读，什么时候开始、读没读完都没有公开接口可查，
+    /// 不叫系统文稿重读（`UIDocument.revert`）：文件在别处改了以后它会自己读，什么时候开始由它定，
     /// 而同一篇不许同时有两次打开或重读，撞上就抛异常、进程退出（TestFlight 构建 50～52）。
     private func noteAdoptedDiskDate(_ date: Date?) {
         knownDiskModificationDate = date
@@ -2002,8 +2019,10 @@ open class DocumentSessionCore {
     /// 和原件断开以后（在别处被删或移走、iCloud 用不了）不再跟着换内容：同一位置后来出现的文件是另一个文件，
     /// 或者是别的设备改过的版本，这个会话只留着给用户另存或放弃。
     private func handleExternalReload(_ decoded: DecodedDocumentText) {
-        guard isLoaded, !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently,
-              state.pendingMoveSequence == nil, !state.checkingRemoval, !hasExternalConflict else { return }
+        guard !isClosed, !isDetached, !isFrozen, !backing.isWriteLockedPermanently, state.pendingMoveSequence == nil else { return }
+        // 还没载入，编辑器里没有字：文稿手上的换成新读到的，载入时用它。修改时间系统文稿自己跟着换了，正文不换就对不上
+        guard isLoaded else { return backing.acceptDiskContents(decoded) }
+        guard !state.checkingRemoval, !hasExternalConflict else { return }
         switch classifyDiskContents(decoded) {
         case .unchanged:
             if adoptDiskFingerprint(decoded.fingerprint) { backUpNow() }

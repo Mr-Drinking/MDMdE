@@ -475,6 +475,27 @@ final class MarkdownDocument: UIDocument {
         }
     }
 
+    private var readsInFlight = 0
+    private var readWaiters: [CheckedContinuation<Void, Never>] = []
+
+    /// 系统自己重读（`revert`）最后也走这里。同一篇同时读两次就抛异常、进程退出，所以记着有没有正在读的。
+    override func open(completionHandler: (@Sendable (Bool) -> Void)? = nil) {
+        readsInFlight += 1
+        let box = WeakDocumentBox(self)
+        super.open { success in
+            // 在叫它打开的主队列上回来
+            MainActor.assumeIsolated { box.document?.finishReading() }
+            completionHandler?(success)
+        }
+    }
+
+    private func finishReading() {
+        readsInFlight -= 1
+        let waiting = readWaiters
+        readWaiters = []
+        for waiter in waiting { waiter.resume() }
+    }
+
     override func load(fromContents contents: Any, ofType typeName: String?) throws {
         let rawData: Data
         if let data = contents as? Data {
@@ -535,7 +556,11 @@ extension MarkdownDocument: SessionDocument {
     var isOriginalClosed: Bool { documentState.contains(.closed) }
     var hasConflictVersions: Bool { !unresolvedConflictVersions().isEmpty }
     func clearChanges() { updateChangeCount(.cleared) }
-    func openOriginal() async -> Bool { await open() }
+    /// 关稿没关成、马上重新打开时，系统自己的重读可能还没完：等它读完再打开，撞上就退出（见 `open(completionHandler:)`）。
+    func openOriginal() async -> Bool {
+        while readsInFlight > 0 { await withCheckedContinuation { readWaiters.append($0) } }
+        return await open()
+    }
     func saveOriginal(overwriting fingerprint: Data) async -> SessionSaveResult {
         let attempt = WriteAttempt(expected: fingerprint)
         lastAttemptSuppressedError = false

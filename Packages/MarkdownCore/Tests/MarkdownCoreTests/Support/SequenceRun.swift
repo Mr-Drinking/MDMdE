@@ -35,7 +35,7 @@ final class SequenceRun {
         case "RESTYLE": (100, 600)
         case "SCAN": (20, 100)
         case "SYNC", "FOLDER_INTERLEAVING", "FOLDER_RELOCATION", "EXTERNAL_MOVE",
-             "INTERLEAVE", "QUEUE", "DAMAGE", "RETENTION", "FREEZE": (100, 1000)
+             "INTERLEAVE", "QUEUE", "DAMAGE", "RETENTION", "FREEZE", "RECOVERY": (100, 1000)
         default: (1000, 1000)
         }
         return 1...(environment["MDMDE_TEST_PROFILE"] == "quick" ? counts.quick : counts.full)

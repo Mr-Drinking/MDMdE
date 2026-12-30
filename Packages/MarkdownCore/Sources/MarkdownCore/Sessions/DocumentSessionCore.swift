@@ -779,7 +779,8 @@ open class DocumentSessionCore {
         }
         let current = currentOrigin?()
         var decision: SessionBackup.Recovery = .readOnly
-        if isLoaded, !isDetached, !state.checkingRemoval, draft.origin.sameLocation(current) {
+        // 正在核对原件还在不在的，此刻在原来的地址上看得到才接着恢复（多半是被整份换过）；看不到的照没了算，备份留着。
+        if isLoaded, !isDetached, !state.checkingRemoval || isOriginalInPlace, draft.origin.sameLocation(current) {
             decision = draft.recovery(
                 fingerprint: backing.lastSavedContents.text.fingerprint, encoding: backing.encoding, at: current
             )
@@ -1121,10 +1122,15 @@ open class DocumentSessionCore {
         return startOpening(snapshot: pendingSnapshot)
     }
 
+    /// 等的时候情况变了，还要不要接着打开。正在关的不用载入了；还没恢复完的例外：里面有没存的字，载入了才存得进去、关得掉。
+    private var shouldKeepOpening: Bool { !isClosed && !isFrozen && (!state.closing || pendingRecovery != nil) }
+
     private func openDocument(snapshot: SavedViewportSnapshot?) async {
+        // 关稿取消了下载：读不读得出还不知道，恢复留着，由关稿重新发起（`closeInQueue`）。当成读不出就误断开了。
+        var wasInterrupted = false
         defer {
             openingTask = nil
-            if let recovery = pendingRecovery, !isClosed {
+            if let recovery = pendingRecovery, !isClosed, !wasInterrupted {
                 finishRecovery(recovery)
             }
         }
@@ -1139,23 +1145,23 @@ open class DocumentSessionCore {
                 _ = try await task.value
                 downloadTask = nil
                 isDownloadingFromICloud = false
-                guard !isClosed, !state.closing, !isFrozen else { return }
             } catch {
                 downloadTask = nil
                 isDownloadingFromICloud = false
-                let isCancelled = isCancelledDownload(error)
-                if !isClosed, !isFrozen, !(isCancelled && state.closing) {
+                // 取消了的不看报的是什么错：下载那边可能晚一步，报成下载失败
+                wasInterrupted = state.closing && !isFrozen && (task.isCancelled || isCancelledDownload(error))
+                if !isClosed, !isFrozen, !wasInterrupted {
                     state.load = .failed(error.localizedDescription, download: true)
                 }
                 return
             }
-            guard !isClosed, !state.closing, !isFrozen else { return }
+            guard shouldKeepOpening else { return }
         }
 
         // 上次打开到一半离开过，系统文稿可能已经开着，不能再打开一次：撞上它自己重读，App就退出（见`noteAdoptedDiskDate`）。
         var success = true
         if backing.isOriginalClosed { success = await backing.openOriginal() }
-        guard !isClosed, !state.closing, !isFrozen else { return }
+        guard shouldKeepOpening else { return }
         if success {
             let loaded = backing.text
             activeText = loaded
@@ -1583,11 +1589,19 @@ open class DocumentSessionCore {
             let closed = await saveAndCloseDocument(pruning: pruning, stillUnused: stillUnused)
             state.closing = false
             updateWriteGateAndEditableState()
-            // 修剪取消了下载，会话却又被借走：重新打开。
-            if !closed, !isLoaded, !isDetached, !isFrozen, openingTask == nil, loadError == nil {
-                startOpening(snapshot: pendingSnapshot)
+            guard !closed else { return true }
+            if !isLoaded, openingTask == nil, !isClosed {
+                if let recovery = pendingRecovery, isDetached || isFrozen {
+                    // 取消下载以后又断开、冻结了，不会再打开：当场恢复成只读页，排在后面的操作才看得到没存的字。
+                    finishRecovery(recovery)
+                } else if !isDetached, !isFrozen, loadError == nil {
+                    // 取消了下载，却没关成（修剪时又被借走、还有没恢复完的字）：重新打开。
+                    startOpening(snapshot: pendingSnapshot)
+                }
             }
-            return closed
+            // 操作取消了，没存的字接着自动保存：前面停掉的那次可能就是它。
+            if Task.isCancelled, hasUnsavedChanges { scheduleAutosave() }
+            return false
         }
     }
 

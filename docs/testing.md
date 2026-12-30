@@ -153,6 +153,7 @@ test "$(plutil -extract LSSupportsOpeningDocumentsInPlace raw "$APP/Info.plist")
 | `DAMAGE` | 原件坏了又修好时的输入、转换、冲突处理 | 包：`testRandomDamageSequencesNeverLoseBytes` |
 | `RETENTION` | 会话去留 | 包：`testRandomRetentionSequences` |
 | `BACKUP` | 备份写到一半中断 | 包：`testRandomBackupSequences` |
+| `RECOVERY` | 重开App后恢复没存的字，途中来文件操作、取消、外部修改、冻结 | 包：`testRandomRecoveryInterruptions` |
 | `INTERLEAVE`、`QUEUE` | 等待途中插进别的操作、排队 | 包：`testRandomInterleavedSessionSequences`、`testRandomQueuedSessionSequences` |
 | `EXTERNAL_MOVE` | 外部移动、删除 | 包：`testRandomExternalMoveAndDeleteSequences`、`testRandomMoveDuringHeldSave` |
 | `FREEZE` | iCloud整块冻结与恢复 | 包：`testRandomICloudFreezeSequences` |

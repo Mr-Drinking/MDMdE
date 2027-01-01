@@ -57,6 +57,28 @@ html, body { margin: 0; background: transparent; touch-action: pan-x pan-y; -web
 .markdown-body :is(table.frontmatter, audio) { width: calc(100% - var(--mdmde-line-end)); }
 /* 收回去的块，里面的不再收一次 */
 .markdown-body :is(.mermaid-block, .footnotes, table, center, [align]) > * { --mdmde-line-end: 0px; }
+/* 代码块右上角的拷贝按钮（preview.js 的 addCopyButtons），照 GitHub 网页。外面那一层接过 pre 原来的下边距：
+   正文开头末尾、引用里收边距的几条规则认的是最外层。有按钮的，矮到一行也垫到放得下 */
+.markdown-body .mdmde-code { position: relative; margin: 0 var(--mdmde-line-end) var(--base-size-16, 16px) 0; }
+.markdown-body .mdmde-code > pre { margin: 0; }
+.markdown-body .mdmde-code > pre:has(+ .mdmde-copy) { box-sizing: border-box; min-height: 52px; }
+/* 末尾多留一个按钮宽：长过这一块的代码往左拖到底，头一行被按钮盖住的字也露得出来 */
+.markdown-body .mdmde-code > pre:has(+ .mdmde-copy) > code { display: block; box-sizing: border-box; width: max-content; min-width: 100%; padding-right: 40px; }
+.markdown-body .mdmde-copy {
+  position: absolute; top: 10px; right: 8px; width: 32px; height: 32px; margin: 0; padding: 8px; border: 0; border-radius: 6px;
+  color: var(--fgColor-muted, #59636e); background: var(--bgColor-muted, #f6f8fa);
+  /* 深色下底色是半透明的，底下的代码要糊掉才不和图标混在一起 */
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+}
+/* 手指点偏一点也点得中 */
+.markdown-body .mdmde-copy::before { content: ""; position: absolute; inset: -6px; }
+.markdown-body .mdmde-copy:active { background: var(--bgColor-neutral-muted); }
+@media (hover: hover) { .markdown-body .mdmde-copy:hover { background: var(--bgColor-neutral-muted); } }
+.markdown-body .mdmde-copy svg { display: block; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.markdown-body .mdmde-copy .check, .markdown-body .mdmde-copy.is-copied .copy { display: none; }
+.markdown-body .mdmde-copy.is-copied { color: var(--fgColor-success, #1a7f37); }
+.markdown-body .mdmde-copy.is-copied .check { display: block; }
 /* 中文不做斜体（ADR-013）：字体没有斜体字形时，浏览器默认会把字形推斜来冒充；这里关掉。有真斜体的西文字体不受影响。 */
 .markdown-body { font-synthesis-style: none; }
 .line-marker { height: 0; margin: 0; padding: 0; border: 0; }

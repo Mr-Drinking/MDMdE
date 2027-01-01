@@ -21,7 +21,7 @@
 | 列表的写法与统一格式 | 项目符号、下一级缩进在设置里选；「更多」里改当前一篇，设置里改所有文稿，改以前留原件（ADR-007） | **已实现并通过模拟器测试**（`ListFormat`、`FormatUnifier`），真机未验证 |
 | 表格自动对齐 | 按东亚字符宽度补齐 | **已实现并通过测试**（`TableFormatter`）；显示效果依赖等宽中文字体 |
 | 可选显示行号，每篇各记各的 | iOS 27 的视口扩展点：`UITextView` 子类覆盖视口布局的代理方法，WWDC26 第 370 讲有示例代码（ADR-008） | **已实现**（`LineNumberModule`） |
-| 预览：LaTeX、任务列表（能点，改的是源码）、Mermaid、脚注、内联 HTML 标签、YAML Frontmatter | [Web/Preview](../Web/Preview/README.md)的离线markdown-it管线 | 已通过WebKit回归，迁移后的真机表现未验证 |
+| 预览：LaTeX、任务列表（能点，改的是源码）、Mermaid、脚注、内联 HTML 标签、YAML Frontmatter、代码块可拷贝 | [Web/Preview](../Web/Preview/README.md)的离线markdown-it管线 | 已通过WebKit回归，迁移后的真机表现未验证 |
 | 预览：打开时同步、一直绑定、独立存在 | 源码行号标记加插值 | **已实测通过**，误差小于一个像素 |
 | 其他文件：预览或按纯文本打开 | 纯文本在编辑器里打开，其余用App内的快速查看；交给别的App走「共享…」 | **已实现**。没有直接唤起「预览」App的接口 |
 | CJK 字数统计 | 汉字、假名、谚文逐字，西文按词 | **已实现并通过测试**（`WordCounter`） |

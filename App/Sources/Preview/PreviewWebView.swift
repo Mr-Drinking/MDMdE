@@ -946,6 +946,22 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
         });
       }, true);
 
+      // 代码块的拷贝按钮（preview.js 的 addCopyButtons 放的，用标签写不出 <button>；图表里画的不算）。拷的是页面上的代码，
+      // 末尾那个换行不带：贴进终端不会直接执行
+      document.addEventListener('click', (event) => {
+        const button = event.target && event.target.closest ? event.target.closest('.mdmde-code > button.mdmde-copy') : null;
+        const code = button && !button.closest('.mermaid-block') && button.parentElement.querySelector(':scope > pre > code');
+        if (!code) return;
+        // 代码块可以被文稿用标签套进链接里：点按钮只拷贝，下面接链接的那段和页面里的监听都不再收到
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        post({ type: 'copy', text: code.textContent.replace(/\\n$/, '') });
+        // 换成勾停两秒。连着点的从最后一下算
+        button.classList.add('is-copied');
+        clearTimeout(button.copiedTimer);
+        button.copiedTimer = setTimeout(() => button.classList.remove('is-copied'), 2000);
+      }, true);
+
       let scrollRaf = 0;
       // 手指按上预览（或用触控板滚）时，程序滚动留下的「不回报」窗口作废：接下来是人在滚，要马上报，
       // 编辑区才能立刻跟上（编辑区那一头的程序滚动标记是同步清掉的，两边一样快）
@@ -1416,6 +1432,11 @@ struct GFMPreviewWebView: UIViewControllerRepresentable {
                 renderedText = changed.text
                 lastRenderedRevision = changed.revision
                 webView?.evaluateJavaScript("MDPreview.setTask(\(line), \(isDone)); 0", in: nil, in: .page, completionHandler: nil)
+            case "copy":
+                // 只读的、正在换的文稿也照拷：拷的是点按时网页上的字，不经过源码
+                guard let text = dict["text"] as? String else { return }
+                UIPasteboard.general.string = text
+                UIAccessibility.post(notification: .announcement, argument: "已拷贝")
             case "link":
                 if let href = dict["href"] as? String {
                     parent.onOpenLink(href, nil)

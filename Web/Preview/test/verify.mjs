@@ -1374,6 +1374,84 @@ assert.deepEqual(styledHtml.map((html) => styled(html).trimEnd()), styledCases.m
 report.强调对照 = styledCases.length;
 assert.equal(analyzeLinks('# ¥_甲_ 乙\n').anchors[0].id, '_甲_-乙', '¥不算标点，后面的_开不了，留在标题里');
 
+// ---- 12. 代码块的拷贝按钮 ----
+// 只给 Markdown 认出的代码块。拷的是什么：按钮旁边那段代码在页面上的字，末尾的换行不带（点按在 App 的桥接脚本里接，系统那头由 PreviewTabTests 测）
+const codeBlocks = [
+  '```js', 'const a = 1;', '```', '',
+  '> ```', '> 引用里的 <b>&amp;', '> ```', '',
+  '- 一项', '',
+  '  ```sh', '  ls -a\tb', '', '  echo $PATH', '  ```', '',
+  '隔开。', '',
+  '    缩进代码', '',
+  '```mermaid', 'graph TD; A-->B', '```', '',
+  '```math', 'x^2', '```', '',
+  '```', '```', '',
+];
+const lastBlock = ['```text', '最后一块', '```'];
+// 照着标签写的不给按钮：它能藏字，看到的和拷到的会不一样
+const handWritten = [
+  '<div class="mdmde-code" data-md-code="0"><button class="mdmde-copy">拷</button><pre><code>手写 <span hidden>藏起来的</span></code></pre></div>', '',
+  '<pre><code>另一个手写的</code></pre>', '',
+];
+await page.evaluate((text) => window.MDPreview.render(text), [...codeBlocks, ...handWritten, ...lastBlock].join('\n'));
+assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('#content button')].map((button) => [
+  button.className, button.getAttribute('aria-label'), button.parentElement.querySelector(':scope > pre > code').textContent.replace(/\n$/, ''),
+])), ['const a = 1;', '引用里的 <b>&amp;', 'ls -a\tb\n\necho $PATH', '缩进代码', '最后一块'].map((text) => ['mdmde-copy', '拷贝代码', text]));
+// YAML 头认不出来时也排成 <pre>，它不是代码块
+await page.evaluate(() => window.MDPreview.render('---\n: : [\n---\n\n正文\n'));
+assert.deepEqual(await page.evaluate(() => [document.querySelectorAll('#content pre.frontmatter').length, document.querySelectorAll('#content button').length]), [1, 0]);
+assert.equal(await page.evaluate(() => window.MDPreview.toRichTextHtml('```js\na\n```\n\n    b\n').match(/mdmde|<button|<svg|data-md-code/)), null, '拷成富文本时不带');
+
+// 套一层不改排版：拆掉它，正文开头末尾、引用里、列表里的各块位置和大小一样。20px 时一行高的代码块本来就高过按钮那道下限
+await page.evaluate(() => window.MDPreview.setFontSize(20));
+await page.evaluate((text) => window.MDPreview.render(text), [...codeBlocks, ...lastBlock].join('\n'));
+const codeLayout = () => page.evaluate(() => [...document.querySelectorAll('#content > *, #content blockquote > *, #content li > *')].map((el) => {
+  const r = el.getBoundingClientRect();
+  return [r.x, r.y, r.width, r.height].map((n) => Math.round(n * 10) / 10);
+}));
+const boxed = await codeLayout();
+await page.evaluate(() => {
+  for (const box of document.querySelectorAll('#content .mdmde-code')) {
+    box.querySelector(':scope > button')?.remove();
+    box.replaceWith(...box.childNodes);
+  }
+});
+assert.deepEqual(await codeLayout(), boxed, '套了一层以后排版变了');
+
+// 按钮在代码块右上角，点偏一点也点得中；代码比这一块宽时，拖到底那一行的末尾露在按钮左边；短的不出横向滚动
+const codeViewport = page.viewportSize();
+await page.setViewportSize({ width: 390, height: 800 });
+for (const size of [11, 16, 32]) {
+  await page.evaluate((px) => window.MDPreview.setFontSize(px), size);
+  await page.evaluate(() => window.MDPreview.render(`\`\`\`\n${'x'.repeat(300)}\n\`\`\`\n\n\`\`\`\n短\n\`\`\`\n`));
+  const places = await page.evaluate(() => [...document.querySelectorAll('#content .mdmde-code')].map((box) => {
+    const [pre, button] = [box.querySelector('pre'), box.querySelector('button')];
+    const [outer, r] = [box.getBoundingClientRect(), button.getBoundingClientRect()];
+    const scrolls = pre.scrollWidth > pre.clientWidth;
+    pre.scrollLeft = 1e6;
+    const text = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT).nextNode();
+    const last = document.createRange();
+    last.setStart(text, text.data.trimEnd().length - 1);
+    last.setEnd(text, text.data.trimEnd().length);
+    return {
+      scrolls,
+      inside: r.top >= outer.top && r.bottom <= outer.bottom && Math.round(outer.right - r.right) === 8,
+      size: [Math.round(r.width), Math.round(r.height)],
+      clear: last.getBoundingClientRect().right <= r.left + 0.5,
+      missed: [[r.left - 4, r.top + 16], [r.right + 4, r.top + 16], [r.left + 16, r.top - 4], [r.left + 16, r.bottom + 4]]
+        .filter(([x, y]) => document.elementFromPoint(x, y)?.closest('button') !== button).length,
+    };
+  }));
+  assert.deepEqual(places, [true, false].map((scrolls) => ({ scrolls, inside: true, size: [32, 32], clear: true, missed: 0 })), `字号${size}`);
+}
+// 换成勾：只露出勾那一个图标
+const shownIcons = () => page.evaluate(() => [...document.querySelectorAll('#content button svg')].filter((svg) => svg.getClientRects().length).map((svg) => svg.getAttribute('class')));
+assert.deepEqual(await shownIcons(), ['copy', 'copy']);
+await page.evaluate(() => document.querySelector('#content button').classList.add('is-copied'));
+assert.deepEqual(await shownIcons(), ['check', 'copy']);
+await page.setViewportSize(codeViewport);
+await page.evaluate(() => window.MDPreview.setFontSize(16));
+
 report.过滤测试阶段的日志 = problems.filter((p) => p.phase === '过滤测试').map((p) => p.text.slice(0, 90));
 report.控制台错误 = problems.filter((p) => p.phase === '常规').map((p) => p.text);
 await browser.close();

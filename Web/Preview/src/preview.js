@@ -81,8 +81,34 @@ md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     return `<div class="math-block code-line"${line}>`
       + `<pre class="math-tex">${escapeHtml(token.content.trim())}</pre></div>\n`;
   }
-  return defaultFence(tokens, idx, options, env, self);
+  return withCopyBox(defaultFence(tokens, idx, options, env, self), env);
 };
+
+// 画网页时给代码块套一层，render 在里面放拷贝按钮；拷成富文本的不套（env 里没有记号）。记号是这一遍随便取的，
+// 文稿里照着标签写一个猜不中：按钮只给 Markdown 认出的代码块，页面上是什么就拷什么。用标签写的 <pre> 能藏字，不给。
+const withCopyBox = (html, env) => (env.codeMark ? `<div class="mdmde-code" data-md-code="${env.codeMark}">${html}</div>\n` : html);
+
+const defaultCodeBlock = md.renderer.rules.code_block;
+md.renderer.rules.code_block = (tokens, idx, options, env, self) => withCopyBox(defaultCodeBlock(tokens, idx, options, env, self), env);
+
+// 两个图标（两张叠着的纸、勾）自己画的，样式表按状态换着显示。点按在 App 的桥接脚本里接
+const COPY_ICONS = '<svg class="copy" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.75" y="5.75" width="8" height="8" rx="1.5"/>'
+  + '<path d="M10.25 3.5v-.25A1.25 1.25 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.25 1.25 0 0 0 1.25 1.25h.25"/></svg>'
+  + '<svg class="check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.25 3.25L13 4.75"/></svg>';
+
+function addCopyButtons(root, codeMark) {
+  for (const box of root.querySelectorAll(`.mdmde-code[data-md-code="${codeMark}"]`)) {
+    box.removeAttribute('data-md-code');
+    // 空的代码块没什么可拷
+    if (!box.querySelector('pre > code')?.textContent.replace(/\n/g, '')) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mdmde-copy';
+    button.setAttribute('aria-label', '拷贝代码');
+    button.innerHTML = COPY_ICONS;
+    box.append(button);
+  }
+}
 
 // YAML 头渲染成竖向双列键-值表，移动端与窄屏下避免多列挤成两字一行。
 // 限制最大嵌套深度并检测循环别名引用，防止恶意或手误循环锚点引发栈溢出。
@@ -165,9 +191,9 @@ function ensurePurifyHooks() {
   });
 }
 
-function toHtml(markdown) {
+function toHtml(markdown, env) {
   ensurePurifyHooks();
-  return DOMPurify.sanitize(md.render(markdown), PURIFY);
+  return DOMPurify.sanitize(md.render(markdown, env), PURIFY);
 }
 
 // 生成适合粘贴到备忘录 / 邮件等外部 App 的干净富文本 HTML：公式保留可读源码。
@@ -759,8 +785,10 @@ async function render(markdown, options) {
   const gen = ++renderGeneration;
   const t0 = performance.now();
   const root = document.getElementById('content');
-  root.innerHTML = toHtml(markdown);
+  const codeMark = Math.random().toString(36).slice(2);
+  root.innerHTML = toHtml(markdown, { codeMark });
   applyAutospace(root);
+  addCopyButtons(root, codeMark);
   document.documentElement.dataset.renderSerial = String((options && options.serial) || 0);
   countDigits();
   updateTasks();

@@ -529,6 +529,51 @@ final class PreviewTabTests: XCTestCase {
         try await waitForBoxes("甲x 乙", "没改成，方框不变")
     }
 
+    /// 点代码块右上角的拷贝按钮：系统剪贴板里是那段代码，末尾的换行不带，按钮换成勾、过两秒换回来。
+    /// 文稿里用标签写的 `<pre>` 没有按钮。代码块外面套着链接的，点按钮只拷贝、不打开链接，点代码照常打开。
+    func testTappingCopyInThePreviewPutsTheCodeOnThePasteboard() async throws {
+        let env = try await makeEnvironment(), model = env.first
+        let text = "```js\nconst a = 1;\nlet b = '中文';\n```\n\n> ```\n> 引用里的\n> ```\n\n<pre>手写的</pre>\n"
+            + "\n<a href=\"乙文.md\">\n\n```\n链接里的\n```\n\n</a>\n"
+        try Data(text.utf8).write(to: try XCTUnwrap(env.store.url(for: env.docA)))
+        model.openFile(env.docA, display: .preview)
+        _ = try await loadedSession(env.docA, in: model)
+        let window = try host(model)
+        defer { window.isHidden = true }
+        let web = try await waitForPreview(in: window, containing: "手写的")
+        func number(_ script: String) async throws -> Int {
+            try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page) as? Int ?? -1
+        }
+        func tap(_ index: Int) async throws {
+            try await run("document.querySelectorAll('#content button.mdmde-copy')[\(index)].click()", in: web)
+        }
+        let buttons = try await number("return document.querySelectorAll('#content button').length")
+        XCTAssertEqual(buttons, 3, "三个代码块各一个，手写的没有")
+
+        UIPasteboard.general.string = ""
+        try await tap(0)
+        try await waitUntil("拷到了") { UIPasteboard.general.string == "const a = 1;\nlet b = '中文';" }
+        let checked = try await number("return document.querySelectorAll('#content button.is-copied').length")
+        XCTAssertEqual(checked, 1)
+        try await tap(1)
+        try await waitUntil("换一块拷") { UIPasteboard.general.string == "引用里的" }
+        var left = -1
+        for _ in 0..<150 where left != 0 {
+            try await Task.sleep(for: .milliseconds(100))
+            left = try await number("return document.querySelectorAll('#content button.is-copied').length")
+        }
+        XCTAssertEqual(left, 0, "勾过两秒换回来")
+
+        let wrapped = try await number("return document.querySelectorAll('#content a .mdmde-code button').length")
+        XCTAssertEqual(wrapped, 1, "前提：第三块包在链接里")
+        try await tap(2)
+        try await waitUntil("链接里的也拷得到") { UIPasteboard.general.string == "链接里的" }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertEqual(model.currentDocument, env.docA, "拷贝不打开外面那个链接")
+        try await run("document.querySelector('#content a code').click()", in: web)
+        try await waitUntil("点代码照常打开链接") { model.currentDocument == env.docB }
+    }
+
     /// 删掉的后面有同名的：收起的还是原来那几个。
     func testDeletingKeepsTheOtherHeadingsCollapsed() async throws {
         let env = try await makeEnvironment(), model = env.first
